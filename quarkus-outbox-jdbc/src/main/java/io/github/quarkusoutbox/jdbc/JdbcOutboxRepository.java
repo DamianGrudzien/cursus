@@ -1,0 +1,441 @@
+package io.github.quarkusoutbox.jdbc;
+
+import io.agroal.api.AgroalDataSource;
+import io.github.quarkusoutbox.core.model.OutboxEvent;
+import io.github.quarkusoutbox.core.model.OutboxEventStatus;
+import io.github.quarkusoutbox.core.serialization.OutboxHeadersSerializer;
+import io.github.quarkusoutbox.core.spi.OutboxRepository;
+import io.github.quarkusoutbox.core.spi.StaleLockRecoverable;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import lombok.extern.slf4j.Slf4j;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+
+import java.sql.*;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * JDBC-based implementation of {@link OutboxRepository} safe for multi-instance deployments.
+ *
+ * <h2>Multi-instance safety mechanisms</h2>
+ * <ol>
+ *   <li><b>Pessimistic locking</b> — {@code SELECT ... FOR UPDATE SKIP LOCKED} ensures that
+ *       two instances never pick the same row. One instance locks the row; the other skips it.</li>
+ *   <li><b>Lease / PROCESSING status</b> — after claiming a batch, rows are immediately
+ *       set to {@code PROCESSING} with {@code locked_until = NOW() + lease_duration} and
+ *       {@code locked_by = <instance-uuid>}.</li>
+ *   <li><b>Crash recovery</b> — {@link #recoverStaleLocks()} resets rows stuck in
+ *       {@code PROCESSING} whose {@code locked_until} has passed back to {@code PENDING}.</li>
+ * </ol>
+ *
+ * <h2>Header serialization</h2>
+ * Headers are stored as JSON (e.g. {@code {"X-Correlation-Id":"abc","Authorization":"Bearer xyz"}}).
+ * The old {@code key=value;} format is still readable for backwards compatibility.
+ *
+ * <h2>Required schema</h2>
+ * <pre>
+ * CREATE TABLE outbox_events (
+ *     id             VARCHAR(36)   PRIMARY KEY,
+ *     event_type     VARCHAR(255)  NOT NULL,
+ *     aggregate_type VARCHAR(255)  NOT NULL,
+ *     aggregate_id   VARCHAR(255)  NOT NULL,
+ *     payload        TEXT          NOT NULL,
+ *     headers        TEXT,
+ *     status         VARCHAR(20)   NOT NULL DEFAULT 'PENDING',
+ *     retry_count    INT           NOT NULL DEFAULT 0,
+ *     last_error     TEXT,
+ *     created_at     TIMESTAMP     NOT NULL,
+ *     published_at   TIMESTAMP,
+ *     locked_until   TIMESTAMP,
+ *     locked_by      VARCHAR(255)
+ * );
+ * CREATE INDEX idx_outbox_status_created ON outbox_events(status, created_at);
+ * </pre>
+ *
+ * <h2>Configuration</h2>
+ * <pre>
+ * outbox.jdbc.auto-create-table=true
+ * outbox.jdbc.lease-duration-seconds=30
+ * </pre>
+ */
+@Slf4j
+@ApplicationScoped
+public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecoverable {
+
+    // -------------------------------------------------------------------------
+    // SQL
+    // -------------------------------------------------------------------------
+
+    private static final String INSERT_SQL = """
+            INSERT INTO outbox_events
+                (id, event_type, aggregate_type, aggregate_id, payload, headers,
+                 status, retry_count, last_error, created_at, published_at,
+                 locked_until, locked_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """;
+
+    private static final String LOCK_PENDING_SQL = """
+            SELECT id FROM outbox_events
+            WHERE status = 'PENDING'
+            ORDER BY created_at ASC
+            LIMIT ?
+            FOR UPDATE SKIP LOCKED
+            """;
+
+    private static final String LOCK_FAILED_SQL = """
+            SELECT id FROM outbox_events
+            WHERE status = 'FAILED'
+              AND retry_count < ?
+            ORDER BY created_at ASC
+            LIMIT ?
+            FOR UPDATE SKIP LOCKED
+            """;
+
+    private static final String CLAIM_PENDING_SQL = """
+            UPDATE outbox_events
+            SET status       = 'PROCESSING',
+                locked_until = ?,
+                locked_by    = ?
+            WHERE id = ?
+              AND status = 'PENDING'
+            """;
+
+    private static final String CLAIM_FAILED_SQL = """
+            UPDATE outbox_events
+            SET status       = 'PROCESSING',
+                locked_until = ?,
+                locked_by    = ?
+            WHERE id = ?
+              AND status = 'FAILED'
+              AND retry_count < ?
+            """;
+
+    private static final String SELECT_BY_IDS_PREFIX = "SELECT * FROM outbox_events WHERE id IN (";
+
+    private static final String UPDATE_SQL = """
+            UPDATE outbox_events
+            SET status       = ?,
+                retry_count  = ?,
+                last_error   = ?,
+                published_at = ?,
+                locked_until = NULL,
+                locked_by    = NULL
+            WHERE id = ?
+            """;
+
+    private static final String DELETE_PUBLISHED_SQL = """
+            DELETE FROM outbox_events
+            WHERE status = 'PUBLISHED'
+              AND published_at < ?
+            """;
+
+    private static final String RECOVER_STALE_LOCKS_SQL = """
+            UPDATE outbox_events
+            SET status       = 'PENDING',
+                locked_until = NULL,
+                locked_by    = NULL
+            WHERE status = 'PROCESSING'
+              AND locked_until < ?
+            """;
+
+    // -------------------------------------------------------------------------
+    // DDL
+    // -------------------------------------------------------------------------
+
+    private static final String CREATE_TABLE_SQL = """
+            CREATE TABLE IF NOT EXISTS outbox_events (
+                id             VARCHAR(36)   PRIMARY KEY,
+                event_type     VARCHAR(255)  NOT NULL,
+                aggregate_type VARCHAR(255)  NOT NULL,
+                aggregate_id   VARCHAR(255)  NOT NULL,
+                payload        TEXT          NOT NULL,
+                headers        TEXT,
+                status         VARCHAR(20)   NOT NULL DEFAULT 'PENDING',
+                retry_count    INT           NOT NULL DEFAULT 0,
+                last_error     TEXT,
+                created_at     TIMESTAMP     NOT NULL,
+                published_at   TIMESTAMP,
+                locked_until   TIMESTAMP,
+                locked_by      VARCHAR(255)
+            )
+            """;
+
+    private static final String CREATE_INDEX_SQL = """
+            CREATE INDEX IF NOT EXISTS idx_outbox_status_created
+            ON outbox_events(status, created_at)
+            """;
+
+    // -------------------------------------------------------------------------
+    // Fields
+    // -------------------------------------------------------------------------
+
+    private final String instanceId = UUID.randomUUID().toString();
+
+    @ConfigProperty(name = "outbox.jdbc.lease-duration-seconds", defaultValue = "30")
+    int leaseDurationSeconds;
+
+    private final AgroalDataSource dataSource;
+    private final OutboxHeadersSerializer headersSerializer;
+
+    @Inject
+    public JdbcOutboxRepository(AgroalDataSource dataSource,
+                                OutboxHeadersSerializer headersSerializer) {
+        this.dataSource = dataSource;
+        this.headersSerializer = headersSerializer;
+    }
+
+    // -------------------------------------------------------------------------
+    // OutboxRepository implementation
+    // -------------------------------------------------------------------------
+
+    @Override
+    public void save(OutboxEvent event) {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(INSERT_SQL)) {
+
+            ps.setString(1, event.getId());
+            ps.setString(2, event.getEventType());
+            ps.setString(3, event.getAggregateType());
+            ps.setString(4, event.getAggregateId());
+            ps.setString(5, event.getPayload());
+            ps.setString(6, headersSerializer.serialize(event.getHeaders()));   // ← JSON
+            ps.setString(7, event.getStatus().name());
+            ps.setInt(8, event.getRetryCount());
+            ps.setString(9, event.getLastError());
+            ps.setTimestamp(10, Timestamp.from(event.getCreatedAt()));
+            ps.setTimestamp(11, null);
+            ps.setTimestamp(12, null);
+            ps.setString(13, null);
+            ps.executeUpdate();
+
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to save outbox event: " + event.getId(), e);
+        }
+    }
+
+    @Override
+    public List<OutboxEvent> findPendingEvents(int batchSize) {
+        return claimEvents(
+                batchSize,
+                conn -> {
+                    PreparedStatement ps = conn.prepareStatement(LOCK_PENDING_SQL);
+                    ps.setInt(1, batchSize);
+                    return ps;
+                },
+                (conn, id, lease) -> {
+                    PreparedStatement ps = conn.prepareStatement(CLAIM_PENDING_SQL);
+                    ps.setTimestamp(1, lease);
+                    ps.setString(2, instanceId);
+                    ps.setString(3, id);
+                    return ps;
+                }
+        );
+    }
+
+    @Override
+    public List<OutboxEvent> findFailedEvents(int batchSize, int maxRetryCount) {
+        return claimEvents(
+                batchSize,
+                conn -> {
+                    PreparedStatement ps = conn.prepareStatement(LOCK_FAILED_SQL);
+                    ps.setInt(1, maxRetryCount);
+                    ps.setInt(2, batchSize);
+                    return ps;
+                },
+                (conn, id, lease) -> {
+                    PreparedStatement ps = conn.prepareStatement(CLAIM_FAILED_SQL);
+                    ps.setTimestamp(1, lease);
+                    ps.setString(2, instanceId);
+                    ps.setString(3, id);
+                    ps.setInt(4, maxRetryCount);
+                    return ps;
+                }
+        );
+    }
+
+    @Override
+    public void update(OutboxEvent event) {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(UPDATE_SQL)) {
+
+            ps.setString(1, event.getStatus().name());
+            ps.setInt(2, event.getRetryCount());
+            ps.setString(3, event.getLastError());
+            ps.setTimestamp(4, event.getPublishedAt() != null
+                    ? Timestamp.from(event.getPublishedAt()) : null);
+            ps.setString(5, event.getId());
+            ps.executeUpdate();
+
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to update outbox event: " + event.getId(), e);
+        }
+    }
+
+    @Override
+    public int deletePublishedOlderThan(int olderThanDays) {
+        Instant cutoff = Instant.now().minusSeconds((long) olderThanDays * 86400);
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(DELETE_PUBLISHED_SQL)) {
+
+            ps.setTimestamp(1, Timestamp.from(cutoff));
+            return ps.executeUpdate();
+
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to delete published outbox events", e);
+        }
+    }
+
+    @Override
+    public long recoverStaleLocks() {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(RECOVER_STALE_LOCKS_SQL)) {
+
+            ps.setTimestamp(1, Timestamp.from(Instant.now()));
+            long recovered = ps.executeUpdate();
+            if (recovered > 0) {
+                log.warn("Recovered {} stale-locked outbox event(s) back to PENDING (instanceId={}).",
+                        recovered, instanceId);
+            }
+            return recovered;
+
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to recover stale outbox locks", e);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Table initialization
+    // -------------------------------------------------------------------------
+
+    public void createTableIfNotExists() {
+        try (Connection conn = dataSource.getConnection();
+             Statement stmt = conn.createStatement()) {
+
+            stmt.execute(CREATE_TABLE_SQL);
+            try {
+                stmt.execute(CREATE_INDEX_SQL);
+            } catch (SQLException ex) {
+                log.debug("Index may already exist: {}", ex.getMessage());
+            }
+            log.info("Outbox JDBC table initialized (instanceId={}).", instanceId);
+
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to create outbox table", e);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Internal — claim logic
+    // -------------------------------------------------------------------------
+
+    @FunctionalInterface
+    private interface LockStatementBuilder {
+        PreparedStatement build(Connection conn) throws SQLException;
+    }
+
+    @FunctionalInterface
+    private interface ClaimStatementBuilder {
+        PreparedStatement build(Connection conn, String id, Timestamp lease) throws SQLException;
+    }
+
+    /**
+     * IMPORTANT: this method deliberately does NOT call {@code setAutoCommit}/{@code commit}/
+     * {@code rollback}. It is always invoked from {@code OutboxProcessor.processOutbox()},
+     * which is annotated {@code @Transactional}. The connection returned by the Agroal
+     * datasource is therefore already enlisted in the ambient JTA transaction managed by
+     * Narayana — calling {@code setAutoCommit(false)} on an enlisted connection throws
+     * {@code SQLException: Can't change autocommit inside a managed transaction}.
+     * <p>
+     * The {@code FOR UPDATE} row locks taken by the lock statement are held until the
+     * surrounding JTA transaction commits or rolls back — which is exactly the behavior
+     * we need for {@code SKIP LOCKED} to work correctly across concurrent instances.
+     */
+    private List<OutboxEvent> claimEvents(int batchSize,
+                                          LockStatementBuilder lockBuilder,
+                                          ClaimStatementBuilder claimBuilder) {
+        if (batchSize <= 0) return List.of();
+
+        List<String> claimedIds = new ArrayList<>();
+        Timestamp leaseExpiry = Timestamp.from(Instant.now().plusSeconds(leaseDurationSeconds));
+
+        try (Connection conn = dataSource.getConnection()) {
+
+            try (PreparedStatement lockPs = lockBuilder.build(conn);
+                 ResultSet rs = lockPs.executeQuery()) {
+                while (rs.next()) {
+                    claimedIds.add(rs.getString("id"));
+                }
+            }
+
+            if (claimedIds.isEmpty()) {
+                return List.of();
+            }
+
+            for (String id : claimedIds) {
+                try (PreparedStatement claimPs = claimBuilder.build(conn, id, leaseExpiry)) {
+                    claimPs.executeUpdate();
+                }
+            }
+
+            log.debug("Claimed {} event(s) for processing (instanceId={}).",
+                    claimedIds.size(), instanceId);
+
+        } catch (SQLException e) {
+            // Rethrow as unchecked so the ambient @Transactional method rolls back
+            // the whole JTA transaction (releasing the row locks) automatically.
+            throw new RuntimeException("Failed to claim outbox events", e);
+        }
+
+        return loadByIds(claimedIds);
+    }
+
+    private List<OutboxEvent> loadByIds(List<String> ids) {
+        if (ids.isEmpty()) return List.of();
+
+        String placeholders = "?,".repeat(ids.size());
+        String sql = SELECT_BY_IDS_PREFIX
+                + placeholders.substring(0, placeholders.length() - 1) + ")";
+
+        List<OutboxEvent> events = new ArrayList<>();
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+
+            for (int i = 0; i < ids.size(); i++) {
+                ps.setString(i + 1, ids.get(i));
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    events.add(mapRow(rs));
+                }
+            }
+
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to load outbox events by IDs", e);
+        }
+        return events;
+    }
+
+    // -------------------------------------------------------------------------
+    // Row mapping
+    // -------------------------------------------------------------------------
+
+    private OutboxEvent mapRow(ResultSet rs) throws SQLException {
+        Timestamp publishedAt = rs.getTimestamp("published_at");
+        return OutboxEvent.builder()
+                .id(rs.getString("id"))
+                .eventType(rs.getString("event_type"))
+                .aggregateType(rs.getString("aggregate_type"))
+                .aggregateId(rs.getString("aggregate_id"))
+                .payload(rs.getString("payload"))
+                .headers(headersSerializer.deserialize(rs.getString("headers")))  // ← JSON
+                .status(OutboxEventStatus.valueOf(rs.getString("status")))
+                .retryCount(rs.getInt("retry_count"))
+                .lastError(rs.getString("last_error"))
+                .createdAt(rs.getTimestamp("created_at").toInstant())
+                .publishedAt(publishedAt != null ? publishedAt.toInstant() : null)
+                .build();
+    }
+}

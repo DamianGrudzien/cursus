@@ -1,0 +1,221 @@
+package io.github.quarkusoutbox.core.service;
+
+import io.github.quarkusoutbox.core.config.OutboxConfig;
+import io.github.quarkusoutbox.core.model.OutboxEvent;
+import io.github.quarkusoutbox.core.monitoring.OutboxDeadEvent;
+import io.github.quarkusoutbox.core.monitoring.OutboxMetrics;
+import io.github.quarkusoutbox.core.spi.OutboxEventPublisher;
+import io.github.quarkusoutbox.core.spi.OutboxRepository;
+import io.github.quarkusoutbox.core.spi.StaleLockRecoverable;
+import io.quarkus.scheduler.Scheduled;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Event;
+import jakarta.enterprise.inject.Instance;
+import jakarta.inject.Inject;
+import jakarta.transaction.Transactional;
+import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Core scheduler responsible for polling the outbox table and publishing events.
+ *
+ * <h2>Processing flow per cycle</h2>
+ * <ol>
+ *   <li><b>Crash recovery</b> — reset PROCESSING rows with expired leases → PENDING</li>
+ *   <li>Claim PENDING events (up to batchSize)</li>
+ *   <li>If retry enabled, claim FAILED events within maxAttempts</li>
+ *   <li>For each event: publish → on success PUBLISHED, on failure FAILED</li>
+ *   <li>If retryCount >= maxAttempts → DEAD + log ERROR + Micrometer + CDI event</li>
+ * </ol>
+ *
+ * <h2>Monitoring on DEAD events</h2>
+ * Three layers fire simultaneously:
+ * <ul>
+ *   <li><b>Log ERROR with MDC</b> — structured fields for log aggregation (Loki, ELK)</li>
+ *   <li><b>Micrometer counter</b> — {@code outbox.events.dead} for Prometheus alerting</li>
+ *   <li><b>CDI Event</b> — {@link OutboxDeadEvent} for custom application-level handlers</li>
+ * </ul>
+ */
+@Slf4j
+@ApplicationScoped
+public class OutboxProcessor {
+
+    // MDC keys used in structured logs for DEAD events
+    private static final String MDC_EVENT_ID       = "outbox.eventId";
+    private static final String MDC_EVENT_TYPE     = "outbox.eventType";
+    private static final String MDC_AGGREGATE_TYPE = "outbox.aggregateType";
+    private static final String MDC_AGGREGATE_ID   = "outbox.aggregateId";
+    private static final String MDC_RETRY_COUNT    = "outbox.retryCount";
+    private static final String MDC_LAST_ERROR     = "outbox.lastError";
+
+    private final OutboxRepository repository;
+    private final OutboxEventPublisher publisher;
+    private final OutboxConfig config;
+    private final OutboxMetrics metrics;
+    private final Event<OutboxDeadEvent> deadEventBus;
+    private final Instance<StaleLockRecoverable> staleLockRecoverable;
+
+    @Inject
+    public OutboxProcessor(OutboxRepository repository,
+                           OutboxEventPublisher publisher,
+                           OutboxConfig config,
+                           OutboxMetrics metrics,
+                           Event<OutboxDeadEvent> deadEventBus,
+                           Instance<StaleLockRecoverable> staleLockRecoverable) {
+        this.repository           = repository;
+        this.publisher            = publisher;
+        this.config               = config;
+        this.metrics              = metrics;
+        this.deadEventBus         = deadEventBus;
+        this.staleLockRecoverable = staleLockRecoverable;
+    }
+
+    // -------------------------------------------------------------------------
+    // Scheduled jobs
+    // -------------------------------------------------------------------------
+
+    @Scheduled(every = "${outbox.polling.interval:PT5S}", identity = "outbox-processor")
+    @Transactional(Transactional.TxType.REQUIRED)
+    public void processOutbox() {
+        if (!config.enabled()) return;
+
+        // Step 1: recover stale locks before claiming new events
+        recoverStaleLocks();
+
+        int batchSize = config.polling().batchSize();
+
+        // Step 2: claim PENDING events
+        List<OutboxEvent> events = new ArrayList<>(repository.findPendingEvents(batchSize));
+
+        // Step 3: optionally claim FAILED events for retry
+        if (config.retry().enabled()) {
+            int remaining = batchSize - events.size();
+            if (remaining > 0) {
+                events.addAll(repository.findFailedEvents(remaining, config.retry().maxAttempts()));
+            }
+        }
+
+        if (events.isEmpty()) {
+            log.trace("No pending outbox events found.");
+            return;
+        }
+
+        log.debug("Processing {} outbox event(s).", events.size());
+        events.forEach(this::processEvent);
+    }
+
+    @Scheduled(cron = "${outbox.cleanup.cron:0 0 0 * * ?}", identity = "outbox-cleanup")
+    @Transactional(Transactional.TxType.REQUIRED)
+    public void cleanupPublishedEvents() {
+        if (!config.enabled() || !config.cleanup().enabled()) return;
+
+        int deleted = repository.deletePublishedOlderThan(config.cleanup().retentionDays());
+        log.info("Outbox cleanup: deleted {} published event(s) older than {} day(s).",
+                deleted, config.cleanup().retentionDays());
+    }
+
+    // -------------------------------------------------------------------------
+    // Internal — event processing
+    // -------------------------------------------------------------------------
+
+    private void processEvent(OutboxEvent event) {
+        try {
+            log.debug("Publishing outbox event: id={}, type={}, aggregateId={}",
+                    event.getId(), event.getEventType(), event.getAggregateId());
+
+            publisher.publish(event);
+            event.markPublished();
+            repository.update(event);
+
+            metrics.recordPublished(event.getEventType(), event.getAggregateType());
+            log.info("Outbox event published: id={}, type={}, aggregateId={}",
+                    event.getId(), event.getEventType(), event.getAggregateId());
+
+        } catch (Exception ex) {
+            handlePublishFailure(event, ex);
+        }
+    }
+
+    private void handlePublishFailure(OutboxEvent event, Exception ex) {
+        event.markFailed(ex.getMessage());
+        int attempts = event.getRetryCount();
+
+        log.warn("Failed to publish outbox event: id={}, type={}, aggregateId={}, attempt={}, error={}",
+                event.getId(), event.getEventType(), event.getAggregateId(), attempts, ex.getMessage());
+
+        metrics.recordFailed(event.getEventType(), event.getAggregateType());
+
+        if (attempts >= config.retry().maxAttempts()) {
+            event.markDead();
+            notifyDead(event);
+        }
+
+        repository.update(event);
+    }
+
+    /**
+     * Fires all three monitoring layers for a DEAD event:
+     * structured log (ERROR + MDC), Micrometer counter, CDI event.
+     */
+    private void notifyDead(OutboxEvent event) {
+        // Layer 1: Structured log with MDC — searchable in Loki / ELK
+        try {
+            MDC.put(MDC_EVENT_ID,       event.getId());
+            MDC.put(MDC_EVENT_TYPE,     event.getEventType());
+            MDC.put(MDC_AGGREGATE_TYPE, event.getAggregateType());
+            MDC.put(MDC_AGGREGATE_ID,   event.getAggregateId());
+            MDC.put(MDC_RETRY_COUNT,    String.valueOf(event.getRetryCount()));
+            MDC.put(MDC_LAST_ERROR,     event.getLastError());
+
+            log.error(
+                "[OUTBOX-DEAD] Event exceeded max retry attempts and requires manual intervention. " +
+                "eventId={}, eventType={}, aggregateType={}, aggregateId={}, attempts={}, lastError={}",
+                event.getId(),
+                event.getEventType(),
+                event.getAggregateType(),
+                event.getAggregateId(),
+                event.getRetryCount(),
+                event.getLastError()
+            );
+        } finally {
+            MDC.remove(MDC_EVENT_ID);
+            MDC.remove(MDC_EVENT_TYPE);
+            MDC.remove(MDC_AGGREGATE_TYPE);
+            MDC.remove(MDC_AGGREGATE_ID);
+            MDC.remove(MDC_RETRY_COUNT);
+            MDC.remove(MDC_LAST_ERROR);
+        }
+
+        // Layer 2: Micrometer counter — triggers Prometheus alert
+        metrics.recordDead(event.getEventType(), event.getAggregateType());
+
+        // Layer 3: CDI event — application-level custom handler (Slack, DLQ, PagerDuty, etc.)
+        // fireAsync() is used (not fire()) so that @ObservesAsync handlers — the recommended
+        // pattern for slow I/O like webhooks — actually receive the event. fire() only
+        // triggers synchronous @Observes handlers and would silently skip async ones.
+        // This does not block the polling thread; failures are logged, never propagated.
+        deadEventBus.fireAsync(new OutboxDeadEvent(event, event.getRetryCount()))
+                .exceptionally(ex -> {
+                    log.error("OutboxDeadEvent observer threw an exception. " +
+                              "The event is still marked DEAD in the database. Error: {}",
+                              ex.getMessage(), ex);
+                    return null;
+                });
+    }
+
+    // -------------------------------------------------------------------------
+    // Internal — stale lock recovery
+    // -------------------------------------------------------------------------
+
+    private void recoverStaleLocks() {
+        if (staleLockRecoverable.isUnsatisfied()) return;
+
+        long recovered = staleLockRecoverable.get().recoverStaleLocks();
+        if (recovered > 0) {
+            metrics.recordRecovered(recovered);
+        }
+    }
+}

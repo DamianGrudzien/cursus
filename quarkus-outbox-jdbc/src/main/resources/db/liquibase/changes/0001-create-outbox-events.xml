@@ -1,0 +1,201 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="
+            http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+
+    <!--
+    =========================================================================
+    Changeset 0001: Utwórz tabelę outbox_events
+    Autor:  quarkus-outbox
+    Wersja: 1.0.0
+    =========================================================================
+    Liquibase automatycznie wybiera odpowiedni changeset na podstawie dbms.
+    Oba changesety mają ten sam id — Liquibase uruchomi tylko ten pasujący
+    do aktualnej bazy danych.
+    =========================================================================
+    -->
+
+    <!-- ======================================================= -->
+    <!-- PostgreSQL                                               -->
+    <!-- ======================================================= -->
+    <changeSet id="0001-create-outbox-events" author="quarkus-outbox" dbms="postgresql">
+        <comment>Create outbox_events table with indexes — PostgreSQL</comment>
+
+        <createTable tableName="outbox_events"
+                     remarks="Transactional Outbox Pattern — eventy oczekujące na publikację">
+
+            <column name="id" type="VARCHAR(36)"
+                    remarks="UUID eventu generowany przez aplikację">
+                <constraints primaryKey="true" nullable="false"
+                             primaryKeyName="pk_outbox_events"/>
+            </column>
+
+            <column name="event_type" type="VARCHAR(255)"
+                    remarks="Typ domenowy eventu; domyślnie używany jako nazwa topicu Kafka">
+                <constraints nullable="false"/>
+            </column>
+
+            <column name="aggregate_type" type="VARCHAR(255)"
+                    remarks="Typ agregatu domenowego">
+                <constraints nullable="false"/>
+            </column>
+
+            <column name="aggregate_id" type="VARCHAR(255)"
+                    remarks="ID agregatu; klucz wiadomości Kafka dla zachowania kolejności">
+                <constraints nullable="false"/>
+            </column>
+
+            <column name="payload" type="TEXT"
+                    remarks="Serializowany payload eventu (JSON)">
+                <constraints nullable="false"/>
+            </column>
+
+            <column name="headers" type="TEXT"
+                    remarks="Nagłówki przekazywane do brokera jako JSON"/>
+
+            <column name="status" type="VARCHAR(20)" defaultValue="PENDING"
+                    remarks="Cykl życia: PENDING → PROCESSING → PUBLISHED | FAILED → DEAD">
+                <constraints nullable="false"/>
+            </column>
+
+            <column name="retry_count" type="INT" defaultValueNumeric="0"
+                    remarks="Liczba nieudanych prób publikacji">
+                <constraints nullable="false"/>
+            </column>
+
+            <column name="last_error" type="TEXT"
+                    remarks="Komunikat błędu z ostatniej nieudanej próby"/>
+
+            <column name="created_at" type="TIMESTAMPTZ"
+                    defaultValueComputed="NOW()"
+                    remarks="Timestamp utworzenia eventu">
+                <constraints nullable="false"/>
+            </column>
+
+            <column name="published_at" type="TIMESTAMPTZ"
+                    remarks="Timestamp pomyślnej publikacji (NULL = nieopublikowany)"/>
+
+            <column name="locked_until" type="TIMESTAMPTZ"
+                    remarks="Multi-instance: timestamp wygaśnięcia lease"/>
+
+            <column name="locked_by" type="VARCHAR(255)"
+                    remarks="Multi-instance: UUID instancji JVM która przejęła event"/>
+        </createTable>
+
+        <!-- CHECK constraint na status -->
+        <sql>
+            ALTER TABLE outbox_events
+            ADD CONSTRAINT chk_outbox_status
+            CHECK (status IN ('PENDING', 'PROCESSING', 'PUBLISHED', 'FAILED', 'DEAD'));
+        </sql>
+
+        <!-- Główny indeks pollingu -->
+        <createIndex indexName="idx_outbox_status_created"
+                     tableName="outbox_events">
+            <column name="status"/>
+            <column name="created_at"/>
+        </createIndex>
+
+        <!-- Partial index dla crash recovery (PostgreSQL-only) -->
+        <sql>
+            CREATE INDEX IF NOT EXISTS idx_outbox_processing_locked_until
+            ON outbox_events (locked_until)
+            WHERE status = 'PROCESSING';
+        </sql>
+
+        <!-- Partial index dla cleanup (PostgreSQL-only) -->
+        <sql>
+            CREATE INDEX IF NOT EXISTS idx_outbox_published_at
+            ON outbox_events (published_at)
+            WHERE status = 'PUBLISHED';
+        </sql>
+
+        <rollback>
+            DROP TABLE IF EXISTS outbox_events;
+        </rollback>
+    </changeSet>
+
+    <!-- ======================================================= -->
+    <!-- MySQL / MariaDB                                          -->
+    <!-- ======================================================= -->
+    <changeSet id="0001-create-outbox-events" author="quarkus-outbox" dbms="mysql,mariadb">
+        <comment>Create outbox_events table with indexes — MySQL / MariaDB</comment>
+
+        <createTable tableName="outbox_events"
+                     remarks="Transactional Outbox Pattern — eventy oczekujące na publikację">
+
+            <column name="id" type="VARCHAR(36)">
+                <constraints primaryKey="true" nullable="false"
+                             primaryKeyName="pk_outbox_events"/>
+            </column>
+
+            <column name="event_type" type="VARCHAR(255)">
+                <constraints nullable="false"/>
+            </column>
+
+            <column name="aggregate_type" type="VARCHAR(255)">
+                <constraints nullable="false"/>
+            </column>
+
+            <column name="aggregate_id" type="VARCHAR(255)">
+                <constraints nullable="false"/>
+            </column>
+
+            <!-- MEDIUMTEXT dla payloadów do 16MB -->
+            <column name="payload" type="MEDIUMTEXT">
+                <constraints nullable="false"/>
+            </column>
+
+            <column name="headers" type="TEXT"/>
+
+            <!-- MySQL: ENUM zamiast VARCHAR + CHECK (bardziej kompaktowy) -->
+            <column name="status" type="ENUM('PENDING','PROCESSING','PUBLISHED','FAILED','DEAD')"
+                    defaultValue="PENDING">
+                <constraints nullable="false"/>
+            </column>
+
+            <column name="retry_count" type="INT" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+
+            <column name="last_error" type="TEXT"/>
+
+            <!-- DATETIME(3) — precyzja milisekund (ważne dla ORDER BY created_at) -->
+            <column name="created_at" type="DATETIME(3)"
+                    defaultValueComputed="NOW(3)">
+                <constraints nullable="false"/>
+            </column>
+
+            <column name="published_at" type="DATETIME(3)"/>
+            <column name="locked_until" type="DATETIME(3)"/>
+            <column name="locked_by" type="VARCHAR(255)"/>
+        </createTable>
+
+        <!-- MySQL nie ma partial indexes — pełne indeksy na obu kolumnach -->
+        <createIndex indexName="idx_outbox_status_created"
+                     tableName="outbox_events">
+            <column name="status"/>
+            <column name="created_at"/>
+        </createIndex>
+
+        <createIndex indexName="idx_outbox_status_locked_until"
+                     tableName="outbox_events">
+            <column name="status"/>
+            <column name="locked_until"/>
+        </createIndex>
+
+        <createIndex indexName="idx_outbox_status_published_at"
+                     tableName="outbox_events">
+            <column name="status"/>
+            <column name="published_at"/>
+        </createIndex>
+
+        <rollback>
+            DROP TABLE IF EXISTS outbox_events;
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

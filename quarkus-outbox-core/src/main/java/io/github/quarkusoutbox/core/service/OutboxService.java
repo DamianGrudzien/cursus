@@ -1,0 +1,65 @@
+package io.github.quarkusoutbox.core.service;
+
+import io.github.quarkusoutbox.core.model.OutboxEvent;
+import io.github.quarkusoutbox.core.spi.OutboxRepository;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import jakarta.transaction.Transactional;
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * Primary entry point for application code to publish outbox events.
+ * <p>
+ * Events MUST be saved within an already-active transaction — the whole point of the
+ * outbox pattern is that the business write and the outbox write commit or roll back
+ * together. This method uses {@code Transactional.TxType.MANDATORY}: if you call it
+ * without an active transaction, it throws {@code jakarta.transaction.TransactionRequiredException}
+ * immediately rather than silently opening its own transaction (which would decouple
+ * the outbox row from your business write and silently break the atomicity guarantee).
+ *
+ * <pre>
+ * // Usage example in a business service:
+ * {@code
+ * @Inject OutboxService outboxService;
+ *
+ * @Transactional
+ * public void createOrder(Order order) {
+ *     orderRepository.persist(order);
+ *
+ *     outboxService.publish(OutboxEvent.builder()
+ *         .eventType("OrderCreated")
+ *         .aggregateType("Order")
+ *         .aggregateId(order.getId().toString())
+ *         .payload(jsonSerializer.serialize(order))
+ *         .build());
+ * }
+ * }
+ * </pre>
+ */
+@Slf4j
+@ApplicationScoped
+public class OutboxService {
+
+    private final OutboxRepository repository;
+
+    @Inject
+    public OutboxService(OutboxRepository repository) {
+        this.repository = repository;
+    }
+
+    /**
+     * Saves an {@link OutboxEvent} to the outbox store within the caller's active transaction.
+     * The event will be published asynchronously by the {@link OutboxProcessor}.
+     *
+     * @param event the event to enqueue
+     * @throws jakarta.transaction.TransactionRequiredException if called without an
+     *         active transaction — annotate your calling method with {@code @Transactional}
+     */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public void publish(OutboxEvent event) {
+        log.debug("Saving outbox event: type={}, aggregateType={}, aggregateId={}",
+                event.getEventType(), event.getAggregateType(), event.getAggregateId());
+        repository.save(event);
+        log.info("Outbox event saved: id={}, type={}", event.getId(), event.getEventType());
+    }
+}

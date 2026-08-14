@@ -1,0 +1,98 @@
+# =============================================================================
+# Quarkus Outbox — przykładowa konfiguracja application.properties
+# =============================================================================
+# Wybierz jeden blok konfiguracji (Flyway LUB Liquibase) i odkomentuj go.
+# Pamiętaj żeby wyłączyć auto-create-table gdy używasz migracji zewnętrznych.
+# =============================================================================
+
+
+# =============================================================================
+# OPCJA A: Flyway (PostgreSQL)
+# =============================================================================
+#
+# quarkus.flyway.migrate-at-start=true
+# quarkus.flyway.locations=classpath:db/flyway/postgresql
+# quarkus.flyway.baseline-on-migrate=true
+# quarkus.flyway.baseline-version=0
+#
+# Wyłącz auto-DDL biblioteki — schema zarządzana przez Flyway
+# outbox.jdbc.auto-create-table=false
+
+
+# =============================================================================
+# OPCJA B: Flyway (MySQL / MariaDB)
+# =============================================================================
+#
+# quarkus.flyway.migrate-at-start=true
+# quarkus.flyway.locations=classpath:db/flyway/mysql
+# quarkus.flyway.baseline-on-migrate=true
+# quarkus.flyway.baseline-version=0
+#
+# outbox.jdbc.auto-create-table=false
+
+
+# =============================================================================
+# OPCJA C: Liquibase (PostgreSQL lub MySQL — auto-detect przez dbms)
+# =============================================================================
+#
+# quarkus.liquibase.migrate-at-start=true
+# quarkus.liquibase.change-log=db/liquibase/outbox-changelog-master.xml
+#
+# outbox.jdbc.auto-create-table=false
+
+
+# =============================================================================
+# OPCJA D: Schema zarządzana ręcznie przez DBA (brak narzędzia migracji)
+# =============================================================================
+# Skopiuj odpowiedni skrypt SQL do DBA:
+#   PostgreSQL : db/flyway/postgresql/V1__create_outbox_events.sql
+#   MySQL      : db/flyway/mysql/V1__create_outbox_events.sql
+#
+# outbox.jdbc.auto-create-table=false
+
+
+# =============================================================================
+# OPCJA E: Auto-DDL (domyślna, dobre na dev/test)
+# =============================================================================
+# Tabela tworzona automatycznie przy starcie aplikacji.
+# NIE zalecane na produkcji — DBA powinien zarządzać schematem.
+#
+# outbox.jdbc.auto-create-table=true   # to jest domyślne, nie trzeba ustawiać
+
+
+# =============================================================================
+# Pozostałe ustawienia outbox (wspólne dla wszystkich opcji)
+# =============================================================================
+
+# Jak często scheduler sprawdza tabelę (ISO-8601 duration)
+outbox.polling.interval=PT5S
+
+# Ile eventów przetwarzamy per cykl
+outbox.polling.batch-size=100
+
+# Maksymalna liczba prób przed oznaczeniem eventu jako DEAD
+outbox.retry.max-attempts=5
+
+# Czy automatycznie retryować eventy FAILED
+outbox.retry.enabled=true
+
+# Czas (sekundy) na przetworzenie jednego eventu przed wygaśnięciem lease
+# Zwiększ jeśli Kafka jest wolna lub payload duży
+outbox.jdbc.lease-duration-seconds=30
+
+# Cleanup: usuwaj PUBLISHED eventy starsze niż N dni
+outbox.cleanup.enabled=true
+outbox.cleanup.retention-days=7
+outbox.cleanup.cron=0 0 0 * * ?
+
+# Kafka producer
+outbox.kafka.producer.bootstrap-servers=localhost:9092
+outbox.kafka.producer.acks=all
+outbox.kafka.producer.enable-idempotence=true
+outbox.kafka.default-topic=outbox-events
+
+# Routing topicu Kafka: użyj formatu "AggregateType.EventType"
+# outbox.kafka.use-aggregate-type-as-topic-prefix=true
+
+# Lub dodaj prefix do wszystkich topiców
+# outbox.kafka.topic-prefix=myapp.

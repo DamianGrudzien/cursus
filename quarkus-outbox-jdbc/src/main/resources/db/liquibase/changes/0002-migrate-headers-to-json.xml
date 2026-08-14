@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="
+            http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+
+    <!--
+    =========================================================================
+    Changeset 0002: Migracja headersów z formatu key=value; do JSON
+    =========================================================================
+    Uruchom TYLKO jeśli używałeś wcześniejszej wersji biblioteki.
+    Nowe instalacje (V1 jako pierwsza migracja) mogą pominąć ten changeset
+    przez usunięcie go z outbox-changelog-master.xml.
+
+    Changeset jest idempotentny — wiersze już w JSON nie zostaną zmienione.
+    =========================================================================
+    -->
+
+    <!-- PostgreSQL: konwersja przez PL/pgSQL (pełna obsługa edge-case'ów) -->
+    <changeSet id="0002-migrate-headers-to-json" author="quarkus-outbox" dbms="postgresql"
+               runOnChange="false">
+        <comment>Migrate outbox_events.headers from key=value; format to JSON — PostgreSQL</comment>
+
+        <sqlFile path="db/liquibase/sql/0002-migrate-headers-postgresql.sql"
+                 relativeToChangelogFile="false"
+                 stripComments="false"
+                 splitStatements="false"/>
+
+        <rollback>
+            <!-- Rollback nie jest możliwy bez backup — pomijamy intentionally -->
+            <comment>No automated rollback — restore from backup if needed</comment>
+        </rollback>
+    </changeSet>
+
+    <!-- MySQL: konwersja przez procedurę składowaną -->
+    <changeSet id="0002-migrate-headers-to-json" author="quarkus-outbox" dbms="mysql,mariadb"
+               runOnChange="false">
+        <comment>Migrate outbox_events.headers from key=value; format to JSON — MySQL</comment>
+
+        <sqlFile path="db/liquibase/sql/0002-migrate-headers-mysql.sql"
+                 relativeToChangelogFile="false"
+                 stripComments="false"
+                 splitStatements="true"
+                 endDelimiter="$$"/>
+
+        <rollback>
+            <comment>No automated rollback — restore from backup if needed</comment>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

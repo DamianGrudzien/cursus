@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="
+            http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+
+    <!--
+    =========================================================================
+    Quarkus Outbox Pattern — Liquibase master changelog
+    =========================================================================
+
+    Aby użyć tych migracji, dodaj do application.properties:
+
+      quarkus.liquibase.migrate-at-start=true
+      quarkus.liquibase.change-log=db/liquibase/outbox-changelog-master.xml
+      outbox.jdbc.auto-create-table=false
+
+    Liquibase automatycznie wykrywa dialekt bazy danych (dbms="postgresql"
+    lub dbms="mysql") i uruchamia odpowiednie zmiany.
+    =========================================================================
+    -->
+
+    <!-- V1: Utworzenie tabeli outbox_events -->
+    <include file="db/liquibase/changes/0001-create-outbox-events.xml"
+             relativeToChangelogFile="false"/>
+
+    <!-- V2: Migracja headersów z formatu key=value; do JSON -->
+    <!-- Uruchom tylko jeśli używałeś wcześniejszej wersji biblioteki -->
+    <include file="db/liquibase/changes/0002-migrate-headers-to-json.xml"
+             relativeToChangelogFile="false"/>
+
+</databaseChangeLog>
