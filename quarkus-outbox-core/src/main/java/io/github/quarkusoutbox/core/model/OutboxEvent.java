@@ -12,8 +12,23 @@ import java.util.UUID;
 /**
  * Represents a single outbox event stored in the outbox table/collection.
  * <p>
- * An OutboxEvent is created within the same transaction as the business operation,
- * ensuring exactly-once delivery semantics between the business data and the event.
+ * An {@code OutboxEvent} is created within the same transaction as the business operation
+ * (via {@code OutboxService.publish()}), so the outbox row and the business write commit or
+ * roll back together. This is the sole authority for outbox event state transitions: the
+ * {@code markPublished}/{@code markFailed}/{@code markDead} methods below compute every field
+ * change a transition implies, and {@code OutboxProcessor} calls them accordingly; storage
+ * implementations of {@code OutboxRepository} only ever persist the state already computed
+ * here, they never decide transitions themselves.
+ * <p>
+ * Lifecycle: {@code PENDING → PROCESSING → PUBLISHED}, with {@code PROCESSING → FAILED → DEAD}
+ * on repeated failure, and {@code PROCESSING → PENDING} on lease expiry (crash recovery, handled
+ * entirely by the repository — this class has no corresponding transition method since no field
+ * on this class needs to change for it, only the persisted status). See
+ * {@link OutboxEventStatus} for what each status means.
+ * <p>
+ * Instances are built via the generated {@link OutboxEventBuilder} ({@code OutboxEvent.builder()});
+ * fields without an explicit value default to a random {@code id}, an empty {@code headers} map,
+ * {@code createdAt = now}, and {@code status = PENDING}.
  */
 @Getter
 @Builder
@@ -63,34 +78,54 @@ public class OutboxEvent {
 
     /**
      * Timestamp when the event was successfully published to the broker.
-     * Null if not yet published.
+     * Null until {@link #markPublished()} is called; a DEAD event never gets one, since it
+     * was, by definition, never delivered.
      */
     private Instant publishedAt;
 
     /**
-     * Current status of the event.
+     * Current status of the event. See {@link OutboxEventStatus} for the full lifecycle.
      */
     @Builder.Default
     private OutboxEventStatus status = OutboxEventStatus.PENDING;
 
     /**
-     * Number of failed publish attempts.
+     * Number of failed publish attempts so far. Incremented by {@link #markFailed(String, Duration)};
+     * once it reaches {@code outbox.retry.max-attempts}, {@code OutboxProcessor} calls
+     * {@link #markDead()} instead of scheduling another retry.
      */
     @Builder.Default
     private int retryCount = 0;
 
     /**
-     * Last error message if publishing failed.
+     * Message of the most recent publish failure, as set by {@link #markFailed(String, Duration)}.
+     * Null until the first failure; retained (not cleared) through a subsequent {@code DEAD}
+     * transition so the last failure reason stays available for the {@code OutboxDeadEvent}
+     * fired on death.
      */
     private String lastError;
 
     /**
-     * Next retry to send message after failed attempt.
-     * */
+     * Earliest instant at which a {@code FAILED} event becomes eligible to be reclaimed for
+     * another retry attempt, computed by {@link #markFailed(String, Duration)} using exponential
+     * backoff from the configured {@code outbox.retry.base-delay}. Null until the first failure;
+     * repositories are expected to only return {@code FAILED} events whose {@code nextRetryAt}
+     * has already elapsed from {@code OutboxRepository.findFailedEvents(int, int)}.
+     */
     private Instant nextRetryAt;
 
     // ---- State transitions ----
+    //
+    // These methods are the only place outbox event state transitions are computed. Callers
+    // (OutboxProcessor) invoke exactly one of them per publish attempt and then hand the event,
+    // fully updated, to OutboxRepository.update() — repository implementations persist this
+    // state, they never recompute it.
 
+    /**
+     * Transitions this event to {@code PUBLISHED} and stamps {@link #getPublishedAt()} with the
+     * current time. Called by {@code OutboxProcessor} exactly once, after the configured
+     * {@code OutboxEventPublisher} has confirmed delivery.
+     */
     public void markPublished() {
         this.status = OutboxEventStatus.PUBLISHED;
         this.publishedAt = Instant.now();
@@ -100,6 +135,22 @@ public class OutboxEvent {
     // multiplication below (Duration.multipliedBy throws ArithmeticException on overflow).
     private static final int MAX_BACKOFF_EXPONENT = 20;
 
+    /**
+     * Transitions this event to {@code FAILED} after an unsuccessful publish attempt: records
+     * {@code errorMessage} as {@link #getLastError()}, increments {@link #getRetryCount()}, and
+     * computes {@link #getNextRetryAt()} as {@code now + baseDelay * 2^retryCount} (exponential
+     * backoff, exponent capped at 20 to avoid overflowing {@link Duration#multipliedBy(long)}
+     * for a very large {@code outbox.retry.max-attempts}).
+     * <p>
+     * Called by {@code OutboxProcessor} for every failed attempt, including the one that pushes
+     * {@link #getRetryCount()} to {@code outbox.retry.max-attempts} — the caller is responsible
+     * for calling {@link #markDead()} afterwards in that case; this method never transitions
+     * straight to {@code DEAD} itself.
+     *
+     * @param errorMessage description of the failure, stored verbatim as {@link #getLastError()}
+     * @param baseDelay    base backoff delay ({@code outbox.retry.base-delay}) before exponential
+     *                     scaling
+     */
     public void markFailed(String errorMessage, Duration baseDelay) {
         int exponent = Math.min(retryCount, MAX_BACKOFF_EXPONENT);
         this.nextRetryAt = Instant.now().plus(baseDelay.multipliedBy((long) Math.pow(2, exponent)));
@@ -108,18 +159,40 @@ public class OutboxEvent {
         this.status = OutboxEventStatus.FAILED;
     }
 
+    /**
+     * Transitions this event back to {@code PENDING} without touching any other field.
+     * <p>
+     * Models the {@code PROCESSING → PENDING} lease-expiry (crash recovery) transition at the
+     * domain level, for repository implementations that recover stale locks by loading, mutating
+     * and re-saving an {@code OutboxEvent}. The built-in {@code JdbcOutboxRepository} does not
+     * call this method — it resets stale leases with a single bulk {@code UPDATE} statement for
+     * efficiency, bypassing per-row domain objects entirely.
+     */
     public void resetToPending() {
         this.status = OutboxEventStatus.PENDING;
     }
 
+    /**
+     * @return {@code true} if {@link #getStatus()} is {@code PENDING}
+     */
     public boolean isPending() {
         return OutboxEventStatus.PENDING == this.status;
     }
 
+    /**
+     * @return {@code true} if {@link #getStatus()} is {@code FAILED}
+     */
     public boolean isFailed() {
         return OutboxEventStatus.FAILED == this.status;
     }
 
+    /**
+     * Transitions this event to {@code DEAD}, without touching {@link #getRetryCount()} or
+     * {@link #getLastError()} (both already reflect the final failed attempt from the preceding
+     * {@link #markFailed(String, Duration)} call). Called by {@code OutboxProcessor} once
+     * {@link #getRetryCount()} reaches {@code outbox.retry.max-attempts}; a {@code DEAD} event is
+     * never retried automatically and requires manual intervention or a dead-letter process.
+     */
     public void markDead() {
         this.status = OutboxEventStatus.DEAD;
     }
