@@ -10,7 +10,6 @@ package io.github.quarkusoutbox.core.spi;
  * Provided implementations:
  * <ul>
  *   <li>{@code JdbcOutboxRepository}</li>
- *   <li>{@code MongoOutboxRepository}</li>
  * </ul>
  * Custom repositories that don't use leases do not need to implement this interface.
  */

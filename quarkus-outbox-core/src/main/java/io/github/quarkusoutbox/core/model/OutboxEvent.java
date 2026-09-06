@@ -4,6 +4,7 @@ import lombok.Builder;
 import lombok.Getter;
 import lombok.ToString;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
@@ -83,6 +84,11 @@ public class OutboxEvent {
      */
     private String lastError;
 
+    /**
+     * Next retry to send message after failed attempt.
+     * */
+    private Instant nextRetryAt;
+
     // ---- State transitions ----
 
     public void markPublished() {
@@ -90,7 +96,8 @@ public class OutboxEvent {
         this.publishedAt = Instant.now();
     }
 
-    public void markFailed(String errorMessage) {
+    public void markFailed(String errorMessage, Duration baseDelay) {
+        this.nextRetryAt = Instant.now().plus(baseDelay.multipliedBy((long) Math.pow(2,retryCount)));
         this.retryCount++;
         this.lastError = errorMessage;
         this.status = OutboxEventStatus.FAILED;

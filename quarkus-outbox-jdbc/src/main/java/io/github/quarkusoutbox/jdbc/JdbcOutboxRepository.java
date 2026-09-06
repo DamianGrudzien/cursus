@@ -1,15 +1,17 @@
 package io.github.quarkusoutbox.jdbc;
 
 import io.agroal.api.AgroalDataSource;
+import io.github.quarkusoutbox.core.config.OutboxConfig;
 import io.github.quarkusoutbox.core.model.OutboxEvent;
 import io.github.quarkusoutbox.core.model.OutboxEventStatus;
 import io.github.quarkusoutbox.core.serialization.OutboxHeadersSerializer;
 import io.github.quarkusoutbox.core.spi.OutboxRepository;
 import io.github.quarkusoutbox.core.spi.StaleLockRecoverable;
+import io.github.quarkusoutbox.core.spi.StaleLockRelease;
+import io.quarkus.arc.properties.IfBuildProperty;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
-import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 import java.sql.*;
 import java.time.Instant;
@@ -50,7 +52,8 @@ import java.util.UUID;
  *     created_at     TIMESTAMP     NOT NULL,
  *     published_at   TIMESTAMP,
  *     locked_until   TIMESTAMP,
- *     locked_by      VARCHAR(255)
+ *     locked_by      VARCHAR(255),
+ *     next_retry_at  TIMESTAMP
  * );
  * CREATE INDEX idx_outbox_status_created ON outbox_events(status, created_at);
  * </pre>
@@ -63,7 +66,8 @@ import java.util.UUID;
  */
 @Slf4j
 @ApplicationScoped
-public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecoverable {
+@IfBuildProperty(name = "outbox.repository.type", stringValue = "jdbc", enableIfMissing = true)
+public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecoverable, StaleLockRelease {
 
     // -------------------------------------------------------------------------
     // SQL
@@ -77,18 +81,50 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
+    // The NOT EXISTS / earliest-per-aggregate predicates below guarantee that at most one
+    // event per aggregate_id is ever claimable cluster-wide at a time: NOT EXISTS blocks an
+    // aggregate that already has an event PROCESSING (possibly on another instance) or FAILED
+    // (still waiting for its retry — otherwise a newer PENDING event of the same aggregate
+    // could jump ahead of it, reordering delivery), and the "created_at = earliest eligible"
+    // check stops a single instance from claiming more than one PENDING/FAILED row of the same
+    // aggregate in the very same batch. Window functions (ROW_NUMBER() OVER ...) would express
+    // this more naturally but PostgreSQL rejects them combined with FOR UPDATE in the same
+    // query, so this uses correlated subqueries instead.
     private static final String LOCK_PENDING_SQL = """
-            SELECT id FROM outbox_events
+            SELECT id FROM outbox_events o
             WHERE status = 'PENDING'
+              AND NOT EXISTS (
+                  SELECT 1 FROM outbox_events e2
+                  WHERE e2.aggregate_id = o.aggregate_id
+                    AND e2.status IN ('PROCESSING', 'FAILED')
+              )
+              AND created_at = (
+                  SELECT MIN(e3.created_at) FROM outbox_events e3
+                  WHERE e3.aggregate_id = o.aggregate_id
+                    AND e3.status = 'PENDING'
+              )
             ORDER BY created_at ASC
             LIMIT ?
             FOR UPDATE SKIP LOCKED
             """;
 
     private static final String LOCK_FAILED_SQL = """
-            SELECT id FROM outbox_events
+            SELECT id FROM outbox_events o
             WHERE status = 'FAILED'
               AND retry_count < ?
+              AND next_retry_at <= ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM outbox_events e2
+                  WHERE e2.aggregate_id = o.aggregate_id
+                    AND e2.status = 'PROCESSING'
+              )
+              AND created_at = (
+                  SELECT MIN(e3.created_at) FROM outbox_events e3
+                  WHERE e3.aggregate_id = o.aggregate_id
+                    AND e3.status = 'FAILED'
+                    AND e3.retry_count < ?
+                    AND e3.next_retry_at <= ?
+              )
             ORDER BY created_at ASC
             LIMIT ?
             FOR UPDATE SKIP LOCKED
@@ -115,6 +151,8 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
 
     private static final String SELECT_BY_IDS_PREFIX = "SELECT * FROM outbox_events WHERE id IN (";
 
+    private static final String ORDER_BY_CREATED_AT_SUFFIX = " ORDER BY created_at ASC";
+
     private static final String UPDATE_SQL = """
             UPDATE outbox_events
             SET status       = ?,
@@ -122,7 +160,8 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                 last_error   = ?,
                 published_at = ?,
                 locked_until = NULL,
-                locked_by    = NULL
+                locked_by    = NULL,
+                next_retry_at = ?
             WHERE id = ?
             """;
 
@@ -132,6 +171,13 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
               AND published_at < ?
             """;
 
+    // DEAD rows never got a published_at, so retention is measured from created_at.
+    private static final String DELETE_DEAD_SQL = """
+            DELETE FROM outbox_events
+            WHERE status = 'DEAD'
+              AND created_at < ?
+            """;
+
     private static final String RECOVER_STALE_LOCKS_SQL = """
             UPDATE outbox_events
             SET status       = 'PENDING',
@@ -139,6 +185,15 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                 locked_by    = NULL
             WHERE status = 'PROCESSING'
               AND locked_until < ?
+            """;
+
+    private static final String RELEASE_STALE_LOCKS_SQL = """
+            UPDATE outbox_events
+            SET status       = 'PENDING',
+                locked_until = NULL,
+                locked_by    = NULL
+            WHERE status = 'PROCESSING'
+              AND locked_by = ?
             """;
 
     // -------------------------------------------------------------------------
@@ -159,7 +214,8 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                 created_at     TIMESTAMP     NOT NULL,
                 published_at   TIMESTAMP,
                 locked_until   TIMESTAMP,
-                locked_by      VARCHAR(255)
+                locked_by      VARCHAR(255),
+                next_retry_at  TIMESTAMP
             )
             """;
 
@@ -168,23 +224,31 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             ON outbox_events(status, created_at)
             """;
 
+    // Supports the NOT EXISTS / earliest-per-aggregate correlated subqueries in
+    // LOCK_PENDING_SQL / LOCK_FAILED_SQL.
+    private static final String CREATE_AGGREGATE_INDEX_SQL = """
+            CREATE INDEX IF NOT EXISTS idx_outbox_aggregate_status
+            ON outbox_events(aggregate_id, status)
+            """;
+
     // -------------------------------------------------------------------------
     // Fields
     // -------------------------------------------------------------------------
 
     private final String instanceId = UUID.randomUUID().toString();
 
-    @ConfigProperty(name = "outbox.jdbc.lease-duration-seconds", defaultValue = "30")
-    int leaseDurationSeconds;
+    private final int leaseDurationSeconds;
 
     private final AgroalDataSource dataSource;
     private final OutboxHeadersSerializer headersSerializer;
 
     @Inject
     public JdbcOutboxRepository(AgroalDataSource dataSource,
-                                OutboxHeadersSerializer headersSerializer) {
+                                OutboxHeadersSerializer headersSerializer,
+                                OutboxConfig config) {
         this.dataSource = dataSource;
         this.headersSerializer = headersSerializer;
+        this.leaseDurationSeconds = config.jdbc().leaseDurationSeconds();
     }
 
     // -------------------------------------------------------------------------
@@ -241,8 +305,12 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                 batchSize,
                 conn -> {
                     PreparedStatement ps = conn.prepareStatement(LOCK_FAILED_SQL);
+                    Timestamp now = Timestamp.from(Instant.now());
                     ps.setInt(1, maxRetryCount);
-                    ps.setInt(2, batchSize);
+                    ps.setTimestamp(2, now);
+                    ps.setInt(3, maxRetryCount);
+                    ps.setTimestamp(4, now);
+                    ps.setInt(5, batchSize);
                     return ps;
                 },
                 (conn, id, lease) -> {
@@ -266,7 +334,9 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             ps.setString(3, event.getLastError());
             ps.setTimestamp(4, event.getPublishedAt() != null
                     ? Timestamp.from(event.getPublishedAt()) : null);
-            ps.setString(5, event.getId());
+            ps.setTimestamp(5, event.getNextRetryAt() != null
+                    ? Timestamp.from(event.getNextRetryAt()) : null);
+            ps.setString(6, event.getId());
             ps.executeUpdate();
 
         } catch (SQLException e) {
@@ -285,6 +355,20 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
 
         } catch (SQLException e) {
             throw new RuntimeException("Failed to delete published outbox events", e);
+        }
+    }
+
+    @Override
+    public int deleteDeadOlderThan(int olderThanDays) {
+        Instant cutoff = Instant.now().minusSeconds((long) olderThanDays * 86400);
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(DELETE_DEAD_SQL)) {
+
+            ps.setTimestamp(1, Timestamp.from(cutoff));
+            return ps.executeUpdate();
+
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to delete dead outbox events", e);
         }
     }
 
@@ -320,10 +404,33 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             } catch (SQLException ex) {
                 log.debug("Index may already exist: {}", ex.getMessage());
             }
+            try {
+                stmt.execute(CREATE_AGGREGATE_INDEX_SQL);
+            } catch (SQLException ex) {
+                log.debug("Index may already exist: {}", ex.getMessage());
+            }
             log.info("Outbox JDBC table initialized (instanceId={}).", instanceId);
 
         } catch (SQLException e) {
             throw new RuntimeException("Failed to create outbox table", e);
+        }
+    }
+
+    @Override
+    public long releaseStaleLocks() {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(RELEASE_STALE_LOCKS_SQL)) {
+
+            ps.setString(1, instanceId);
+            long recovered = ps.executeUpdate();
+            if (recovered > 0) {
+                log.warn("Released {} locked outbox event(s) back to PENDING (instanceId={}).",
+                        recovered, instanceId);
+            }
+            return recovered;
+
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to recover stale outbox locks", e);
         }
     }
 
@@ -397,7 +504,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
 
         String placeholders = "?,".repeat(ids.size());
         String sql = SELECT_BY_IDS_PREFIX
-                + placeholders.substring(0, placeholders.length() - 1) + ")";
+                + placeholders.substring(0, placeholders.length() - 1) + ")" + ORDER_BY_CREATED_AT_SUFFIX;
 
         List<OutboxEvent> events = new ArrayList<>();
         try (Connection conn = dataSource.getConnection();

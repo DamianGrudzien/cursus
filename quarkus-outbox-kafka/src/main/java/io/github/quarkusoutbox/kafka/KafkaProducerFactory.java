@@ -1,15 +1,17 @@
 package io.github.quarkusoutbox.kafka;
 
+import io.github.quarkusoutbox.core.config.OutboxConfig;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Disposes;
 import jakarta.enterprise.inject.Produces;
+import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.common.serialization.StringSerializer;
-import org.eclipse.microprofile.config.inject.ConfigProperty;
 
-import java.util.Optional;
+import java.time.Duration;
 import java.util.Properties;
 
 /**
@@ -28,41 +30,55 @@ import java.util.Properties;
 @ApplicationScoped
 public class KafkaProducerFactory {
 
-    @ConfigProperty(name = "outbox.kafka.producer.bootstrap-servers",
-                    defaultValue = "localhost:9092")
-    String bootstrapServers;
+    private final OutboxConfig.Kafka.Producer config;
 
-    @ConfigProperty(name = "outbox.kafka.producer.acks", defaultValue = "all")
-    String acks;
-
-    @ConfigProperty(name = "outbox.kafka.producer.retries", defaultValue = "3")
-    int retries;
-
-    @ConfigProperty(name = "outbox.kafka.producer.linger-ms", defaultValue = "5")
-    int lingerMs;
-
-    @ConfigProperty(name = "outbox.kafka.producer.enable-idempotence", defaultValue = "true")
-    boolean enableIdempotence;
-
-    @ConfigProperty(name = "outbox.kafka.producer.client-id")
-    Optional<String> clientId;
+    @Inject
+    public KafkaProducerFactory(OutboxConfig config) {
+        this.config = config.kafka().producer();
+    }
 
     @Produces
     @Singleton
     public KafkaProducer<String, String> kafkaProducer() {
         Properties props = new Properties();
-        props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);
+        props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, config.bootstrapServers());
         props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
         props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
-        props.put(ProducerConfig.ACKS_CONFIG, acks);
-        props.put(ProducerConfig.RETRIES_CONFIG, retries);
-        props.put(ProducerConfig.LINGER_MS_CONFIG, lingerMs);
-        props.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, enableIdempotence);
-        clientId.ifPresent(id -> props.put(ProducerConfig.CLIENT_ID_CONFIG, id));
+        props.put(ProducerConfig.ACKS_CONFIG, config.acks());
+        props.put(ProducerConfig.RETRIES_CONFIG, config.retries());
+        props.put(ProducerConfig.LINGER_MS_CONFIG, config.lingerMs());
+        props.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, config.enableIdempotence());
+        config.clientId().ifPresent(id -> props.put(ProducerConfig.CLIENT_ID_CONFIG, id));
 
         log.info("Creating Kafka producer for outbox: bootstrapServers={}, acks={}, idempotence={}",
-                bootstrapServers, acks, enableIdempotence);
+                config.bootstrapServers(), config.acks(), config.enableIdempotence());
 
         return new KafkaProducer<>(props);
+    }
+
+    /**
+     * Closes the producer on container shutdown.
+     * <p>
+     * Without this, records still sitting in the producer's accumulator (the outbox uses
+     * {@code linger.ms}, so there is almost always a buffer) are lost on a graceful shutdown.
+     * {@code flush()} blocks until every buffered record has been acknowledged or has failed;
+     * {@code close(Duration)} then bounds how long shutdown may hang if the broker is
+     * unreachable — anything still pending after the timeout is aborted.
+     */
+    void closeProducer(@Disposes KafkaProducer<String, String> producer) {
+        long closeTimeoutSeconds = config.closeTimeoutSeconds();
+        log.info("Closing outbox Kafka producer (flushing buffered records, timeout={}s)...",
+                closeTimeoutSeconds);
+        try {
+            producer.flush();
+        } catch (Exception e) {
+            log.warn("Failed to flush outbox Kafka producer during shutdown: {}", e.getMessage(), e);
+        }
+        try {
+            producer.close(Duration.ofSeconds(closeTimeoutSeconds));
+            log.info("Outbox Kafka producer closed.");
+        } catch (Exception e) {
+            log.warn("Failed to close outbox Kafka producer cleanly: {}", e.getMessage(), e);
+        }
     }
 }

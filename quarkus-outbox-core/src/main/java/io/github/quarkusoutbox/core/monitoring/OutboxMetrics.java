@@ -45,6 +45,7 @@ public class OutboxMetrics {
     public static final String METRIC_FAILED     = "outbox.events.failed";
     public static final String METRIC_DEAD       = "outbox.events.dead";
     public static final String METRIC_RECOVERED  = "outbox.events.recovered";
+    public static final String METRIC_RELEASED  = "outbox.events.released";
 
     // Tag names
     public static final String TAG_EVENT_TYPE    = "eventType";
@@ -88,6 +89,18 @@ public class OutboxMetrics {
         if (count > 0) {
             Counter.builder(METRIC_RECOVERED)
                     .description("Outbox events recovered from stale PROCESSING locks")
+                    .register(registry)
+                    .increment(count);
+        }
+    }
+
+    /**
+     * Increments the released counter by the number of stale locks that were reset.
+     */
+    public void recordReleased(long count) {
+        if (count > 0) {
+            Counter.builder(METRIC_RELEASED)
+                    .description("Outbox events released from stale PROCESSING locks")
                     .register(registry)
                     .increment(count);
         }

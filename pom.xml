@@ -15,21 +15,26 @@
     <modules>
         <module>quarkus-outbox-core</module>
         <module>quarkus-outbox-jdbc</module>
-        <module>quarkus-outbox-mongodb</module>
         <module>quarkus-outbox-kafka</module>
+        <module>quarkus-outbox-core-deployment</module>
+        <module>quarkus-outbox-jdbc-deployment</module>
+        <module>quarkus-outbox-kafka-deployment</module>
+        <module>quarkus-outbox-integration-tests</module>
     </modules>
     <!--
-        quarkus-outbox-deployment (Quarkus Extension z auto-config i Dev Services)
-        nie jest jeszcze zaimplementowany.
-        Do tego czasu biblioteka działa jako zwykłe zależności JAR + CDI,
-        wymaga jandex-maven-plugin w każdym module (patrz sekcja <build> poniżej).
+        quarkus-outbox-core ma dwa właściwe rozszerzenia Quarkusa — quarkus-outbox-jdbc
+        (+ -deployment) i quarkus-outbox-kafka (+ -deployment) — każde z własnym
+        quarkus-extension-maven-plugin (generuje quarkus-extension.yaml) i BuildStepami
+        w odpowiednim module -deployment (AdditionalBeanBuildItem zamiast ręcznego
+        jandex-maven-plugin). Wspólny quarkus-outbox-deployment (build-time walidacja
+        configu + Dev UI) nie jest jeszcze zaimplementowany.
     -->
 
     <properties>
         <maven.compiler.source>17</maven.compiler.source>
         <maven.compiler.target>17</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <quarkus.version>3.8.4</quarkus.version>
+        <quarkus.version>3.38.2</quarkus.version>
         <lombok.version>1.18.32</lombok.version>
     </properties>
 
@@ -55,11 +60,6 @@
             </dependency>
             <dependency>
                 <groupId>io.github.quarkus-outbox</groupId>
-                <artifactId>quarkus-outbox-mongodb</artifactId>
-                <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>io.github.quarkus-outbox</groupId>
                 <artifactId>quarkus-outbox-kafka</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -71,7 +71,6 @@
             </dependency>
         </dependencies>
     </dependencyManagement>
-
     <build>
         <pluginManagement>
             <plugins>
@@ -93,6 +92,30 @@
                             </path>
                         </annotationProcessorPaths>
                     </configuration>
+                </plugin>
+                <!--
+                    Bez jawnej wersji Maven używa domyślnego (bardzo starego) bindingu
+                    surefire, który nie widzi testów JUnit 5 / JUnit Platform i cicho
+                    zwraca "Tests run: 0" zamiast błędu.
+                -->
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.2.5</version>
+                </plugin>
+
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-failsafe-plugin</artifactId>
+                    <version>3.2.5</version>
+                    <executions>
+                        <execution>
+                            <goals>
+                                <goal>integration-test</goal>
+                                <goal>verify</goal>
+                            </goals>
+                        </execution>
+                    </executions>
                 </plugin>
             </plugins>
         </pluginManagement>

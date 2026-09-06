@@ -11,7 +11,6 @@ import java.util.List;
  * Provided implementations:
  * <ul>
  *   <li>{@code JdbcOutboxRepository} — for PostgreSQL / MySQL / MariaDB</li>
- *   <li>{@code MongoOutboxRepository} — for MongoDB</li>
  * </ul>
  * You can also provide your own implementation by creating a CDI bean
  * that implements this interface. Mark the built-in one as {@code @Alternative}
@@ -59,4 +58,16 @@ public interface OutboxRepository {
      * @return number of deleted records
      */
     int deletePublishedOlderThan(int olderThanDays);
+
+    /**
+     * Deletes all events with DEAD status older than the given number of days.
+     * <p>
+     * Age is measured from {@code createdAt} — a DEAD event was never delivered, so it has
+     * no {@code publishedAt} to key off. Called by the cleanup scheduler only when
+     * {@code outbox.cleanup.dead-enabled=true}.
+     *
+     * @param olderThanDays retention period in days
+     * @return number of deleted records
+     */
+    int deleteDeadOlderThan(int olderThanDays);
 }

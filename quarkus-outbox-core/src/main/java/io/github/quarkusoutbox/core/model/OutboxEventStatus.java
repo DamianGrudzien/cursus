@@ -11,6 +11,12 @@ public enum OutboxEventStatus {
     PENDING,
 
     /**
+     * Event has been claimed by an instance and is being published. Reset back to
+     * {@code PENDING} if the claiming instance crashes before its lease expires.
+     */
+    PROCESSING,
+
+    /**
      * Event has been successfully published to the message broker.
      */
     PUBLISHED,

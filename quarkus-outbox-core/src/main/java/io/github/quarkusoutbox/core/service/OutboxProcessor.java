@@ -4,9 +4,8 @@ import io.github.quarkusoutbox.core.config.OutboxConfig;
 import io.github.quarkusoutbox.core.model.OutboxEvent;
 import io.github.quarkusoutbox.core.monitoring.OutboxDeadEvent;
 import io.github.quarkusoutbox.core.monitoring.OutboxMetrics;
-import io.github.quarkusoutbox.core.spi.OutboxEventPublisher;
-import io.github.quarkusoutbox.core.spi.OutboxRepository;
-import io.github.quarkusoutbox.core.spi.StaleLockRecoverable;
+import io.github.quarkusoutbox.core.spi.*;
+import io.quarkus.runtime.Shutdown;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
@@ -17,7 +16,13 @@ import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Core scheduler responsible for polling the outbox table and publishing events.
@@ -44,12 +49,14 @@ import java.util.List;
 public class OutboxProcessor {
 
     // MDC keys used in structured logs for DEAD events
-    private static final String MDC_EVENT_ID       = "outbox.eventId";
-    private static final String MDC_EVENT_TYPE     = "outbox.eventType";
+    private static final String MDC_EVENT_ID = "outbox.eventId";
+    private static final String MDC_EVENT_TYPE = "outbox.eventType";
     private static final String MDC_AGGREGATE_TYPE = "outbox.aggregateType";
-    private static final String MDC_AGGREGATE_ID   = "outbox.aggregateId";
-    private static final String MDC_RETRY_COUNT    = "outbox.retryCount";
-    private static final String MDC_LAST_ERROR     = "outbox.lastError";
+    private static final String MDC_AGGREGATE_ID = "outbox.aggregateId";
+    private static final String MDC_RETRY_COUNT = "outbox.retryCount";
+    private static final String MDC_LAST_ERROR = "outbox.lastError";
+
+    private static final long SEND_TIMEOUT_SECONDS = 10;
 
     private final OutboxRepository repository;
     private final OutboxEventPublisher publisher;
@@ -57,6 +64,7 @@ public class OutboxProcessor {
     private final OutboxMetrics metrics;
     private final Event<OutboxDeadEvent> deadEventBus;
     private final Instance<StaleLockRecoverable> staleLockRecoverable;
+    private final Instance<StaleLockRelease> staleLockRelease;
 
     @Inject
     public OutboxProcessor(OutboxRepository repository,
@@ -64,13 +72,15 @@ public class OutboxProcessor {
                            OutboxConfig config,
                            OutboxMetrics metrics,
                            Event<OutboxDeadEvent> deadEventBus,
-                           Instance<StaleLockRecoverable> staleLockRecoverable) {
-        this.repository           = repository;
-        this.publisher            = publisher;
-        this.config               = config;
-        this.metrics              = metrics;
-        this.deadEventBus         = deadEventBus;
+                           Instance<StaleLockRecoverable> staleLockRecoverable,
+                           Instance<StaleLockRelease> staleLockRelease) {
+        this.repository = repository;
+        this.publisher = publisher;
+        this.config = config;
+        this.metrics = metrics;
+        this.deadEventBus = deadEventBus;
         this.staleLockRecoverable = staleLockRecoverable;
+        this.staleLockRelease = staleLockRelease;
     }
 
     // -------------------------------------------------------------------------
@@ -104,43 +114,66 @@ public class OutboxProcessor {
         }
 
         log.debug("Processing {} outbox event(s).", events.size());
-        events.forEach(this::processEvent);
+        Map<OutboxEvent, CompletableFuture<Void>> mapEvents = new HashMap<>();
+        events.forEach((event) -> {
+            CompletableFuture<Void> asyncEvent = this.processAsyncEvent(event);
+            mapEvents.putIfAbsent(event, asyncEvent);
+        });
+        mapEvents.forEach((event, voidCompletableFuture) -> {
+            try {
+                voidCompletableFuture.get(SEND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                event.markPublished();
+                repository.update(event);
+
+                metrics.recordPublished(event.getEventType(), event.getAggregateType());
+                log.info("Outbox event published: id={}, type={}, aggregateId={}",
+                        event.getId(), event.getEventType(), event.getAggregateId());
+
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                handlePublishFailure(event, e);
+            } catch (ExecutionException | TimeoutException e) {
+                handlePublishFailure(event, e);
+            }
+        });
     }
 
     @Scheduled(cron = "${outbox.cleanup.cron:0 0 0 * * ?}", identity = "outbox-cleanup")
     @Transactional(Transactional.TxType.REQUIRED)
-    public void cleanupPublishedEvents() {
+    public void cleanupOldEvents() {
         if (!config.enabled() || !config.cleanup().enabled()) return;
 
-        int deleted = repository.deletePublishedOlderThan(config.cleanup().retentionDays());
+        int deletedPublished = repository.deletePublishedOlderThan(config.cleanup().retentionDays());
         log.info("Outbox cleanup: deleted {} published event(s) older than {} day(s).",
-                deleted, config.cleanup().retentionDays());
+                deletedPublished, config.cleanup().retentionDays());
+
+        // DEAD events are opt-in: they were never delivered, so deleting them loses data
+        // unless the application captured them via OutboxDeadEvent / a dead-letter process.
+        if (config.cleanup().deadEnabled()) {
+            int deletedDead = repository.deleteDeadOlderThan(config.cleanup().deadRetentionDays());
+            log.info("Outbox cleanup: deleted {} dead event(s) older than {} day(s).",
+                    deletedDead, config.cleanup().deadRetentionDays());
+        }
     }
 
     // -------------------------------------------------------------------------
     // Internal — event processing
     // -------------------------------------------------------------------------
 
-    private void processEvent(OutboxEvent event) {
+    private CompletableFuture<Void> processAsyncEvent(OutboxEvent event) {
         try {
-            log.debug("Publishing outbox event: id={}, type={}, aggregateId={}",
+            log.debug("Publishing async outbox event: id={}, type={}, aggregateId={}",
                     event.getId(), event.getEventType(), event.getAggregateId());
 
-            publisher.publish(event);
-            event.markPublished();
-            repository.update(event);
-
-            metrics.recordPublished(event.getEventType(), event.getAggregateType());
-            log.info("Outbox event published: id={}, type={}, aggregateId={}",
-                    event.getId(), event.getEventType(), event.getAggregateId());
-
+            return publisher.publishAsync(event);
         } catch (Exception ex) {
             handlePublishFailure(event, ex);
+            return CompletableFuture.failedFuture(ex);
         }
     }
 
     private void handlePublishFailure(OutboxEvent event, Exception ex) {
-        event.markFailed(ex.getMessage());
+        event.markFailed(ex.getMessage(), config.retry().baseDelay());
         int attempts = event.getRetryCount();
 
         log.warn("Failed to publish outbox event: id={}, type={}, aggregateId={}, attempt={}, error={}",
@@ -163,22 +196,22 @@ public class OutboxProcessor {
     private void notifyDead(OutboxEvent event) {
         // Layer 1: Structured log with MDC — searchable in Loki / ELK
         try {
-            MDC.put(MDC_EVENT_ID,       event.getId());
-            MDC.put(MDC_EVENT_TYPE,     event.getEventType());
+            MDC.put(MDC_EVENT_ID, event.getId());
+            MDC.put(MDC_EVENT_TYPE, event.getEventType());
             MDC.put(MDC_AGGREGATE_TYPE, event.getAggregateType());
-            MDC.put(MDC_AGGREGATE_ID,   event.getAggregateId());
-            MDC.put(MDC_RETRY_COUNT,    String.valueOf(event.getRetryCount()));
-            MDC.put(MDC_LAST_ERROR,     event.getLastError());
+            MDC.put(MDC_AGGREGATE_ID, event.getAggregateId());
+            MDC.put(MDC_RETRY_COUNT, String.valueOf(event.getRetryCount()));
+            MDC.put(MDC_LAST_ERROR, event.getLastError());
 
             log.error(
-                "[OUTBOX-DEAD] Event exceeded max retry attempts and requires manual intervention. " +
-                "eventId={}, eventType={}, aggregateType={}, aggregateId={}, attempts={}, lastError={}",
-                event.getId(),
-                event.getEventType(),
-                event.getAggregateType(),
-                event.getAggregateId(),
-                event.getRetryCount(),
-                event.getLastError()
+                    "[OUTBOX-DEAD] Event exceeded max retry attempts and requires manual intervention. " +
+                            "eventId={}, eventType={}, aggregateType={}, aggregateId={}, attempts={}, lastError={}",
+                    event.getId(),
+                    event.getEventType(),
+                    event.getAggregateType(),
+                    event.getAggregateId(),
+                    event.getRetryCount(),
+                    event.getLastError()
             );
         } finally {
             MDC.remove(MDC_EVENT_ID);
@@ -200,8 +233,8 @@ public class OutboxProcessor {
         deadEventBus.fireAsync(new OutboxDeadEvent(event, event.getRetryCount()))
                 .exceptionally(ex -> {
                     log.error("OutboxDeadEvent observer threw an exception. " +
-                              "The event is still marked DEAD in the database. Error: {}",
-                              ex.getMessage(), ex);
+                                    "The event is still marked DEAD in the database. Error: {}",
+                            ex.getMessage(), ex);
                     return null;
                 });
     }
@@ -216,6 +249,20 @@ public class OutboxProcessor {
         long recovered = staleLockRecoverable.get().recoverStaleLocks();
         if (recovered > 0) {
             metrics.recordRecovered(recovered);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Release all locks on shutdown
+    // -------------------------------------------------------------------------
+
+    @Shutdown
+    public void shutdown() {
+        if (staleLockRelease.isUnsatisfied()) return;
+
+        long released = staleLockRelease.get().releaseStaleLocks();
+        if (released > 0) {
+            metrics.recordReleased(released);
         }
     }
 }

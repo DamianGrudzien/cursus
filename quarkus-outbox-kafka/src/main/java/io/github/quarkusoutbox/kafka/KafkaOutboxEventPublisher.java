@@ -7,16 +7,15 @@ import io.github.quarkusoutbox.core.spi.OutboxPublishException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.kafka.clients.producer.Callback;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.header.internals.RecordHeaders;
+import org.jspecify.annotations.NonNull;
 
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.util.concurrent.*;
 
 /**
  * Kafka implementation of {@link OutboxEventPublisher}.
@@ -61,15 +60,7 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
 
     @Override
     public void publish(OutboxEvent event) {
-        String topic = resolveTopic(event);
-        String key = event.getAggregateId();
-        String value = event.getPayload();
-
-        RecordHeaders kafkaHeaders = buildHeaders(event);
-        ProducerRecord<String, String> record = new ProducerRecord<>(topic, null, key, value, kafkaHeaders);
-
-        log.debug("Sending outbox event to Kafka: topic={}, key={}, eventId={}",
-                topic, key, event.getId());
+        ProducerRecord<String, String> record = getProducerRecord(event);
 
         try {
             Future<RecordMetadata> future = producer.send(record);
@@ -91,6 +82,38 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
         return "KafkaOutboxEventPublisher";
     }
 
+    @Override
+    public CompletableFuture<Void> publishAsync(OutboxEvent event) {
+        ProducerRecord<String, String> record = getProducerRecord(event);
+
+        CompletableFuture<Void> completableFuture = new CompletableFuture<>();
+        try {
+            producer.send(record, (metadata, exception) -> {
+            if (exception == null) {
+                completableFuture.complete(null);
+            } else {
+                completableFuture.completeExceptionally(exception);
+            }
+            });
+        } catch (Exception e) {
+            Thread.currentThread().interrupt();
+            throw new OutboxPublishException("Kafka send exception for event: " + event.getId(), e);
+        }
+        return completableFuture;
+    }
+
+    private @NonNull ProducerRecord<String, String> getProducerRecord(OutboxEvent event) {
+        String topic = resolveTopic(event);
+        String key = event.getAggregateId();
+        String value = event.getPayload();
+
+        RecordHeaders kafkaHeaders = buildHeaders(event);
+        ProducerRecord<String, String> record = new ProducerRecord<>(topic, null, key, value, kafkaHeaders);
+
+        log.debug("Sending outbox event to Kafka: topic={}, key={}, eventId={}",
+                topic, key, event.getId());
+        return record;
+    }
     // ---- Topic resolution ----
 
     private String resolveTopic(OutboxEvent event) {
@@ -109,7 +132,7 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
 
         // 3. Prefix + eventType
         if (event.getEventType() != null && !event.getEventType().isBlank()) {
-            return config.kafka().topicPrefix() + event.getEventType();
+            return config.kafka().topicPrefix().orElse("") + event.getEventType();
         }
 
         // 4. Default topic fallback

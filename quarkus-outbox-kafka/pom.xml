@@ -41,20 +41,14 @@
 
     <build>
         <plugins>
-            <!--
-                Jandex index jest wymagany żeby Quarkus Arc wykrył beany CDI
-                (@ApplicationScoped, @Inject) z tego JAR-a gdy jest dołączony
-                jako zwykła zależność Maven (bez pełnego mechanizmu Quarkus Extension).
-            -->
             <plugin>
-                <groupId>io.smallrye</groupId>
-                <artifactId>jandex-maven-plugin</artifactId>
-                <version>3.1.6</version>
+                <groupId>io.quarkus</groupId>
+                <artifactId>quarkus-extension-maven-plugin</artifactId>
+                <version>${quarkus.version}</version>
                 <executions>
                     <execution>
-                        <id>make-index</id>
                         <goals>
-                            <goal>jandex</goal>
+                            <goal>extension-descriptor</goal>
                         </goals>
                     </execution>
                 </executions>

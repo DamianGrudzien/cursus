@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="
+            http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+
+    <!--
+    Wspiera predykaty NOT EXISTS / earliest-per-aggregate w LOCK_PENDING_SQL i
+    LOCK_FAILED_SQL (JdbcOutboxRepository), które gwarantują, że co najwyżej jeden
+    event danego aggregate_id jest claimowalny naraz w całym klastrze instancji.
+    -->
+    <changeSet id="0004-add-aggregate-status-index" author="quarkus-outbox">
+        <createIndex indexName="idx_outbox_aggregate_status"
+                     tableName="outbox_events">
+            <column name="aggregate_id"/>
+            <column name="status"/>
+        </createIndex>
+    </changeSet>
+</databaseChangeLog>

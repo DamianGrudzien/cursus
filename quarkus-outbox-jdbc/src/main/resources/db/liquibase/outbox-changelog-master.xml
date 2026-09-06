@@ -31,4 +31,10 @@
     <include file="db/liquibase/changes/0002-migrate-headers-to-json.xml"
              relativeToChangelogFile="false"/>
 
+    <include file="db/liquibase/changes/0003-add-next-retry-at.xml"
+             relativeToChangelogFile="false"/>
+
+    <include file="db/liquibase/changes/0004-add-aggregate-status-index.xml"
+             relativeToChangelogFile="false"/>
+
 </databaseChangeLog>
