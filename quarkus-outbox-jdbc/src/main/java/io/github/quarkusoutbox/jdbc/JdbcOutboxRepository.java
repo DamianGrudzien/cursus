@@ -153,6 +153,17 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
 
     private static final String ORDER_BY_CREATED_AT_SUFFIX = " ORDER BY created_at ASC";
 
+    // The "locked_by" guard is load-bearing: without it, an instance whose lease expired
+    // mid-publish (slow broker, GC pause) could finish AFTER recoverStaleLocks() already
+    // reset the row to PENDING and a DIFFERENT instance re-claimed and published it — and
+    // this UPDATE would then silently clobber that other instance's result (e.g. stomp a
+    // fresh PUBLISHED/PROCESSING back to FAILED). "locked_by = ?" blocks exactly that: once
+    // another instance has re-claimed the row, locked_by is its id, not ours, so our stale
+    // update becomes a no-op instead of a lost update. "OR locked_by IS NULL" is kept
+    // permissive for rows nobody currently holds a lease on — e.g. a row whose lease was
+    // recovered but not yet re-claimed by anyone, or one updated without ever going through
+    // the claim flow (as some tests do) — since there is no other instance's result to
+    // protect in that case.
     private static final String UPDATE_SQL = """
             UPDATE outbox_events
             SET status       = ?,
@@ -163,6 +174,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                 locked_by    = NULL,
                 next_retry_at = ?
             WHERE id = ?
+              AND (locked_by = ? OR locked_by IS NULL)
             """;
 
     private static final String DELETE_PUBLISHED_SQL = """
@@ -337,7 +349,15 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             ps.setTimestamp(5, event.getNextRetryAt() != null
                     ? Timestamp.from(event.getNextRetryAt()) : null);
             ps.setString(6, event.getId());
-            ps.executeUpdate();
+            ps.setString(7, instanceId);
+            int updated = ps.executeUpdate();
+
+            if (updated == 0) {
+                log.warn("Outbox event update skipped: lease no longer owned by this instance " +
+                                "(id={}, attemptedStatus={}, instanceId={}). The event was likely " +
+                                "reclaimed by another instance after a stale-lock recovery.",
+                        event.getId(), event.getStatus(), instanceId);
+            }
 
         } catch (SQLException e) {
             throw new RuntimeException("Failed to update outbox event: " + event.getId(), e);

@@ -96,8 +96,13 @@ public class OutboxEvent {
         this.publishedAt = Instant.now();
     }
 
+    // Clamped so a pathologically high outbox.retry.max-attempts can't overflow the
+    // multiplication below (Duration.multipliedBy throws ArithmeticException on overflow).
+    private static final int MAX_BACKOFF_EXPONENT = 20;
+
     public void markFailed(String errorMessage, Duration baseDelay) {
-        this.nextRetryAt = Instant.now().plus(baseDelay.multipliedBy((long) Math.pow(2,retryCount)));
+        int exponent = Math.min(retryCount, MAX_BACKOFF_EXPONENT);
+        this.nextRetryAt = Instant.now().plus(baseDelay.multipliedBy((long) Math.pow(2, exponent)));
         this.retryCount++;
         this.lastError = errorMessage;
         this.status = OutboxEventStatus.FAILED;

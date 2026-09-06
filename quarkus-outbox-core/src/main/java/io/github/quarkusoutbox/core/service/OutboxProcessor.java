@@ -120,20 +120,37 @@ public class OutboxProcessor {
             mapEvents.putIfAbsent(event, asyncEvent);
         });
         mapEvents.forEach((event, voidCompletableFuture) -> {
+            // Every event in the batch is finalized inside the SAME JTA transaction
+            // (processOutbox() is @Transactional). An unexpected RuntimeException escaping
+            // this lambda (e.g. an overflow in markFailed's backoff math, a broken
+            // MeterRegistry, a bug in a custom publisher/repository) would propagate out of
+            // processOutbox() and roll back the whole transaction — including the
+            // repository.update() calls already made for events earlier in this same batch
+            // that were genuinely published to the real broker. Those rows would revert to
+            // PROCESSING and get republished on the next cycle: a duplicate delivery for the
+            // entire batch, not just the event that misbehaved. Catching RuntimeException
+            // here (Error is intentionally left to propagate — a JVM-level failure should
+            // still abort the transaction) keeps one bad event from taking the rest down.
             try {
-                voidCompletableFuture.get(SEND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-                event.markPublished();
-                repository.update(event);
+                try {
+                    voidCompletableFuture.get(SEND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                    event.markPublished();
+                    repository.update(event);
 
-                metrics.recordPublished(event.getEventType(), event.getAggregateType());
-                log.info("Outbox event published: id={}, type={}, aggregateId={}",
-                        event.getId(), event.getEventType(), event.getAggregateId());
+                    metrics.recordPublished(event.getEventType(), event.getAggregateType());
+                    log.info("Outbox event published: id={}, type={}, aggregateId={}",
+                            event.getId(), event.getEventType(), event.getAggregateId());
 
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                handlePublishFailure(event, e);
-            } catch (ExecutionException | TimeoutException e) {
-                handlePublishFailure(event, e);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    handlePublishFailure(event, e);
+                } catch (ExecutionException | TimeoutException e) {
+                    handlePublishFailure(event, e);
+                }
+            } catch (RuntimeException unexpected) {
+                log.error("Unexpected error while finalizing outbox event; skipping it for this " +
+                                "cycle without rolling back the rest of the batch: id={}, type={}, aggregateId={}",
+                        event.getId(), event.getEventType(), event.getAggregateId(), unexpected);
             }
         });
     }
@@ -160,6 +177,15 @@ public class OutboxProcessor {
     // Internal — event processing
     // -------------------------------------------------------------------------
 
+    /**
+     * Kicks off the publish. Deliberately does NOT call {@link #handlePublishFailure}
+     * itself when {@code publisher.publishAsync()} throws synchronously — it only wraps
+     * the exception into a failed future. Failure handling happens exactly once, in the
+     * {@code mapEvents.forEach} loop in {@link #processOutbox()}, which unwraps this same
+     * future via {@code .get()}. Calling {@code handlePublishFailure} here too would double
+     * it (retryCount incremented twice, DB updated twice, DEAD notified twice) for any
+     * publisher that fails synchronously instead of returning an already-failed future.
+     */
     private CompletableFuture<Void> processAsyncEvent(OutboxEvent event) {
         try {
             log.debug("Publishing async outbox event: id={}, type={}, aggregateId={}",
@@ -167,7 +193,8 @@ public class OutboxProcessor {
 
             return publisher.publishAsync(event);
         } catch (Exception ex) {
-            handlePublishFailure(event, ex);
+            log.debug("Publisher threw synchronously for outbox event: id={}, type={}",
+                    event.getId(), event.getEventType(), ex);
             return CompletableFuture.failedFuture(ex);
         }
     }
