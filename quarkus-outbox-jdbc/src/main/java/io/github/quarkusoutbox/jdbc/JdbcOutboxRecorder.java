@@ -22,6 +22,20 @@ import lombok.extern.slf4j.Slf4j;
 @Recorder
 public class JdbcOutboxRecorder {
 
+    /**
+     * Bytecode-recorded at {@code RUNTIME_INIT} to conditionally create the outbox table before
+     * the application starts.
+     * <p>
+     * Looks up the already-initialized {@link JdbcOutboxRepository} and {@link OutboxConfig}
+     * CDI beans from the given {@code beanContainer} rather than receiving them as recorder
+     * arguments, since build-time recorded values can't carry live bean references. Delegates
+     * to {@link JdbcOutboxRepository#createTableIfNotExists()} only when
+     * {@code outbox.jdbc.auto-create-table=true}; otherwise this is a no-op and schema
+     * management is left to the consumer (e.g. the bundled Flyway/Liquibase migrations).
+     *
+     * @param beanContainer the running ArC bean container, supplied by the
+     *                      {@code @Record(RUNTIME_INIT)} build step at application startup
+     */
     public void createTableIfNeeded(BeanContainer beanContainer) {
         JdbcOutboxRepository repository = beanContainer.beanInstance(JdbcOutboxRepository.class);
         OutboxConfig config = beanContainer.beanInstance(OutboxConfig.class);

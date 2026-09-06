@@ -21,22 +21,36 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * JDBC-based implementation of {@link OutboxRepository} safe for multi-instance deployments.
+ * JDBC-based implementation of {@link OutboxRepository} safe for multi-instance deployments,
+ * targeting PostgreSQL, MySQL and MariaDB through an injected {@link AgroalDataSource}. Also
+ * implements the optional {@link StaleLockRecoverable} and {@link StaleLockRelease} SPIs, since
+ * this repository's multi-instance safety is built on lease-based locking.
  *
  * <h2>Multi-instance safety mechanisms</h2>
  * <ol>
  *   <li><b>Pessimistic locking</b> — {@code SELECT ... FOR UPDATE SKIP LOCKED} ensures that
- *       two instances never pick the same row. One instance locks the row; the other skips it.</li>
+ *       two instances never pick the same row. One instance locks the row; the other skips it.
+ *       The same lock statements also carry {@code NOT EXISTS} / earliest-per-aggregate
+ *       predicates so that a claimed batch never contains two events with the same
+ *       {@code aggregate_id}, which is what lets {@code OutboxProcessor} preserve per-aggregate
+ *       delivery order — the documented tradeoff is that throughput per aggregate is capped at
+ *       one event per polling cycle, regardless of {@code batch-size}.</li>
  *   <li><b>Lease / PROCESSING status</b> — after claiming a batch, rows are immediately
  *       set to {@code PROCESSING} with {@code locked_until = NOW() + lease_duration} and
  *       {@code locked_by = <instance-uuid>}.</li>
  *   <li><b>Crash recovery</b> — {@link #recoverStaleLocks()} resets rows stuck in
- *       {@code PROCESSING} whose {@code locked_until} has passed back to {@code PENDING}.</li>
+ *       {@code PROCESSING} whose {@code locked_until} has passed back to {@code PENDING},
+ *       regardless of which instance held the lease.</li>
+ *   <li><b>Graceful shutdown</b> — {@link #releaseStaleLocks()} resets only this instance's own
+ *       currently-held, not-yet-expired leases back to {@code PENDING} immediately, so another
+ *       instance doesn't have to wait out the full lease duration to pick up the work.</li>
  * </ol>
  *
  * <h2>Header serialization</h2>
- * Headers are stored as JSON (e.g. {@code {"X-Correlation-Id":"abc","Authorization":"Bearer xyz"}}).
- * The old {@code key=value;} format is still readable for backwards compatibility.
+ * The {@code headers} {@code TEXT} column is populated by the injected
+ * {@link OutboxHeadersSerializer} (JSON, e.g.
+ * {@code {"X-Correlation-Id":"abc","Authorization":"Bearer xyz"}}, with the legacy
+ * {@code key=value;} format still readable on read for backwards compatibility).
  *
  * <h2>Required schema</h2>
  * <pre>
@@ -58,6 +72,10 @@ import java.util.UUID;
  * );
  * CREATE INDEX idx_outbox_status_created ON outbox_events(status, created_at);
  * </pre>
+ * This DDL is also expressed as versioned Flyway/Liquibase scripts under
+ * {@code quarkus-outbox-jdbc/src/main/resources/db} for both PostgreSQL and MySQL, for
+ * consumers who set {@code outbox.jdbc.auto-create-table=false} and manage the schema
+ * themselves. Any change to {@code CREATE_TABLE_SQL} must be mirrored there.
  *
  * <h2>Configuration</h2>
  * <pre>
@@ -213,6 +231,10 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     // DDL
     // -------------------------------------------------------------------------
 
+    // Keep this in sync with the Flyway/Liquibase scripts under
+    // quarkus-outbox-jdbc/src/main/resources/db (both PostgreSQL and MySQL) — those are the
+    // schema definition for consumers who disable outbox.jdbc.auto-create-table, and must not
+    // drift from what this auto-create path produces.
     private static final String CREATE_TABLE_SQL = """
             CREATE TABLE IF NOT EXISTS outbox_events (
                 id             VARCHAR(36)   PRIMARY KEY,
@@ -415,6 +437,21 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     // Table initialization
     // -------------------------------------------------------------------------
 
+    /**
+     * Creates the {@code outbox_events} table and its indexes if they don't already exist.
+     * <p>
+     * Not part of {@link OutboxRepository} — this is invoked once, outside of any application
+     * transaction, by {@code JdbcOutboxRecorder} at {@code @Record(RUNTIME_INIT)} for real
+     * consumers (guaranteed to complete before {@code StartupEvent} fires), and by
+     * {@code TestOutboxTableInitializer} for this module's own {@code @QuarkusTest}s, which
+     * never load the {@code -deployment} module and so don't go through the recorder. A failure
+     * to create either index is logged at debug level and otherwise swallowed rather than
+     * propagated — the indexes are a performance optimization, not required for correctness, so
+     * a pre-existing index (e.g. from a previous run, or a Flyway/Liquibase-managed schema)
+     * should never fail startup.
+     *
+     * @throws OutboxPersistenceException if the table itself could not be created
+     */
     public void createTableIfNotExists() {
         try (Connection conn = dataSource.getConnection();
              Statement stmt = conn.createStatement()) {
@@ -520,6 +557,9 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         return loadByIds(claimedIds);
     }
 
+    // A plain "IN (...)" does not guarantee row order, so the query re-applies
+    // ORDER BY created_at ASC to preserve the ordering guarantee claimEvents() promises its
+    // callers even though the ids were already claimed in that order.
     private List<OutboxEvent> loadByIds(List<String> ids) {
         if (ids.isEmpty()) return List.of();
 

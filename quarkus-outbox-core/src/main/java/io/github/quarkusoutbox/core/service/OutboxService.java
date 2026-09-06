@@ -48,12 +48,17 @@ public class OutboxService {
     }
 
     /**
-     * Saves an {@link OutboxEvent} to the outbox store within the caller's active transaction.
-     * The event will be published asynchronously by the {@link OutboxProcessor}.
+     * Validates and saves an {@link OutboxEvent} to the outbox store within the caller's
+     * active transaction. The event will be picked up and published asynchronously by the
+     * {@link OutboxProcessor}'s polling job — this method never talks to the broker itself.
      *
-     * @param event the event to enqueue
+     * @param event the event to enqueue; {@code eventType}, {@code aggregateType},
+     *              {@code aggregateId} and {@code payload} must all be non-blank
      * @throws jakarta.transaction.TransactionRequiredException if called without an
      *         active transaction — annotate your calling method with {@code @Transactional}
+     * @throws IllegalArgumentException if any required field on {@code event} is null or blank
+     * @throws io.github.quarkusoutbox.core.spi.OutboxPersistenceException if the underlying
+     *         {@link io.github.quarkusoutbox.core.spi.OutboxRepository} fails to persist the event
      */
     @Transactional(Transactional.TxType.MANDATORY)
     public void publish(OutboxEvent event) {

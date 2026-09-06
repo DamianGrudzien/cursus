@@ -7,7 +7,20 @@ import java.time.Instant;
 
 /**
  * CDI event fired by {@link io.github.quarkusoutbox.core.service.OutboxProcessor}
- * whenever an {@link OutboxEvent} is marked as {@code DEAD} (exceeded max retry attempts).
+ * whenever an {@link OutboxEvent} is marked as {@code DEAD} (exceeded {@code
+ * outbox.retry.max-attempts}).
+ * <p>
+ * Fired via {@code Event.fireAsync()}, not {@code fire()} — plain {@code @Observes} handlers do
+ * <b>not</b> receive it; only {@code @ObservesAsync} handlers do. This is deliberate: it lets
+ * observers do slow I/O (webhooks, paging systems) without blocking the polling thread that
+ * finalized the event, and running on a separate thread also means an exception thrown by an
+ * observer cannot roll back the transaction that already persisted the {@code DEAD} status.
+ * Observer failures are only logged by the caller, never propagated back to the processor.
+ * <p>
+ * This is a best-effort, in-JVM notification layered on top of the persisted {@code DEAD}
+ * status — it is not itself the source of truth. An event is durably DEAD in the database
+ * regardless of whether any observer of this event succeeds, fails, or exists at all (e.g. no
+ * CDI observer means this event is fired into the void).
  *
  * <h2>Usage — custom alerting hook</h2>
  * <pre>
@@ -15,7 +28,7 @@ import java.time.Instant;
  * @ApplicationScoped
  * public class MyDeadEventAlertHandler {
  *
- *     void onDeadEvent(@Observes OutboxDeadEvent deadEvent) {
+ *     void onDeadEvent(@ObservesAsync OutboxDeadEvent deadEvent) {
  *         OutboxEvent event = deadEvent.getOutboxEvent();
  *         // send to PagerDuty, Slack, DLQ, etc.
  *         alertService.send(
@@ -27,23 +40,27 @@ import java.time.Instant;
  * }
  * }
  * </pre>
- *
- * <h2>Async variant</h2>
- * If the handler should not block the polling thread, use {@code @ObservesAsync}:
- * <pre>
- * void onDeadEvent(@ObservesAsync OutboxDeadEvent deadEvent) { ... }
- * </pre>
  */
 @Getter
 public class OutboxDeadEvent {
 
-    /** The outbox event that reached DEAD status. */
+    /**
+     * The event as it was at the moment it was marked DEAD — already {@code status = DEAD} with
+     * {@code retryCount}/{@code lastError} reflecting the final failed attempt.
+     */
     private final OutboxEvent outboxEvent;
 
-    /** Timestamp when the DEAD transition was detected. */
+    /**
+     * When this {@code OutboxDeadEvent} instance was constructed, i.e. when
+     * {@code OutboxProcessor} detected the DEAD transition — not when the underlying event was
+     * originally created or first failed.
+     */
     private final Instant occurredAt;
 
-    /** Number of publish attempts that were made before giving up. */
+    /**
+     * Total number of publish attempts made before giving up, i.e.
+     * {@link OutboxEvent#getRetryCount()} at the moment of the DEAD transition.
+     */
     private final int totalAttempts;
 
     public OutboxDeadEvent(OutboxEvent outboxEvent, int totalAttempts) {

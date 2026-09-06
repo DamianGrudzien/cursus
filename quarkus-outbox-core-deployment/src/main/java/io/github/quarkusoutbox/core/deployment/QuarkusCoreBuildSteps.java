@@ -16,13 +16,36 @@ import org.eclipse.microprofile.config.ConfigProvider;
 import java.time.Duration;
 import java.time.format.DateTimeParseException;
 
+/**
+ * Build-time steps that turn {@code quarkus-outbox-core} into a proper Quarkus extension:
+ * registering the extension's {@link FeatureBuildItem}, exposing its runtime CDI beans to ArC,
+ * making the runtime jar visible to sibling extensions' own Jandex-based build-time scans, and
+ * running storage-agnostic build-time validation of {@code OutboxConfig}.
+ */
 public class QuarkusCoreBuildSteps {
 
+    /**
+     * Registers this extension under the feature name {@code "dgq-core-outbox"}. This is what
+     * makes {@code quarkus-outbox-core} show up in Quarkus's "Installed Features" build report
+     * and is what the {@code quarkus-extension-maven-plugin}-generated descriptor expects every
+     * augmenting deployment module to produce — without it the module wouldn't be recognized as
+     * a proper extension at all.
+     */
     @BuildStep
     public FeatureBuildItem buildSteps() {
         return new FeatureBuildItem("dgq-core-outbox");
     }
 
+    /**
+     * Registers {@code OutboxService}, {@code OutboxMetrics}, {@code OutboxProcessor}, and
+     * {@code OutboxHeadersSerializer} as CDI beans via {@link AdditionalBeanBuildItem}. All four
+     * are already {@code @ApplicationScoped} in the runtime jar, but that annotation alone isn't
+     * discoverable by ArC here: {@code quarkus-outbox-core} ships without its own Jandex index
+     * (no {@code jandex-maven-plugin}), so nothing would otherwise scan this jar for
+     * bean-defining annotations. {@link AdditionalBeanBuildItem} tells ArC to register these
+     * classes directly, independent of any index — see {@link #indexOutboxCore()} for the one
+     * case where an index is still needed for a different consumer.
+     */
     @BuildStep
     public AdditionalBeanBuildItem additionalBuildStep() {
         return new AdditionalBeanBuildItem(OutboxService.class, OutboxMetrics.class, OutboxProcessor.class,

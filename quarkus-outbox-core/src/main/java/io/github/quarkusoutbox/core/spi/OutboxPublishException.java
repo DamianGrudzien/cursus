@@ -1,7 +1,18 @@
 package io.github.quarkusoutbox.core.spi;
 
 /**
- * Thrown when an {@link OutboxEventPublisher} fails to deliver an event to the broker.
+ * Thrown by an {@link OutboxEventPublisher} when it fails to deliver an
+ * {@link io.github.quarkusoutbox.core.model.OutboxEvent} to the broker.
+ * <p>
+ * Implementations should throw this either synchronously from
+ * {@link OutboxEventPublisher#publish(io.github.quarkusoutbox.core.model.OutboxEvent)}, or
+ * complete the {@link java.util.concurrent.CompletableFuture} returned by
+ * {@link OutboxEventPublisher#publishAsync(io.github.quarkusoutbox.core.model.OutboxEvent)}
+ * exceptionally with it. {@code OutboxProcessor} treats either form the same way: the event is
+ * marked {@code FAILED} (or {@code DEAD}, once retries are exhausted) with this exception's
+ * message recorded as {@code lastError}. The built-in {@code KafkaOutboxEventPublisher} raises it
+ * for a timed-out, interrupted, or failed {@code KafkaProducer} send, unwrapping the underlying
+ * cause from Kafka's {@code ExecutionException} where available.
  */
 public class OutboxPublishException extends RuntimeException {
 

@@ -25,24 +25,44 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * Core scheduler responsible for polling the outbox table and publishing events.
+ * Storage- and broker-agnostic orchestrator for the outbox pattern: the only place in this
+ * library where polling, retry backoff and DEAD-lettering logic live. Everything it does is
+ * driven through the two extension points defined in {@code core/spi} — {@link OutboxRepository}
+ * for claiming/persisting events and {@link OutboxEventPublisher} for delivering them — so a
+ * custom storage or broker module only has to implement those SPIs correctly to plug into this
+ * same flow.
  *
- * <h2>Processing flow per cycle</h2>
+ * <h2>Processing flow per cycle ({@link #processOutbox()})</h2>
  * <ol>
- *   <li><b>Crash recovery</b> — reset PROCESSING rows with expired leases → PENDING</li>
- *   <li>Claim PENDING events (up to batchSize)</li>
- *   <li>If retry enabled, claim FAILED events within maxAttempts</li>
+ *   <li><b>Crash recovery</b> — reset PROCESSING rows with expired leases → PENDING, via the
+ *       optional {@link StaleLockRecoverable} SPI</li>
+ *   <li>Claim PENDING events (up to {@code outbox.polling.batch-size})</li>
+ *   <li>If {@code outbox.retry.enabled}, claim FAILED events within
+ *       {@code outbox.retry.max-attempts} to fill the rest of the batch</li>
  *   <li>For each event: publish → on success PUBLISHED, on failure FAILED</li>
- *   <li>If retryCount >= maxAttempts → DEAD + log ERROR + Micrometer + CDI event</li>
+ *   <li>If retryCount >= {@code outbox.retry.max-attempts} → DEAD + log ERROR + Micrometer +
+ *       CDI event</li>
  * </ol>
+ * This job runs on the {@code @Scheduled} interval configured by
+ * {@code outbox.polling.interval} (default 5s), each run wrapped in its own single
+ * {@code @Transactional(REQUIRED)} transaction shared by every claim/update in that cycle. A
+ * separate {@code @Scheduled} cron job, {@link #cleanupOldEvents()}
+ * ({@code outbox.cleanup.cron}), deletes old PUBLISHED (and, opt-in, DEAD) rows in its own
+ * transaction. Both jobs no-op entirely while {@code outbox.enabled=false}.
  *
  * <h2>Monitoring on DEAD events</h2>
- * Three layers fire simultaneously:
+ * Three layers fire simultaneously (see {@link #notifyDead(OutboxEvent)}):
  * <ul>
  *   <li><b>Log ERROR with MDC</b> — structured fields for log aggregation (Loki, ELK)</li>
  *   <li><b>Micrometer counter</b> — {@code outbox.events.dead} for Prometheus alerting</li>
  *   <li><b>CDI Event</b> — {@link OutboxDeadEvent} for custom application-level handlers</li>
  * </ul>
+ *
+ * <h2>Stale lock handling</h2>
+ * Both {@link StaleLockRecoverable} (checked at the start of every polling cycle) and
+ * {@link StaleLockRelease} (checked once on {@link #shutdown()}) are optional SPIs, looked up
+ * via CDI {@link Instance}: a repository that doesn't use lease-based locking simply doesn't
+ * implement them, and the corresponding step becomes a no-op rather than failing.
  */
 @Slf4j
 @ApplicationScoped
@@ -85,6 +105,18 @@ public class OutboxProcessor {
     // Scheduled jobs
     // -------------------------------------------------------------------------
 
+    /**
+     * Runs one polling cycle: recovers stale locks, claims a batch of PENDING (and, if retry is
+     * enabled, FAILED) events, and publishes each of them, persisting the outcome of every
+     * attempt before the transaction commits.
+     * <p>
+     * Invoked by the Quarkus scheduler every {@code outbox.polling.interval}; not intended to be
+     * called directly. The whole cycle — every claim and every {@link OutboxRepository#update}
+     * for events in the batch — runs inside a single {@code @Transactional(REQUIRED)}
+     * transaction, so a claimed-but-unfinalized event is never left half-updated: it either
+     * commits with its final status or the whole batch rolls back and the events revert to
+     * claimable on the next cycle. A no-op if {@code outbox.enabled=false}.
+     */
     @Scheduled(every = "${outbox.polling.interval:PT5S}", identity = "outbox-processor")
     @Transactional(Transactional.TxType.REQUIRED)
     public void processOutbox() {
@@ -158,6 +190,17 @@ public class OutboxProcessor {
         });
     }
 
+    /**
+     * Deletes PUBLISHED events older than {@code outbox.cleanup.retention-days}, and, only when
+     * {@code outbox.cleanup.dead-enabled} is set, DEAD events older than
+     * {@code outbox.cleanup.dead-retention-days}.
+     * <p>
+     * Invoked by the Quarkus scheduler on the {@code outbox.cleanup.cron} schedule; not
+     * intended to be called directly. A no-op if {@code outbox.enabled=false} or
+     * {@code outbox.cleanup.enabled=false}. DEAD cleanup stays opt-in because a DEAD event was
+     * never delivered, so deleting it discards data unless the application already captured it
+     * via {@link OutboxDeadEvent} or an equivalent dead-letter process.
+     */
     @Scheduled(cron = "${outbox.cleanup.cron:0 0 0 * * ?}", identity = "outbox-cleanup")
     @Transactional(Transactional.TxType.REQUIRED)
     public void cleanupOldEvents() {
@@ -273,6 +316,11 @@ public class OutboxProcessor {
     // Internal — stale lock recovery
     // -------------------------------------------------------------------------
 
+    /**
+     * Delegates to {@link StaleLockRecoverable#recoverStaleLocks()} if the current repository
+     * implements it; a plain no-op otherwise, since not every storage backend uses lease-based
+     * locking.
+     */
     private void recoverStaleLocks() {
         if (staleLockRecoverable.isUnsatisfied()) return;
 
@@ -286,6 +334,15 @@ public class OutboxProcessor {
     // Release all locks on shutdown
     // -------------------------------------------------------------------------
 
+    /**
+     * Releases this instance's own PROCESSING leases back to PENDING on graceful shutdown, via
+     * {@link StaleLockRelease#releaseStaleLocks()} if the current repository implements it (a
+     * no-op otherwise). Unlike {@link #recoverStaleLocks()} — which reclaims leases that have
+     * already expired, regardless of which instance held them — this runs once, immediately,
+     * scoped to this instance's own in-flight leases, so another instance doesn't have to wait
+     * out the full {@code outbox.jdbc.lease-duration-seconds} before it can pick up work this
+     * instance was still holding when it shut down.
+     */
     @Shutdown
     public void shutdown() {
         if (staleLockRelease.isUnsatisfied()) return;

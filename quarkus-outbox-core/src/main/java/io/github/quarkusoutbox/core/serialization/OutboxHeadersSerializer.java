@@ -11,27 +11,30 @@ import java.util.Collections;
 import java.util.Map;
 
 /**
- * Centralny komponent do serializacji i deserializacji nagłówków {@code OutboxEvent}
- * jako JSON — używany przez wszystkie implementacje {@code OutboxRepository}.
+ * Serializes/deserializes {@code OutboxEvent.headers} to and from the {@code TEXT} column used
+ * by the JDBC storage schema. Used by {@code JdbcOutboxRepository} on every {@code save} and on
+ * every row read back from the database.
  *
- * <h2>Dlaczego JSON zamiast key=value?</h2>
- * Poprzedni format {@code key1=value1;key2=value2} pękał gdy wartość zawierała
- * znaki {@code =} lub {@code ;} (np. {@code Authorization: Bearer abc=xyz}).
- * JSON obsługuje dowolne wartości tekstowe bez dwuznaczności.
+ * <h2>Why JSON instead of key=value?</h2>
+ * The legacy {@code key1=value1;key2=value2} format broke whenever a header value itself
+ * contained a {@code =} or {@code ;} character (e.g. {@code Authorization: Bearer abc=xyz}).
+ * JSON supports arbitrary text values without that ambiguity.
  *
- * <h2>Format w bazie</h2>
+ * <h2>On-disk format</h2>
  * <pre>
  * {"Content-Type":"application/json","X-Correlation-Id":"abc-123"}
  * </pre>
  *
- * <h2>Kompatybilność wsteczna</h2>
- * Przy odczycie, jeśli wartość nie jest poprawnym JSON-em, serializer próbuje
- * sparsować ją jako stary format {@code key=value;} i loguje ostrzeżenie.
- * Dzięki temu migracja istniejących danych jest bezbolesna.
+ * <h2>Backward compatibility</h2>
+ * On read, a value is only attempted as JSON if its first character is an opening curly brace.
+ * If it isn't — or if parsing as JSON fails — {@link #deserialize(String)} falls back to
+ * parsing the legacy {@code key=value;} format and logs a warning, so rows written before the
+ * migration to JSON remain readable without a data migration.
  *
  * <h2>Null safety</h2>
- * {@code null} i pusta mapa serializują się do {@code null} (brak kolumny w DB).
- * {@code null} i pusty string deserializują się do pustej niemodyfikowalnej mapy.
+ * {@link #serialize(Map)} maps {@code null} and an empty map to {@code null} (no column value
+ * persisted). {@link #deserialize(String)} maps {@code null} and a blank string to an empty,
+ * unmodifiable map — never {@code null}.
  */
 @Slf4j
 @ApplicationScoped
@@ -48,10 +51,12 @@ public class OutboxHeadersSerializer {
     }
 
     /**
-     * Serializuje mapę nagłówków do JSON.
+     * Serializes a headers map to a JSON string suitable for the {@code TEXT} headers column.
      *
-     * @param headers mapa nagłówków; {@code null} lub pusta → zwraca {@code null}
-     * @return JSON string lub {@code null}
+     * @param headers headers to serialize; {@code null} or empty yields {@code null}
+     * @return JSON representation of {@code headers}, or {@code null} if {@code headers} is
+     *         {@code null} or empty
+     * @throws OutboxSerializationException if Jackson fails to serialize {@code headers} to JSON
      */
     public String serialize(Map<String, String> headers) {
         if (headers == null || headers.isEmpty()) {
@@ -66,18 +71,19 @@ public class OutboxHeadersSerializer {
     }
 
     /**
-     * Deserializuje JSON do mapy nagłówków.
-     * Obsługuje również stary format {@code key=value;} dla kompatybilności wstecznej.
+     * Deserializes the raw value of the headers column back to a headers map. A value starting
+     * with an opening curly brace is parsed as JSON; anything else — or a value that starts
+     * with one but fails to parse as JSON — falls back to the legacy {@code key=value;} format
+     * for backward compatibility with rows written before this serializer existed.
      *
-     * @param raw wartość z kolumny headers w bazie; {@code null} lub pusty → pusta mapa
-     * @return niemodyfikowalna mapa nagłówków; nigdy {@code null}
+     * @param raw raw value of the headers column; {@code null} or blank yields an empty map
+     * @return an unmodifiable headers map; never {@code null}
      */
     public Map<String, String> deserialize(String raw) {
         if (raw == null || raw.isBlank()) {
             return Collections.emptyMap();
         }
 
-        // Próbujemy JSON (nowy format)
         if (raw.startsWith("{")) {
             try {
                 Map<String, String> parsed = objectMapper.readValue(raw, MAP_TYPE);
@@ -87,7 +93,6 @@ public class OutboxHeadersSerializer {
             }
         }
 
-        // Fallback: stary format key=value;key2=value2 (kompatybilność wsteczna)
         return parseLegacyFormat(raw);
     }
 
@@ -96,8 +101,9 @@ public class OutboxHeadersSerializer {
     // -------------------------------------------------------------------------
 
     /**
-     * Parser starego formatu {@code key1=value1;key2=value2}.
-     * Używany tylko dla wierszy zapisanych przed migracją do JSON.
+     * Parses the legacy {@code key1=value1;key2=value2} format used before headers were
+     * serialized as JSON. Pairs without an {@code =} are skipped and logged at debug level
+     * rather than failing the whole deserialization.
      */
     private Map<String, String> parseLegacyFormat(String raw) {
         log.warn("Parsing outbox headers using legacy format (key=value;). " +

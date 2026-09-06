@@ -8,9 +8,12 @@ import java.time.Duration;
 import java.util.Optional;
 
 /**
- * Configuration for the Quarkus Outbox library.
+ * Configuration for the Quarkus Outbox library, consumed by
+ * {@code OutboxProcessor}, {@code JdbcOutboxRepository} and
+ * {@code KafkaOutboxEventPublisher}.
  * <p>
- * All properties are prefixed with {@code outbox}.
+ * All properties are prefixed with {@code outbox}. See the README's configuration reference
+ * for the full table of properties and their behavioral effects.
  *
  * <pre>
  * # application.properties example
@@ -28,7 +31,10 @@ import java.util.Optional;
 public interface OutboxConfig {
 
     /**
-     * Whether the outbox processor is enabled.
+     * Master switch for the whole library. When {@code false}, {@code OutboxProcessor}'s
+     * {@code @Scheduled} polling and cleanup jobs both no-op on every invocation — the jobs
+     * stay registered with Quarkus Scheduler, they just skip their work. Does not affect
+     * {@code OutboxService.publish()}, which still persists events regardless.
      * Default: {@code true}
      */
     @WithDefault("true")
@@ -65,20 +71,26 @@ public interface OutboxConfig {
     Jdbc jdbc();
 
     /**
-    * Repository specific configuration
-    */
+     * Repository selection configuration.
+     */
     Repository repository();
 
     interface Polling {
         /**
-         * How often the scheduler polls for pending events (ISO-8601 duration).
+         * How often {@code OutboxProcessor}'s polling job runs (ISO-8601 duration), i.e. how
+         * often it claims a new batch of {@code PENDING}/{@code FAILED} events and attempts to
+         * publish them.
          * Default: {@code PT5S} (every 5 seconds)
          */
         @WithDefault("PT5S")
         String interval();
 
         /**
-         * Maximum number of events to process per polling cycle.
+         * Maximum number of events claimed per polling cycle, shared between newly-claimed
+         * {@code PENDING} events and, if {@link Retry#enabled()}, {@code FAILED} events eligible
+         * for a retry. Note that per-aggregate ordering guarantees mean a single batch never
+         * contains two events for the same {@code aggregateId}, so actual throughput per
+         * aggregate is capped at one event per cycle regardless of this value.
          * Default: {@code 100}
          */
         @WithDefault("100")
@@ -87,22 +99,32 @@ public interface OutboxConfig {
 
     interface Retry {
         /**
-         * Maximum number of publish attempts before marking event as DEAD.
+         * Number of failed publish attempts (i.e. {@link
+         * io.github.quarkusoutbox.core.model.OutboxEvent#getRetryCount()}) at which
+         * {@code OutboxProcessor} transitions an event to {@code DEAD} instead of scheduling
+         * another retry.
          * Default: {@code 5}
          */
         @WithDefault("5")
         int maxAttempts();
 
         /**
-         * Whether to include FAILED events in each polling cycle for retry.
+         * Whether {@code OutboxProcessor} also claims {@code FAILED} events (whose backoff delay
+         * has elapsed) to fill the remainder of each batch, alongside newly-claimed
+         * {@code PENDING} events. When {@code false}, {@code FAILED} events are left untouched
+         * forever — they will never reach {@code DEAD}, since nothing claims them for another
+         * attempt.
          * Default: {@code true}
          */
         @WithDefault("true")
         boolean enabled();
 
         /**
-         * Delay time for first failed attempt.
-         * Default: {@code PT1M} (standard 1 minutes delay)
+         * Base backoff delay used to compute {@link
+         * io.github.quarkusoutbox.core.model.OutboxEvent#getNextRetryAt()} after a failed publish
+         * attempt: {@code now + baseDelay * 2^retryCount} (exponential backoff), computed by
+         * {@code OutboxEvent.markFailed}.
+         * Default: {@code PT1M} (1 minute)
          */
         @WithDefault("PT1M")
         Duration baseDelay();
@@ -174,6 +196,10 @@ public interface OutboxConfig {
          * E.g. with prefix {@code myapp.} and eventType {@code OrderCreated}
          * the topic becomes {@code myapp.OrderCreated}.
          * <p>
+         * Only used as the third step of {@code KafkaOutboxEventPublisher.resolveTopic}'s
+         * resolution order — after the {@code _outbox_topic} header override and
+         * {@link #useAggregateTypeAsTopicPrefix()} — and only when {@code eventType} is present.
+         * <p>
          * Unset (not an empty-string default): SmallRye Config's built-in {@code String}
          * converter treats an empty value as absent, so a required {@code String} property
          * with {@code @WithDefault("")} fails eager {@code @ConfigMapping} validation.
@@ -182,7 +208,10 @@ public interface OutboxConfig {
         Optional<String> topicPrefix();
 
         /**
-         * Default topic used when topic routing cannot be determined.
+         * Fallback topic used by {@code KafkaOutboxEventPublisher.resolveTopic} when none of the
+         * higher-priority resolution steps (header override, {@link
+         * #useAggregateTypeAsTopicPrefix()}, {@link #topicPrefix()} + {@code eventType}) apply —
+         * in practice, only when {@code eventType} is blank.
          * Default: {@code outbox-events}
          */
         @WithDefault("outbox-events")
@@ -190,8 +219,10 @@ public interface OutboxConfig {
         String defaultTopic();
 
         /**
-         * Whether to use {@code aggregateType.eventType} as the topic name.
-         * E.g. {@code Order.OrderCreated}. Takes precedence over topicPrefix.
+         * Whether to route to {@code aggregateType.eventType} as the topic name (e.g.
+         * {@code Order.OrderCreated}) when {@code aggregateType} is present. Checked by
+         * {@code KafkaOutboxEventPublisher.resolveTopic} before {@link #topicPrefix()}, so it
+         * takes precedence over it when both would otherwise apply.
          * Default: {@code false}
          */
         @WithDefault("false")
@@ -267,8 +298,9 @@ public interface OutboxConfig {
 
     interface Jdbc {
         /**
-         * Whether to auto-create the outbox table on startup.
-         * Disable when managing the schema via Flyway/Liquibase.
+         * Whether {@code JdbcOutboxRepository} auto-creates the outbox table (and its indexes)
+         * at startup. Disable when managing the schema via the Flyway/Liquibase migrations
+         * shipped under {@code quarkus-outbox-jdbc/src/main/resources/db/}.
          * Default: {@code true}
          */
         @WithDefault("true")
@@ -276,8 +308,12 @@ public interface OutboxConfig {
         boolean autoCreateTable();
 
         /**
-         * How long (seconds) a claimed event's lease is held before it is eligible for
-         * stale-lock recovery.
+         * How long, in seconds, a claimed event's {@code locked_until} lease is held before it
+         * becomes eligible for stale-lock recovery. Set on every successful claim as
+         * {@code NOW() + leaseDurationSeconds}; a {@code PROCESSING} row whose lease has expired
+         * (e.g. the claiming instance crashed mid-publish) is reset back to {@code PENDING} by
+         * {@code JdbcOutboxRepository.recoverStaleLocks()}, which {@code OutboxProcessor} calls
+         * at the start of every polling cycle.
          * Default: {@code 30}
          */
         @WithDefault("30")
@@ -298,7 +334,10 @@ public interface OutboxConfig {
     interface Repository {
 
         /**
-         * Storage backend to use: {@code jdbc} or {@code mongodb}.
+         * Storage backend to use. Only {@code jdbc} is validated/recognized today (see
+         * {@code QuarkusJdbcBuildSteps}); a future second storage module would need to extend
+         * that build-time check itself, since storage modules deliberately don't depend on
+         * each other.
          * Default: {@code jdbc}
          */
         @WithDefault("jdbc")

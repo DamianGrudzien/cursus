@@ -3,21 +3,29 @@ package io.github.quarkusoutbox.core.spi;
 /**
  * Optional SPI implemented by repositories that support lease-based locking.
  * <p>
- * When a repository implements this interface, {@code OutboxProcessor} will call
- * {@link #releaseStaleLocks()} at the shutdown of the application, so when
- * events are in {@code PROCESSING} status they will be changed to {@code PENDING} only for this instance.
+ * {@code OutboxProcessor} looks this up via CDI {@code Instance<StaleLockRelease>} and calls
+ * {@link #releaseStaleLocks()} exactly once, on graceful shutdown ({@code @Shutdown}); if no bean
+ * satisfies it, this is a no-op rather than an error, since not every storage backend uses
+ * lease-based locking.
  * <p>
  * Provided implementations:
  * <ul>
  *   <li>{@code JdbcOutboxRepository}</li>
  * </ul>
- * Custom repositories that don't use leases do not need to implement this interface.
+ * Custom repositories that don't use leases do not need to implement this interface. Unlike
+ * {@link StaleLockRecoverable}, which reclaims leases that have already expired regardless of
+ * which instance held them, this releases only <em>this</em> instance's own currently-held,
+ * not-yet-expired leases immediately at shutdown, so another instance doesn't have to wait out
+ * the full lease duration before it can pick up work this instance was still holding.
  */
 public interface StaleLockRelease {
+
     /**
-     * Finds all events with status {@code PROCESSING} for this module id and
-     * resets them to {@code PENDING} so they can be retried by different instance.
-     * @return number of events released.
+     * Finds all events in {@code PROCESSING} status whose lease is held by this instance
+     * ({@code locked_by} matching this instance's own id) and resets them to {@code PENDING} so
+     * any instance — including a different one — can claim and retry them.
+     *
+     * @return number of events released
      */
     long releaseStaleLocks();
 }

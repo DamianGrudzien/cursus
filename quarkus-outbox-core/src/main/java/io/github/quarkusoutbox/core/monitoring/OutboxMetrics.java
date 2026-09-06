@@ -1,5 +1,6 @@
 package io.github.quarkusoutbox.core.monitoring;
 
+import io.github.quarkusoutbox.core.model.OutboxEvent;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
@@ -8,7 +9,10 @@ import jakarta.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Micrometer metrics for the outbox library.
+ * CDI bean wrapping the outbox library's Micrometer counters, injected and called by
+ * {@code OutboxProcessor} at each publish outcome (published/failed/dead) and at each
+ * stale-lock recovery/release. Requires a {@link MeterRegistry} bean to be available, as
+ * provided by the {@code quarkus-micrometer} extension.
  *
  * <h2>Exposed metrics</h2>
  * <pre>
@@ -59,7 +63,11 @@ public class OutboxMetrics {
     }
 
     /**
-     * Increments the published counter for the given event type/aggregate.
+     * Increments {@code outbox.events.published}. Called by {@code OutboxProcessor} once per
+     * event that transitions to {@code PUBLISHED} in the current polling cycle.
+     *
+     * @param eventType     {@link OutboxEvent#getEventType()} of the published event
+     * @param aggregateType {@link OutboxEvent#getAggregateType()} of the published event
      */
     public void recordPublished(String eventType, String aggregateType) {
         counter(METRIC_PUBLISHED, "Successfully published outbox events",
@@ -67,7 +75,13 @@ public class OutboxMetrics {
     }
 
     /**
-     * Increments the failed counter (a publish attempt failed, event will be retried).
+     * Increments {@code outbox.events.failed}. Called by {@code OutboxProcessor} for every
+     * failed publish attempt, including the final one that also transitions the event to
+     * {@code DEAD} (in which case {@link #recordDead(String, String)} is incremented too, for
+     * the same attempt).
+     *
+     * @param eventType     {@link OutboxEvent#getEventType()} of the failed event
+     * @param aggregateType {@link OutboxEvent#getAggregateType()} of the failed event
      */
     public void recordFailed(String eventType, String aggregateType) {
         counter(METRIC_FAILED, "Failed outbox event publish attempts",
@@ -75,7 +89,13 @@ public class OutboxMetrics {
     }
 
     /**
-     * Increments the dead counter (event exceeded max retries — action required).
+     * Increments {@code outbox.events.dead}. Called by {@code OutboxProcessor} once per event
+     * that reaches {@code outbox.retry.max-attempts} and transitions to {@code DEAD}, as one of
+     * the three monitoring layers fired alongside the structured ERROR log and the
+     * {@code OutboxDeadEvent} CDI event.
+     *
+     * @param eventType     {@link OutboxEvent#getEventType()} of the dead event
+     * @param aggregateType {@link OutboxEvent#getAggregateType()} of the dead event
      */
     public void recordDead(String eventType, String aggregateType) {
         counter(METRIC_DEAD, "Outbox events that reached DEAD status and require manual intervention",
@@ -83,7 +103,13 @@ public class OutboxMetrics {
     }
 
     /**
-     * Increments the recovered counter by the number of stale locks that were reset.
+     * Increments {@code outbox.events.recovered} by {@code count}. Called by
+     * {@code OutboxProcessor} at the start of each polling cycle after stale-lock recovery
+     * (see {@code StaleLockRecoverable}) resets one or more expired {@code PROCESSING} leases
+     * back to {@code PENDING}. A no-op when {@code count <= 0} — the counter is never
+     * registered/incremented for a cycle with nothing to recover.
+     *
+     * @param count number of events recovered in this cycle
      */
     public void recordRecovered(long count) {
         if (count > 0) {
@@ -95,7 +121,12 @@ public class OutboxMetrics {
     }
 
     /**
-     * Increments the released counter by the number of stale locks that were reset.
+     * Increments {@code outbox.events.released} by {@code count}. Called on application
+     * shutdown after this instance's own {@code PROCESSING} locks are released back to
+     * {@code PENDING} (see {@code StaleLockRelease}), so another instance can pick them up
+     * immediately instead of waiting for the lease to expire. A no-op when {@code count <= 0}.
+     *
+     * @param count number of events released in this cycle
      */
     public void recordReleased(long count) {
         if (count > 0) {

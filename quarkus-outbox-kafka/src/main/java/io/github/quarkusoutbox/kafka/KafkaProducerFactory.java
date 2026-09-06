@@ -37,6 +37,13 @@ public class KafkaProducerFactory {
         this.config = config.kafka().producer();
     }
 
+    /**
+     * Produces the singleton {@link KafkaProducer} bean injected into
+     * {@link KafkaOutboxEventPublisher}, configured from {@code outbox.kafka.producer.*} with
+     * a {@link StringSerializer} for both key and value.
+     *
+     * @return a ready-to-use {@link KafkaProducer}, shared for the lifetime of the application
+     */
     @Produces
     @Singleton
     public KafkaProducer<String, String> kafkaProducer() {

@@ -18,24 +18,34 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.*;
 
 /**
- * Kafka implementation of {@link OutboxEventPublisher}.
+ * Kafka implementation of {@link OutboxEventPublisher}. Registered as an {@code @ApplicationScoped}
+ * CDI bean and driven by {@code OutboxProcessor}, which sends every claimed event through
+ * {@link #publishAsync(OutboxEvent)} using the shared {@link KafkaProducer} produced by
+ * {@link KafkaProducerFactory}.
  * <p>
- * Topic resolution strategy (in order of priority):
+ * Topic resolution ({@link #resolveTopic(OutboxEvent)}), checked in this order:
  * <ol>
- *   <li>Event header {@code _outbox_topic} if present</li>
- *   <li>{@code outbox.kafka.use-aggregate-type-as-topic-prefix=true}
- *       → {@code {aggregateType}.{eventType}}</li>
- *   <li>{@code outbox.kafka.topic-prefix} + {@code eventType}</li>
- *   <li>Fallback to {@code outbox.kafka.default-topic}</li>
+ *   <li>The {@code _outbox_topic} event header, if present and
+ *       {@code outbox.kafka.allow-topic-override-header} is {@code true} (the default)</li>
+ *   <li>{@code {aggregateType}.{eventType}}, if
+ *       {@code outbox.kafka.use-aggregate-type-as-topic-prefix=true} and the event has a
+ *       non-blank {@code aggregateType}</li>
+ *   <li>{@code outbox.kafka.topic-prefix} + {@code eventType}, if the event has a non-blank
+ *       {@code eventType}</li>
+ *   <li>{@code outbox.kafka.default-topic}, as the final fallback</li>
  * </ol>
- *
- * The Kafka message key is set to {@code aggregateId} to preserve ordering per aggregate.
+ * <p>
+ * The Kafka message key is always the event's {@code aggregateId}, which keeps every event for
+ * a given aggregate in the same partition and therefore delivered in order.
  */
 @Slf4j
 @ApplicationScoped
 public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
 
-    /** Header name that allows the event to override the destination topic. */
+    /**
+     * Header name that allows an individual event to override the destination topic. Only
+     * honored when {@code outbox.kafka.allow-topic-override-header} is {@code true}.
+     */
     public static final String HEADER_TOPIC_OVERRIDE = "_outbox_topic";
 
     /** Standard header forwarded to Kafka: the logical event type name. */
