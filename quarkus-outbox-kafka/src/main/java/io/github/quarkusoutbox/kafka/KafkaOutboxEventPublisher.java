@@ -47,8 +47,6 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
     /** Standard header forwarded to Kafka: the outbox event UUID. */
     public static final String HEADER_EVENT_ID = "outbox-event-id";
 
-    private static final long SEND_TIMEOUT_SECONDS = 10;
-
     private final KafkaProducer<String, String> producer;
     private final OutboxConfig config;
 
@@ -64,7 +62,7 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
 
         try {
             Future<RecordMetadata> future = producer.send(record);
-            RecordMetadata metadata = future.get(SEND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            RecordMetadata metadata = future.get(config.publish().timeoutSeconds(), TimeUnit.SECONDS);
             log.debug("Kafka ack: topic={}, partition={}, offset={}",
                     metadata.topic(), metadata.partition(), metadata.offset());
         } catch (InterruptedException e) {
@@ -95,8 +93,19 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
                 completableFuture.completeExceptionally(exception);
             }
             });
-        } catch (Exception e) {
+        } catch (org.apache.kafka.common.errors.InterruptException e) {
+            // The only case among producer.send()'s synchronous exceptions that actually
+            // corresponds to this thread being interrupted (e.g. blocked waiting for
+            // cluster metadata). KafkaProducer does not restore the interrupt flag itself,
+            // so callers relying on it (like OutboxProcessor's future.get()) need us to.
             Thread.currentThread().interrupt();
+            throw new OutboxPublishException("Kafka send interrupted for event: " + event.getId(), e);
+        } catch (Exception e) {
+            // Anything else here (SerializationException, BufferExhaustedException, a plain
+            // KafkaException, ...) has nothing to do with thread interruption — setting the
+            // interrupt flag for these would be a bug: it could cause an unrelated, later
+            // blocking call on this same thread (e.g. the batch-processing loop in
+            // OutboxProcessor) to fail with a spurious InterruptedException.
             throw new OutboxPublishException("Kafka send exception for event: " + event.getId(), e);
         }
         return completableFuture;
@@ -117,10 +126,16 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
     // ---- Topic resolution ----
 
     private String resolveTopic(OutboxEvent event) {
-        // 1. Explicit override via header
-        String headerTopic = event.getHeaders().get(HEADER_TOPIC_OVERRIDE);
-        if (headerTopic != null && !headerTopic.isBlank()) {
-            return headerTopic;
+        // 1. Explicit override via header — gated by outbox.kafka.allow-topic-override-header
+        // (default true for backward compatibility). If OutboxEvent.headers is ever populated
+        // from data an attacker can influence, an unguarded override lets them redirect the
+        // message to an arbitrary Kafka topic; operators who can't guarantee trusted headers
+        // should set this to false.
+        if (config.kafka().allowTopicOverrideHeader()) {
+            String headerTopic = event.getHeaders().get(HEADER_TOPIC_OVERRIDE);
+            if (headerTopic != null && !headerTopic.isBlank()) {
+                return headerTopic;
+            }
         }
 
         // 2. aggregateType.eventType pattern

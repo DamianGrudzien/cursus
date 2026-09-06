@@ -5,6 +5,7 @@ import io.github.quarkusoutbox.core.config.OutboxConfig;
 import io.github.quarkusoutbox.core.model.OutboxEvent;
 import io.github.quarkusoutbox.core.model.OutboxEventStatus;
 import io.github.quarkusoutbox.core.serialization.OutboxHeadersSerializer;
+import io.github.quarkusoutbox.core.spi.OutboxPersistenceException;
 import io.github.quarkusoutbox.core.spi.OutboxRepository;
 import io.github.quarkusoutbox.core.spi.StaleLockRecoverable;
 import io.github.quarkusoutbox.core.spi.StaleLockRelease;
@@ -288,7 +289,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             ps.executeUpdate();
 
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to save outbox event: " + event.getId(), e);
+            throw new OutboxPersistenceException("Failed to save outbox event: " + event.getId(), e);
         }
     }
 
@@ -360,7 +361,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             }
 
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to update outbox event: " + event.getId(), e);
+            throw new OutboxPersistenceException("Failed to update outbox event: " + event.getId(), e);
         }
     }
 
@@ -374,7 +375,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             return ps.executeUpdate();
 
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to delete published outbox events", e);
+            throw new OutboxPersistenceException("Failed to delete published outbox events", e);
         }
     }
 
@@ -388,7 +389,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             return ps.executeUpdate();
 
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to delete dead outbox events", e);
+            throw new OutboxPersistenceException("Failed to delete dead outbox events", e);
         }
     }
 
@@ -406,7 +407,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             return recovered;
 
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to recover stale outbox locks", e);
+            throw new OutboxPersistenceException("Failed to recover stale outbox locks", e);
         }
     }
 
@@ -432,7 +433,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             log.info("Outbox JDBC table initialized (instanceId={}).", instanceId);
 
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to create outbox table", e);
+            throw new OutboxPersistenceException("Failed to create outbox table", e);
         }
     }
 
@@ -450,7 +451,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             return recovered;
 
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to recover stale outbox locks", e);
+            throw new OutboxPersistenceException("Failed to recover stale outbox locks", e);
         }
     }
 
@@ -513,7 +514,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         } catch (SQLException e) {
             // Rethrow as unchecked so the ambient @Transactional method rolls back
             // the whole JTA transaction (releasing the row locks) automatically.
-            throw new RuntimeException("Failed to claim outbox events", e);
+            throw new OutboxPersistenceException("Failed to claim outbox events", e);
         }
 
         return loadByIds(claimedIds);
@@ -540,7 +541,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             }
 
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to load outbox events by IDs", e);
+            throw new OutboxPersistenceException("Failed to load outbox events by IDs", e);
         }
         return events;
     }

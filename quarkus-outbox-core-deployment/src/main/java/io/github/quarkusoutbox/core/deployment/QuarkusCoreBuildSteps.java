@@ -90,5 +90,12 @@ public class QuarkusCoreBuildSteps {
                     "outbox.polling.interval must be a valid ISO-8601 duration (e.g. PT5S), but was: "
                             + pollingInterval, e);
         }
+
+        long publishTimeoutSeconds = config.getOptionalValue("outbox.publish.timeout-seconds", Long.class)
+                .orElse(10L);
+        if (publishTimeoutSeconds <= 0) {
+            throw new IllegalStateException(
+                    "outbox.publish.timeout-seconds must be positive, but was: " + publishTimeoutSeconds);
+        }
     }
 }

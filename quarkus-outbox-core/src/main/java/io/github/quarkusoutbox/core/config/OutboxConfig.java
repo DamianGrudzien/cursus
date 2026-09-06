@@ -45,6 +45,11 @@ public interface OutboxConfig {
     Retry retry();
 
     /**
+     * Publish timeout configuration.
+     */
+    Publish publish();
+
+    /**
      * Cleanup configuration.
      */
     Cleanup cleanup();
@@ -101,6 +106,20 @@ public interface OutboxConfig {
          */
         @WithDefault("PT1M")
         Duration baseDelay();
+    }
+
+    interface Publish {
+        /**
+         * How long to wait for a single event to be acknowledged by the publisher (e.g. a
+         * Kafka broker ack) before treating the attempt as a timeout/failure. Shared by
+         * {@code OutboxProcessor} (bounding {@code publishAsync()}'s future) and the built-in
+         * Kafka publisher's synchronous {@code publish()} method, so it only needs to be
+         * tuned in one place.
+         * Default: {@code 10}
+         */
+        @WithDefault("10")
+        @WithName("timeout-seconds")
+        long timeoutSeconds();
     }
 
     interface Cleanup {
@@ -178,6 +197,17 @@ public interface OutboxConfig {
         @WithDefault("false")
         @WithName("use-aggregate-type-as-topic-prefix")
         boolean useAggregateTypeAsTopicPrefix();
+
+        /**
+         * Whether the {@code _outbox_topic} event header is honored to override the
+         * destination topic. Disable this if {@code OutboxEvent.headers} may ever be
+         * populated (directly or indirectly) from data an attacker can influence — otherwise
+         * they could redirect the message to an arbitrary Kafka topic.
+         * Default: {@code true}
+         */
+        @WithDefault("true")
+        @WithName("allow-topic-override-header")
+        boolean allowTopicOverrideHeader();
 
         /**
          * Kafka producer client configuration.

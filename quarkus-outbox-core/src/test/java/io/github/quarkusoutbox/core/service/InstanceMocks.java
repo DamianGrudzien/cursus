@@ -10,7 +10,10 @@ import jakarta.enterprise.util.TypeLiteral;
 import org.jetbrains.annotations.NotNull;
 
 import java.lang.annotation.Annotation;
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 public class InstanceMocks {
@@ -124,15 +127,26 @@ public class InstanceMocks {
     }
 
     public static Event<OutboxDeadEvent> getOutboxDeadEvent() {
+        return getRecordingOutboxDeadEvent(new ArrayList<>());
+    }
+
+    /**
+     * Same as {@link #getOutboxDeadEvent()}, but every event passed to {@code fireAsync} is
+     * appended to {@code sink} — lets tests assert how many times (and with what payload)
+     * {@code OutboxProcessor} notified DEAD events, e.g. to catch a regression where a single
+     * DEAD transition fires the CDI event more than once.
+     */
+    public static Event<OutboxDeadEvent> getRecordingOutboxDeadEvent(List<OutboxDeadEvent> sink) {
         return new Event<OutboxDeadEvent>() {
             @Override
             public void fire(OutboxDeadEvent event) {
-
+                sink.add(event);
             }
 
             @Override
             public <U extends OutboxDeadEvent> CompletionStage<U> fireAsync(U event) {
-                return null;
+                sink.add(event);
+                return CompletableFuture.completedFuture(event);
             }
 
             @Override

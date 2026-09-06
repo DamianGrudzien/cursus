@@ -57,9 +57,27 @@ public class OutboxService {
      */
     @Transactional(Transactional.TxType.MANDATORY)
     public void publish(OutboxEvent event) {
+        validate(event);
         log.debug("Saving outbox event: type={}, aggregateType={}, aggregateId={}",
                 event.getEventType(), event.getAggregateType(), event.getAggregateId());
         repository.save(event);
         log.info("Outbox event saved: id={}, type={}", event.getId(), event.getEventType());
+    }
+
+    // The outbox_events table declares event_type, aggregate_type, aggregate_id, and payload
+    // NOT NULL. Without this check, a caller building an incomplete OutboxEvent only finds out
+    // at the JDBC layer, as an opaque SQLException wrapped in an OutboxPersistenceException far
+    // from where the mistake was actually made.
+    private void validate(OutboxEvent event) {
+        requireNonBlank(event.getEventType(), "eventType");
+        requireNonBlank(event.getAggregateType(), "aggregateType");
+        requireNonBlank(event.getAggregateId(), "aggregateId");
+        requireNonBlank(event.getPayload(), "payload");
+    }
+
+    private void requireNonBlank(String value, String fieldName) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException("OutboxEvent." + fieldName + " must not be null or blank");
+        }
     }
 }

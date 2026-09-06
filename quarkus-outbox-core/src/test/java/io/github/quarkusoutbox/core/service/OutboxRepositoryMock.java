@@ -4,69 +4,73 @@ import io.github.quarkusoutbox.core.model.OutboxEvent;
 import io.github.quarkusoutbox.core.model.OutboxEventStatus;
 import io.github.quarkusoutbox.core.spi.OutboxRepository;
 
-import javax.annotation.PostConstruct;
-import javax.annotation.PreDestroy;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
+/**
+ * In-memory {@link OutboxRepository} test double. Unlike a real repository it has no
+ * claim/lease semantics — {@code findPendingEvents}/{@code findFailedEvents} just filter the
+ * in-memory store by status, which is enough to exercise {@code OutboxProcessor}'s
+ * orchestration logic in unit tests without a database.
+ */
 public class OutboxRepositoryMock implements OutboxRepository {
 
-    List<OutboxEvent> events = new ArrayList<>();
+    private final Map<String, OutboxEvent> store = new LinkedHashMap<>();
 
     public OutboxRepositoryMock() {
-        events.add(getFakeEventWithName("A"));
-        events.add(getFakeEventWithName("B"));
-        events.add(getFakeEventWithName("C"));
-        events.add(getFakeEventWithName("D"));
-        events.add(getFakeEventWithName("E"));
-        events.add(getFakeEventWithName("F"));
-        events.add(getFakeEventWithName("G"));
-        events.add(getFakeEventWithName("H"));
-        events.add(getFakeEventWithName("I"));
     }
 
-    @Override
-    public void save(OutboxEvent event) {
-
+    public OutboxRepositoryMock(List<OutboxEvent> seed) {
+        seed.forEach(event -> store.put(event.getId(), event));
     }
 
-    @Override
-    public List<OutboxEvent> findPendingEvents(int batchSize) {
-        return events;
-    }
-
-    private OutboxEvent getFakeEventWithName(String id) {
+    public static OutboxEvent pendingEvent(String id) {
         return OutboxEvent.builder()
                 .id(id)
                 .eventType("OrderCreated")
                 .aggregateType("Order")
                 .aggregateId(UUID.randomUUID().toString())
-                .payload("{\"orderId\":\"%d\",\"status\":\"CREATED\",\"amount\":%.2f}".formatted(1, 1 * 10.0))
+                .payload("{\"orderId\":\"%s\",\"status\":\"CREATED\"}".formatted(id))
                 .headers(Map.of())
                 .createdAt(Instant.now())
-                .publishedAt(null)
                 .status(OutboxEventStatus.PENDING)
                 .retryCount(0)
-                .lastError(null).build();
+                .build();
+    }
+
+    public OutboxEvent get(String id) {
+        return store.get(id);
+    }
+
+    @Override
+    public void save(OutboxEvent event) {
+        store.put(event.getId(), event);
+    }
+
+    @Override
+    public List<OutboxEvent> findPendingEvents(int batchSize) {
+        return store.values().stream()
+                .filter(OutboxEvent::isPending)
+                .limit(batchSize)
+                .collect(Collectors.toCollection(ArrayList::new));
     }
 
     @Override
     public List<OutboxEvent> findFailedEvents(int batchSize, int maxRetryCount) {
-        return List.of();
+        return store.values().stream()
+                .filter(event -> event.isFailed() && event.getRetryCount() < maxRetryCount)
+                .limit(batchSize)
+                .collect(Collectors.toCollection(ArrayList::new));
     }
 
     @Override
     public void update(OutboxEvent event) {
-        boolean contains = events.contains(event);
-        if (contains) {
-            events.remove(event);
-            events.add(event);
-        } else {
-            events.add(event);
-        }
+        store.put(event.getId(), event);
     }
 
     @Override

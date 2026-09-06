@@ -16,7 +16,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -55,8 +55,6 @@ public class OutboxProcessor {
     private static final String MDC_AGGREGATE_ID = "outbox.aggregateId";
     private static final String MDC_RETRY_COUNT = "outbox.retryCount";
     private static final String MDC_LAST_ERROR = "outbox.lastError";
-
-    private static final long SEND_TIMEOUT_SECONDS = 10;
 
     private final OutboxRepository repository;
     private final OutboxEventPublisher publisher;
@@ -114,7 +112,12 @@ public class OutboxProcessor {
         }
 
         log.debug("Processing {} outbox event(s).", events.size());
-        Map<OutboxEvent, CompletableFuture<Void>> mapEvents = new HashMap<>();
+        // IdentityHashMap, deliberately: OutboxEvent has no equals()/hashCode() override, so a
+        // plain HashMap already keys on reference identity today — using IdentityHashMap makes
+        // that reliance explicit and keeps this map correct even if OutboxEvent ever gains a
+        // value-based equals()/hashCode() (e.g. via a future @EqualsAndHashCode/@Data), which
+        // would otherwise silently start merging distinct events with equal field values.
+        Map<OutboxEvent, CompletableFuture<Void>> mapEvents = new IdentityHashMap<>();
         events.forEach((event) -> {
             CompletableFuture<Void> asyncEvent = this.processAsyncEvent(event);
             mapEvents.putIfAbsent(event, asyncEvent);
@@ -133,7 +136,7 @@ public class OutboxProcessor {
             // still abort the transaction) keeps one bad event from taking the rest down.
             try {
                 try {
-                    voidCompletableFuture.get(SEND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                    voidCompletableFuture.get(config.publish().timeoutSeconds(), TimeUnit.SECONDS);
                     event.markPublished();
                     repository.update(event);
 
