@@ -13,9 +13,12 @@ import lombok.extern.slf4j.Slf4j;
  * Events MUST be saved within an already-active transaction — the whole point of the
  * outbox pattern is that the business write and the outbox write commit or roll back
  * together. This method uses {@code Transactional.TxType.MANDATORY}: if you call it
- * without an active transaction, it throws {@code jakarta.transaction.TransactionRequiredException}
- * immediately rather than silently opening its own transaction (which would decouple
- * the outbox row from your business write and silently break the atomicity guarantee).
+ * without an active transaction, Quarkus's Narayana interceptor throws immediately —
+ * as {@code jakarta.transaction.TransactionalException} wrapping a
+ * {@code jakarta.transaction.TransactionRequiredException} as its cause, not the bare
+ * {@code TransactionRequiredException} the JTA spec describes for {@code MANDATORY} — rather
+ * than silently opening its own transaction (which would decouple the outbox row from your
+ * business write and silently break the atomicity guarantee).
  *
  * <pre>
  * // Usage example in a business service:
@@ -54,8 +57,9 @@ public class OutboxService {
      *
      * @param event the event to enqueue; {@code eventType}, {@code aggregateType},
      *              {@code aggregateId} and {@code payload} must all be non-blank
-     * @throws jakarta.transaction.TransactionRequiredException if called without an
-     *         active transaction — annotate your calling method with {@code @Transactional}
+     * @throws jakarta.transaction.TransactionalException if called without an active
+     *         transaction (wrapping a {@link jakarta.transaction.TransactionRequiredException}
+     *         as its cause) — annotate your calling method with {@code @Transactional}
      * @throws IllegalArgumentException if any required field on {@code event} is null or blank
      * @throws io.github.quarkusoutbox.core.spi.OutboxPersistenceException if the underlying
      *         {@link io.github.quarkusoutbox.core.spi.OutboxRepository} fails to persist the event
