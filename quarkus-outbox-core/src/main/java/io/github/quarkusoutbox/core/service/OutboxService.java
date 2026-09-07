@@ -69,10 +69,11 @@ public class OutboxService {
         log.info("Outbox event saved: id={}, type={}", event.getId(), event.getEventType());
     }
 
-    // The outbox_events table declares event_type, aggregate_type, aggregate_id, and payload
-    // NOT NULL. Without this check, a caller building an incomplete OutboxEvent only finds out
-    // at the JDBC layer, as an opaque SQLException wrapped in an OutboxPersistenceException far
-    // from where the mistake was actually made.
+    /**
+     * Fails fast on a required-but-blank field, rather than letting an incomplete event reach
+     * the storage layer and surface as an opaque {@code SQLException} from a {@code NOT NULL}
+     * column violation, far from where the mistake was actually made.
+     */
     private void validate(OutboxEvent event) {
         requireNonBlank(event.getEventType(), "eventType");
         requireNonBlank(event.getAggregateType(), "aggregateType");

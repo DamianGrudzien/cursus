@@ -122,15 +122,12 @@ public class OutboxProcessor {
     public void processOutbox() {
         if (!config.enabled()) return;
 
-        // Step 1: recover stale locks before claiming new events
         recoverStaleLocks();
 
         int batchSize = config.polling().batchSize();
 
-        // Step 2: claim PENDING events
         List<OutboxEvent> events = new ArrayList<>(repository.findPendingEvents(batchSize));
 
-        // Step 3: optionally claim FAILED events for retry
         if (config.retry().enabled()) {
             int remaining = batchSize - events.size();
             if (remaining > 0) {
@@ -144,50 +141,52 @@ public class OutboxProcessor {
         }
 
         log.debug("Processing {} outbox event(s).", events.size());
-        // IdentityHashMap, deliberately: OutboxEvent has no equals()/hashCode() override, so a
-        // plain HashMap already keys on reference identity today — using IdentityHashMap makes
-        // that reliance explicit and keeps this map correct even if OutboxEvent ever gains a
-        // value-based equals()/hashCode() (e.g. via a future @EqualsAndHashCode/@Data), which
-        // would otherwise silently start merging distinct events with equal field values.
+        // IdentityHashMap: makes the reference-identity keying explicit rather than relying on
+        // OutboxEvent's absent equals()/hashCode(), which a plain HashMap would use today anyway.
         Map<OutboxEvent, CompletableFuture<Void>> mapEvents = new IdentityHashMap<>();
         events.forEach((event) -> {
             CompletableFuture<Void> asyncEvent = this.processAsyncEvent(event);
             mapEvents.putIfAbsent(event, asyncEvent);
         });
-        mapEvents.forEach((event, voidCompletableFuture) -> {
-            // Every event in the batch is finalized inside the SAME JTA transaction
-            // (processOutbox() is @Transactional). An unexpected RuntimeException escaping
-            // this lambda (e.g. an overflow in markFailed's backoff math, a broken
-            // MeterRegistry, a bug in a custom publisher/repository) would propagate out of
-            // processOutbox() and roll back the whole transaction — including the
-            // repository.update() calls already made for events earlier in this same batch
-            // that were genuinely published to the real broker. Those rows would revert to
-            // PROCESSING and get republished on the next cycle: a duplicate delivery for the
-            // entire batch, not just the event that misbehaved. Catching RuntimeException
-            // here (Error is intentionally left to propagate — a JVM-level failure should
-            // still abort the transaction) keeps one bad event from taking the rest down.
+        mapEvents.forEach(this::finalizeEvent);
+    }
+
+    /**
+     * Awaits the outcome of one event's publish attempt and persists it, inside the same JTA
+     * transaction as the rest of {@link #processOutbox()}'s batch.
+     * <p>
+     * Any {@link RuntimeException} escaping this method (e.g. an overflow in
+     * {@code markFailed}'s backoff math, a broken {@code MeterRegistry}, a bug in a custom
+     * publisher/repository) is deliberately caught and logged rather than left to propagate: it
+     * would otherwise roll back the whole batch transaction, including {@link OutboxRepository#update}
+     * calls already committed-in-flight for events earlier in this batch that were genuinely
+     * published to the real broker — reverting their rows to {@code PROCESSING} and causing a
+     * duplicate delivery for the entire batch, not just the event that misbehaved. An
+     * {@link Error} is intentionally left to propagate, since a JVM-level failure should still
+     * abort the transaction.
+     */
+    private void finalizeEvent(OutboxEvent event, CompletableFuture<Void> future) {
+        try {
             try {
-                try {
-                    voidCompletableFuture.get(config.publish().timeoutSeconds(), TimeUnit.SECONDS);
-                    event.markPublished();
-                    repository.update(event);
+                future.get(config.publish().timeoutSeconds(), TimeUnit.SECONDS);
+                event.markPublished();
+                repository.update(event);
 
-                    metrics.recordPublished(event.getEventType(), event.getAggregateType());
-                    log.info("Outbox event published: id={}, type={}, aggregateId={}",
-                            event.getId(), event.getEventType(), event.getAggregateId());
+                metrics.recordPublished(event.getEventType(), event.getAggregateType());
+                log.info("Outbox event published: id={}, type={}, aggregateId={}",
+                        event.getId(), event.getEventType(), event.getAggregateId());
 
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    handlePublishFailure(event, e);
-                } catch (ExecutionException | TimeoutException e) {
-                    handlePublishFailure(event, e);
-                }
-            } catch (RuntimeException unexpected) {
-                log.error("Unexpected error while finalizing outbox event; skipping it for this " +
-                                "cycle without rolling back the rest of the batch: id={}, type={}, aggregateId={}",
-                        event.getId(), event.getEventType(), event.getAggregateId(), unexpected);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                handlePublishFailure(event, e);
+            } catch (ExecutionException | TimeoutException e) {
+                handlePublishFailure(event, e);
             }
-        });
+        } catch (RuntimeException unexpected) {
+            log.error("Unexpected error while finalizing outbox event; skipping it for this " +
+                            "cycle without rolling back the rest of the batch: id={}, type={}, aggregateId={}",
+                    event.getId(), event.getEventType(), event.getAggregateId(), unexpected);
+        }
     }
 
     /**
@@ -210,8 +209,6 @@ public class OutboxProcessor {
         log.info("Outbox cleanup: deleted {} published event(s) older than {} day(s).",
                 deletedPublished, config.cleanup().retentionDays());
 
-        // DEAD events are opt-in: they were never delivered, so deleting them loses data
-        // unless the application captured them via OutboxDeadEvent / a dead-letter process.
         if (config.cleanup().deadEnabled()) {
             int deletedDead = repository.deleteDeadOlderThan(config.cleanup().deadRetentionDays());
             log.info("Outbox cleanup: deleted {} dead event(s) older than {} day(s).",
@@ -267,7 +264,6 @@ public class OutboxProcessor {
      * structured log (ERROR + MDC), Micrometer counter, CDI event.
      */
     private void notifyDead(OutboxEvent event) {
-        // Layer 1: Structured log with MDC — searchable in Loki / ELK
         try {
             MDC.put(MDC_EVENT_ID, event.getId());
             MDC.put(MDC_EVENT_TYPE, event.getEventType());
@@ -295,14 +291,9 @@ public class OutboxProcessor {
             MDC.remove(MDC_LAST_ERROR);
         }
 
-        // Layer 2: Micrometer counter — triggers Prometheus alert
         metrics.recordDead(event.getEventType(), event.getAggregateType());
 
-        // Layer 3: CDI event — application-level custom handler (Slack, DLQ, PagerDuty, etc.)
-        // fireAsync() is used (not fire()) so that @ObservesAsync handlers — the recommended
-        // pattern for slow I/O like webhooks — actually receive the event. fire() only
-        // triggers synchronous @Observes handlers and would silently skip async ones.
-        // This does not block the polling thread; failures are logged, never propagated.
+        // fireAsync(), not fire(): reaches @ObservesAsync handlers without blocking this thread.
         deadEventBus.fireAsync(new OutboxDeadEvent(event, event.getRetryCount()))
                 .exceptionally(ex -> {
                     log.error("OutboxDeadEvent observer threw an exception. " +

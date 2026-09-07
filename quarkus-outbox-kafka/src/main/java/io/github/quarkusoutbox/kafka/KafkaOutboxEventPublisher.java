@@ -136,11 +136,6 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
     // ---- Topic resolution ----
 
     private String resolveTopic(OutboxEvent event) {
-        // 1. Explicit override via header — gated by outbox.kafka.allow-topic-override-header
-        // (default true for backward compatibility). If OutboxEvent.headers is ever populated
-        // from data an attacker can influence, an unguarded override lets them redirect the
-        // message to an arbitrary Kafka topic; operators who can't guarantee trusted headers
-        // should set this to false.
         if (config.kafka().allowTopicOverrideHeader()) {
             String headerTopic = event.getHeaders().get(HEADER_TOPIC_OVERRIDE);
             if (headerTopic != null && !headerTopic.isBlank()) {
@@ -148,19 +143,16 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
             }
         }
 
-        // 2. aggregateType.eventType pattern
         if (config.kafka().useAggregateTypeAsTopicPrefix()
                 && event.getAggregateType() != null
                 && !event.getAggregateType().isBlank()) {
             return event.getAggregateType() + "." + event.getEventType();
         }
 
-        // 3. Prefix + eventType
         if (event.getEventType() != null && !event.getEventType().isBlank()) {
             return config.kafka().topicPrefix().orElse("") + event.getEventType();
         }
 
-        // 4. Default topic fallback
         return config.kafka().defaultTopic();
     }
 

@@ -72,10 +72,10 @@ import java.util.UUID;
  * );
  * CREATE INDEX idx_outbox_status_created ON outbox_events(status, created_at);
  * </pre>
- * This DDL is also expressed as versioned Flyway/Liquibase scripts under
- * {@code quarkus-outbox-jdbc/src/main/resources/db} for both PostgreSQL and MySQL, for
- * consumers who set {@code outbox.jdbc.auto-create-table=false} and manage the schema
- * themselves. Any change to {@code CREATE_TABLE_SQL} must be mirrored there.
+ * Also expressed as versioned Flyway/Liquibase scripts under
+ * {@code quarkus-outbox-jdbc/src/main/resources/db}, for consumers who set
+ * {@code outbox.jdbc.auto-create-table=false} and manage the schema themselves — see the note
+ * on {@code CREATE_TABLE_SQL} before changing this DDL.
  *
  * <h2>Configuration</h2>
  * <pre>
@@ -202,7 +202,6 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
               AND published_at < ?
             """;
 
-    // DEAD rows never got a published_at, so retention is measured from created_at.
     private static final String DELETE_DEAD_SQL = """
             DELETE FROM outbox_events
             WHERE status = 'DEAD'
@@ -300,7 +299,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             ps.setString(3, event.getAggregateType());
             ps.setString(4, event.getAggregateId());
             ps.setString(5, event.getPayload());
-            ps.setString(6, headersSerializer.serialize(event.getHeaders()));   // ← JSON
+            ps.setString(6, headersSerializer.serialize(event.getHeaders()));
             ps.setString(7, event.getStatus().name());
             ps.setInt(8, event.getRetryCount());
             ps.setString(9, event.getLastError());
@@ -598,7 +597,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                 .aggregateType(rs.getString("aggregate_type"))
                 .aggregateId(rs.getString("aggregate_id"))
                 .payload(rs.getString("payload"))
-                .headers(headersSerializer.deserialize(rs.getString("headers")))  // ← JSON
+                .headers(headersSerializer.deserialize(rs.getString("headers")))
                 .status(OutboxEventStatus.valueOf(rs.getString("status")))
                 .retryCount(rs.getInt("retry_count"))
                 .lastError(rs.getString("last_error"))

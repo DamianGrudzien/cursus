@@ -114,13 +114,6 @@ public class OutboxEvent {
      */
     private Instant nextRetryAt;
 
-    // ---- State transitions ----
-    //
-    // These methods are the only place outbox event state transitions are computed. Callers
-    // (OutboxProcessor) invoke exactly one of them per publish attempt and then hand the event,
-    // fully updated, to OutboxRepository.update() — repository implementations persist this
-    // state, they never recompute it.
-
     /**
      * Transitions this event to {@code PUBLISHED} and stamps {@link #getPublishedAt()} with the
      * current time. Called by {@code OutboxProcessor} exactly once, after the configured
@@ -131,8 +124,6 @@ public class OutboxEvent {
         this.publishedAt = Instant.now();
     }
 
-    // Clamped so a pathologically high outbox.retry.max-attempts can't overflow the
-    // multiplication below (Duration.multipliedBy throws ArithmeticException on overflow).
     private static final int MAX_BACKOFF_EXPONENT = 20;
 
     /**
