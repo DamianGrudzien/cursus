@@ -161,23 +161,30 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             FOR UPDATE SKIP LOCKED
             """;
 
-    private static final String CLAIM_PENDING_SQL = """
+    // Claiming binds the same lease/instanceId (and, for FAILED, maxRetryCount) to every row of
+    // the batch, so all claimed ids are set to PROCESSING in a single UPDATE ... WHERE id IN (...)
+    // rather than one round trip per row — built dynamically in claimEvents() since the number
+    // of ids varies per cycle (see SELECT_BY_IDS_PREFIX/loadByIds() for the same pattern). The
+    // "AND status = '...'" guard is defense in depth, not load-bearing: these ids were already
+    // locked by this same transaction's FOR UPDATE SKIP LOCKED, so no other transaction could
+    // have changed their status in between.
+    private static final String CLAIM_PENDING_SQL_PREFIX = """
             UPDATE outbox_events
             SET status       = 'PROCESSING',
                 locked_until = ?,
                 locked_by    = ?
-            WHERE id = ?
-              AND status = 'PENDING'
+            WHERE status = 'PENDING'
+              AND id IN (
             """;
 
-    private static final String CLAIM_FAILED_SQL = """
+    private static final String CLAIM_FAILED_SQL_PREFIX = """
             UPDATE outbox_events
             SET status       = 'PROCESSING',
                 locked_until = ?,
                 locked_by    = ?
-            WHERE id = ?
-              AND status = 'FAILED'
+            WHERE status = 'FAILED'
               AND retry_count < ?
+              AND id IN (
             """;
 
     private static final String SELECT_BY_IDS_PREFIX = "SELECT * FROM outbox_events WHERE id IN (";
@@ -345,11 +352,11 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                     ps.setInt(1, batchSize);
                     return ps;
                 },
-                (conn, id, lease) -> {
-                    PreparedStatement ps = conn.prepareStatement(CLAIM_PENDING_SQL);
+                (conn, ids, lease) -> {
+                    PreparedStatement ps = conn.prepareStatement(claimSql(CLAIM_PENDING_SQL_PREFIX, ids.size()));
                     ps.setTimestamp(1, lease);
                     ps.setString(2, instanceId);
-                    ps.setString(3, id);
+                    bindIds(ps, 3, ids);
                     return ps;
                 }
         );
@@ -369,12 +376,12 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                     ps.setInt(5, batchSize);
                     return ps;
                 },
-                (conn, id, lease) -> {
-                    PreparedStatement ps = conn.prepareStatement(CLAIM_FAILED_SQL);
+                (conn, ids, lease) -> {
+                    PreparedStatement ps = conn.prepareStatement(claimSql(CLAIM_FAILED_SQL_PREFIX, ids.size()));
                     ps.setTimestamp(1, lease);
                     ps.setString(2, instanceId);
-                    ps.setString(3, id);
-                    ps.setInt(4, maxRetryCount);
+                    ps.setInt(3, maxRetryCount);
+                    bindIds(ps, 4, ids);
                     return ps;
                 }
         );
@@ -524,7 +531,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
 
     @FunctionalInterface
     private interface ClaimStatementBuilder {
-        PreparedStatement build(Connection conn, String id, Timestamp lease) throws SQLException;
+        PreparedStatement build(Connection conn, List<String> ids, Timestamp lease) throws SQLException;
     }
 
     /**
@@ -560,10 +567,8 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                 return List.of();
             }
 
-            for (String id : claimedIds) {
-                try (PreparedStatement claimPs = claimBuilder.build(conn, id, leaseExpiry)) {
-                    claimPs.executeUpdate();
-                }
+            try (PreparedStatement claimPs = claimBuilder.build(conn, claimedIds, leaseExpiry)) {
+                claimPs.executeUpdate();
             }
 
             log.debug("Claimed {} event(s) for processing (instanceId={}).",
@@ -584,17 +589,13 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     private List<OutboxEvent> loadByIds(List<String> ids) {
         if (ids.isEmpty()) return List.of();
 
-        String placeholders = "?,".repeat(ids.size());
-        String sql = SELECT_BY_IDS_PREFIX
-                + placeholders.substring(0, placeholders.length() - 1) + ")" + ORDER_BY_CREATED_AT_SUFFIX;
+        String sql = SELECT_BY_IDS_PREFIX + inPlaceholders(ids.size()) + ")" + ORDER_BY_CREATED_AT_SUFFIX;
 
         List<OutboxEvent> events = new ArrayList<>();
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
 
-            for (int i = 0; i < ids.size(); i++) {
-                ps.setString(i + 1, ids.get(i));
-            }
+            bindIds(ps, 1, ids);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     events.add(mapRow(rs));
@@ -605,6 +606,23 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             throw new OutboxPersistenceException("Failed to load outbox events by IDs", e);
         }
         return events;
+    }
+
+    // Completes a CLAIM_*_SQL_PREFIX (which ends in an open "id IN (") into a full statement for
+    // exactly ids.size() placeholders, mirroring loadByIds()'s SELECT_BY_IDS_PREFIX pattern.
+    private String claimSql(String sqlPrefix, int idCount) {
+        return sqlPrefix + inPlaceholders(idCount) + ")";
+    }
+
+    private String inPlaceholders(int count) {
+        String placeholders = "?,".repeat(count);
+        return placeholders.substring(0, placeholders.length() - 1);
+    }
+
+    private void bindIds(PreparedStatement ps, int firstParamIndex, List<String> ids) throws SQLException {
+        for (int i = 0; i < ids.size(); i++) {
+            ps.setString(firstParamIndex + i, ids.get(i));
+        }
     }
 
     // -------------------------------------------------------------------------
