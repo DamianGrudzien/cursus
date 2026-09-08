@@ -64,11 +64,11 @@ import java.util.UUID;
  *     status         VARCHAR(20)   NOT NULL DEFAULT 'PENDING',
  *     retry_count    INT           NOT NULL DEFAULT 0,
  *     last_error     TEXT,
- *     created_at     TIMESTAMP     NOT NULL,
- *     published_at   TIMESTAMP,
- *     locked_until   TIMESTAMP,
+ *     created_at     TIMESTAMP(3)  NOT NULL,
+ *     published_at   TIMESTAMP(3),
+ *     locked_until   TIMESTAMP(3),
  *     locked_by      VARCHAR(255),
- *     next_retry_at  TIMESTAMP
+ *     next_retry_at  TIMESTAMP(3)
  * );
  * CREATE INDEX idx_outbox_status_created ON outbox_events(status, created_at);
  * </pre>
@@ -104,11 +104,19 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     // event per aggregate_id is ever claimable cluster-wide at a time: NOT EXISTS blocks an
     // aggregate that already has an event PROCESSING (possibly on another instance) or FAILED
     // (still waiting for its retry — otherwise a newer PENDING event of the same aggregate
-    // could jump ahead of it, reordering delivery), and the "created_at = earliest eligible"
+    // could jump ahead of it, reordering delivery), and the "o.id = earliest eligible id"
     // check stops a single instance from claiming more than one PENDING/FAILED row of the same
-    // aggregate in the very same batch. Window functions (ROW_NUMBER() OVER ...) would express
-    // this more naturally but PostgreSQL rejects them combined with FOR UPDATE in the same
-    // query, so this uses correlated subqueries instead.
+    // aggregate in the very same batch. This matches on the earliest row's id (via
+    // ORDER BY created_at, id LIMIT 1), not on created_at's value directly: two events for the
+    // same aggregate can legitimately share the same created_at (e.g. inserted within the same
+    // millisecond, or coarser — MySQL's plain TIMESTAMP/DATETIME truncate to whole seconds
+    // without an explicit fractional-seconds precision), and matching by value would let both
+    // satisfy the predicate and be claimed together, violating the one-per-aggregate guarantee.
+    // "id ASC" as the tie-breaker doesn't need to reflect true insertion order — ties are, by
+    // definition, indistinguishable at the clock's resolution — it only needs to pick exactly
+    // one row deterministically. Window functions (ROW_NUMBER() OVER ...) would express this
+    // more naturally but PostgreSQL rejects them combined with FOR UPDATE in the same query, so
+    // this uses correlated subqueries instead.
     private static final String LOCK_PENDING_SQL = """
             SELECT id FROM outbox_events o
             WHERE status = 'PENDING'
@@ -117,10 +125,12 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                   WHERE e2.aggregate_id = o.aggregate_id
                     AND e2.status IN ('PROCESSING', 'FAILED')
               )
-              AND created_at = (
-                  SELECT MIN(e3.created_at) FROM outbox_events e3
+              AND o.id = (
+                  SELECT e3.id FROM outbox_events e3
                   WHERE e3.aggregate_id = o.aggregate_id
                     AND e3.status = 'PENDING'
+                  ORDER BY e3.created_at ASC, e3.id ASC
+                  LIMIT 1
               )
             ORDER BY created_at ASC
             LIMIT ?
@@ -137,12 +147,14 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                   WHERE e2.aggregate_id = o.aggregate_id
                     AND e2.status = 'PROCESSING'
               )
-              AND created_at = (
-                  SELECT MIN(e3.created_at) FROM outbox_events e3
+              AND o.id = (
+                  SELECT e3.id FROM outbox_events e3
                   WHERE e3.aggregate_id = o.aggregate_id
                     AND e3.status = 'FAILED'
                     AND e3.retry_count < ?
                     AND e3.next_retry_at <= ?
+                  ORDER BY e3.created_at ASC, e3.id ASC
+                  LIMIT 1
               )
             ORDER BY created_at ASC
             LIMIT ?
@@ -234,22 +246,32 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     // quarkus-outbox-jdbc/src/main/resources/db (both PostgreSQL and MySQL) — those are the
     // schema definition for consumers who disable outbox.jdbc.auto-create-table, and must not
     // drift from what this auto-create path produces.
+    //
+    // TIMESTAMP(3), not a bare TIMESTAMP: PostgreSQL's plain TIMESTAMP already defaults to
+    // microsecond precision, but MySQL/MariaDB's TIMESTAMP/DATETIME truncate to whole seconds
+    // without an explicit fractional-seconds precision (the MySQL Flyway migration under
+    // db/flyway/mysql already uses DATETIME(3) for exactly this reason). Losing sub-second
+    // precision on created_at lets two same-aggregate events inserted within the same second
+    // collide, which LOCK_PENDING_SQL/LOCK_FAILED_SQL's id-based tie-break tolerates for
+    // correctness (never claims both), but coarser timestamps still mean more frequent, needless
+    // ties. TIMESTAMP(p) is valid, portable syntax on both PostgreSQL and MySQL 8.0+/MariaDB
+    // 10.6+ (the minimum versions this repository already requires for FOR UPDATE SKIP LOCKED).
     private static final String CREATE_TABLE_SQL = """
             CREATE TABLE IF NOT EXISTS outbox_events (
-                id             VARCHAR(36)   PRIMARY KEY,
-                event_type     VARCHAR(255)  NOT NULL,
-                aggregate_type VARCHAR(255)  NOT NULL,
-                aggregate_id   VARCHAR(255)  NOT NULL,
-                payload        TEXT          NOT NULL,
+                id             VARCHAR(36)     PRIMARY KEY,
+                event_type     VARCHAR(255)    NOT NULL,
+                aggregate_type VARCHAR(255)    NOT NULL,
+                aggregate_id   VARCHAR(255)    NOT NULL,
+                payload        TEXT            NOT NULL,
                 headers        TEXT,
-                status         VARCHAR(20)   NOT NULL DEFAULT 'PENDING',
-                retry_count    INT           NOT NULL DEFAULT 0,
+                status         VARCHAR(20)     NOT NULL DEFAULT 'PENDING',
+                retry_count    INT             NOT NULL DEFAULT 0,
                 last_error     TEXT,
-                created_at     TIMESTAMP     NOT NULL,
-                published_at   TIMESTAMP,
-                locked_until   TIMESTAMP,
+                created_at     TIMESTAMP(3)    NOT NULL,
+                published_at   TIMESTAMP(3),
+                locked_until   TIMESTAMP(3),
                 locked_by      VARCHAR(255),
-                next_retry_at  TIMESTAMP
+                next_retry_at  TIMESTAMP(3)
             )
             """;
 

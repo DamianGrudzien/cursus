@@ -156,6 +156,33 @@ class JdbcOutboxRepositoryTestIT {
         Assertions.assertFalse(pendingBatch.contains("C"));
     }
 
+    /**
+     * Regression test for the bug where LOCK_PENDING_SQL's earliest-per-aggregate predicate
+     * matched on created_at's value ({@code created_at = (SELECT MIN(created_at) ...)}) instead
+     * of a specific row's id: two events of the same aggregate sharing an identical
+     * {@code createdAt} both satisfied that predicate and could be claimed together in the same
+     * batch, violating the one-event-per-aggregate guarantee. Both events here are saved with
+     * the exact same {@link Instant} on purpose (a real, if rare, possibility even at full
+     * column precision, and the previous default behavior on MySQL/MariaDB's TIMESTAMP/DATETIME,
+     * which truncate to whole seconds) to force that tie independently of column precision.
+     */
+    @Test
+    void givenTwoEventsOfSameAggregateWithIdenticalCreatedAt_whenClaimingPendingBatch_thenOnlyOneIsClaimed() throws SQLException {
+        String aggregateId = UUID.randomUUID().toString();
+        Instant sameInstant = Instant.now();
+
+        jdbcOutboxRepository.save(buildPendingEvent("A", aggregateId, sameInstant));
+        jdbcOutboxRepository.save(buildPendingEvent("B", aggregateId, sameInstant));
+
+        List<String> pendingBatch = claimEventTestHelper.getIdsInBatch(15);
+
+        long claimedFromAggregate = pendingBatch.stream()
+                .filter(id -> id.equals("A") || id.equals("B"))
+                .count();
+        Assertions.assertEquals(1, claimedFromAggregate,
+                "exactly one of the two same-aggregate, same-created_at events must be claimed, not both");
+    }
+
     @Test
     void givenEarliestEventOfAggregatePublished_whenClaimingPendingBatchAgain_thenNextEarliestIsClaimed() throws SQLException {
         String aggregateId = UUID.randomUUID().toString();
