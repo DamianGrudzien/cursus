@@ -1,0 +1,240 @@
+package io.github.damiangrudzien.outbox.jdbc;
+
+import io.agroal.api.AgroalDataSource;
+import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
+import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
+import io.quarkus.test.common.QuarkusTestResource;
+import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.sql.*;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.*;
+
+@QuarkusTest
+@QuarkusTestResource(QuarkusTestResPostgres.class)
+class JdbcOutboxRepositoryTestIT {
+
+    public static final int EVENTS_COUNT = 10;
+    public static final int BATCH_SIZE = 5;
+    public static final int THREADS = 3;
+    public static final int COUNT_LATCH = 1;
+    @Inject
+    private JdbcOutboxRepository jdbcOutboxRepository;
+
+    @Inject
+    private AgroalDataSource dataSource;
+
+    @Inject
+    private ClaimEventTestHelper claimEventTestHelper;
+
+    @BeforeEach
+    void beforeEach() {
+        for (int i = 1; i <= EVENTS_COUNT; i++) {
+            OutboxEvent event = OutboxEvent.builder()
+                    .eventType("OrderCreated")
+                    .aggregateType("Order")
+                    .aggregateId(UUID.randomUUID().toString())
+                    .payload("{\"orderId\":\"%d\",\"status\":\"CREATED\",\"amount\":%.2f}".formatted(i, i * 10.0))
+                    .headers(Map.of())
+                    .createdAt(Instant.now())
+                    .publishedAt(null)
+                    .status(OutboxEventStatus.PENDING)
+                    .retryCount(0)
+                    .lastError(null)
+                    .build();
+            jdbcOutboxRepository.save(event);
+        }
+    }
+
+    @AfterEach
+    void afterEach() throws SQLException {
+        try (var conn = dataSource.getConnection()) {
+            var ps = conn.prepareStatement("TRUNCATE TABLE outbox_events");
+            ps.executeUpdate();
+        }
+    }
+
+    @Test
+    void givenThreeParallelTasks_whenGettingOutboxEvents_ThenAllEventsDifferentForEachTask() throws SQLException {
+
+        ExecutorService executorService = Executors.newFixedThreadPool(THREADS);
+        final CountDownLatch latch = new CountDownLatch(COUNT_LATCH);
+
+        Callable<List<String>> callableTask = () -> {
+            latch.await();
+            return claimEventTestHelper.getIdsInBatch(BATCH_SIZE);
+        };
+
+        Future<List<String>> submit = executorService.submit(callableTask);
+        Future<List<String>> submit1 = executorService.submit(callableTask);
+        Future<List<String>> submit2 = executorService.submit(callableTask);
+        latch.countDown();
+
+        try {
+            List<String> listIds = submit.get();
+            List<String> listIds1 = submit1.get();
+            List<String> listIds2 = submit2.get();
+
+            Assertions.assertEquals(EVENTS_COUNT, listIds.size() + listIds1.size() + listIds2.size());
+            for (String id : listIds) {
+                Assertions.assertFalse(listIds1.contains(id));
+                Assertions.assertFalse(listIds2.contains(id));
+            }
+            for (String id : listIds1) {
+                Assertions.assertFalse(listIds2.contains(id));
+            }
+        } catch (InterruptedException | ExecutionException e) {
+            throw new RuntimeException(e);
+        }
+        executorService.shutdown();
+    }
+
+    @Test
+    void givenTwoEventsWithProcessingWithOneLockedTimeInPast_whenRecoverStateLocks_thenOnlyThisEventUpdatedToPending() throws SQLException {
+        long secondsToSubtract = 300L;
+
+        List<String> idsInBatch = claimEventTestHelper.getIdsInBatch(2);
+        String id1 = idsInBatch.get(0);
+        String id2 = idsInBatch.get(1);
+        try (Connection connection = dataSource.getConnection()) {
+
+            try (PreparedStatement preparedStatement1 = connection.prepareStatement("UPDATE outbox_events SET locked_until = ? WHERE id = ?")) {
+                preparedStatement1.setObject(1, Timestamp.from(Instant.now().minusSeconds(secondsToSubtract)));
+                preparedStatement1.setString(2, id1);
+                preparedStatement1.executeUpdate();
+            }
+
+            long recovered = jdbcOutboxRepository.recoverStaleLocks();
+            List<String> list2 = new ArrayList<>();
+
+            try (PreparedStatement preparedStatement2 = connection.prepareStatement("SELECT status FROM outbox_events WHERE id = ?")) {
+                preparedStatement2.setString(1, id1);
+                ResultSet resultSet2 = preparedStatement2.executeQuery();
+
+                while (resultSet2.next()) {
+                    list2.add(resultSet2.getString(1));
+                }
+            }
+
+            List<String> list3 = new ArrayList<>();
+            try (PreparedStatement preparedStatement3 = connection.prepareStatement("SELECT status FROM outbox_events WHERE id = ?")) {
+                preparedStatement3.setString(1, id2);
+                ResultSet resultSet3 = preparedStatement3.executeQuery();
+
+                while (resultSet3.next()) {
+                    list3.add(resultSet3.getString(1));
+                }
+            }
+            Assertions.assertEquals(1L, recovered);
+            Assertions.assertEquals("PENDING", list2.get(0));
+            Assertions.assertEquals("PROCESSING", list3.get(0));
+        }
+    }
+
+    @Test
+    void givenThreeEventsOfSameAggregate_whenClaimingPendingBatch_thenOnlyEarliestIsClaimed() throws SQLException {
+        String aggregateId = UUID.randomUUID().toString();
+
+        jdbcOutboxRepository.save(buildPendingEvent("A", aggregateId, Instant.now().plusSeconds(120)));
+        jdbcOutboxRepository.save(buildPendingEvent("B", aggregateId, Instant.now()));
+        jdbcOutboxRepository.save(buildPendingEvent("C", aggregateId, Instant.now().plusSeconds(60)));
+
+        List<String> pendingBatch = claimEventTestHelper.getIdsInBatch(15);
+
+        Assertions.assertTrue(pendingBatch.contains("B"));
+        Assertions.assertFalse(pendingBatch.contains("A"));
+        Assertions.assertFalse(pendingBatch.contains("C"));
+    }
+
+    /**
+     * Regression test for the bug where LOCK_PENDING_SQL's earliest-per-aggregate predicate
+     * matched on created_at's value ({@code created_at = (SELECT MIN(created_at) ...)}) instead
+     * of a specific row's id: two events of the same aggregate sharing an identical
+     * {@code createdAt} both satisfied that predicate and could be claimed together in the same
+     * batch, violating the one-event-per-aggregate guarantee. Both events here are saved with
+     * the exact same {@link Instant} on purpose (a real, if rare, possibility even at full
+     * column precision, and the previous default behavior on MySQL/MariaDB's TIMESTAMP/DATETIME,
+     * which truncate to whole seconds) to force that tie independently of column precision.
+     */
+    @Test
+    void givenTwoEventsOfSameAggregateWithIdenticalCreatedAt_whenClaimingPendingBatch_thenOnlyOneIsClaimed() throws SQLException {
+        String aggregateId = UUID.randomUUID().toString();
+        Instant sameInstant = Instant.now();
+
+        jdbcOutboxRepository.save(buildPendingEvent("A", aggregateId, sameInstant));
+        jdbcOutboxRepository.save(buildPendingEvent("B", aggregateId, sameInstant));
+
+        List<String> pendingBatch = claimEventTestHelper.getIdsInBatch(15);
+
+        long claimedFromAggregate = pendingBatch.stream()
+                .filter(id -> id.equals("A") || id.equals("B"))
+                .count();
+        Assertions.assertEquals(1, claimedFromAggregate,
+                "exactly one of the two same-aggregate, same-created_at events must be claimed, not both");
+    }
+
+    @Test
+    void givenEarliestEventOfAggregatePublished_whenClaimingPendingBatchAgain_thenNextEarliestIsClaimed() throws SQLException {
+        String aggregateId = UUID.randomUUID().toString();
+
+        OutboxEvent eventA = buildPendingEvent("A", aggregateId, Instant.now().plusSeconds(120));
+        OutboxEvent eventB = buildPendingEvent("B", aggregateId, Instant.now());
+        OutboxEvent eventC = buildPendingEvent("C", aggregateId, Instant.now().plusSeconds(60));
+        jdbcOutboxRepository.save(eventA);
+        jdbcOutboxRepository.save(eventB);
+        jdbcOutboxRepository.save(eventC);
+
+        claimEventTestHelper.getIdsInBatch(15); // claims B, moves it to PROCESSING
+
+        eventB.markPublished();
+        jdbcOutboxRepository.update(eventB);
+
+        List<String> nextBatch = claimEventTestHelper.getIdsInBatch(15);
+
+        Assertions.assertTrue(nextBatch.contains("C"));
+        Assertions.assertFalse(nextBatch.contains("A"));
+    }
+
+    @Test
+    void givenAggregateHasFailedEventAwaitingRetry_whenClaimingPendingBatch_thenNewerPendingEventOfSameAggregateIsNotClaimed() throws SQLException {
+        String aggregateId = UUID.randomUUID().toString();
+
+        OutboxEvent oldEvent = buildPendingEvent("OLD", aggregateId, Instant.now().minusSeconds(60));
+        jdbcOutboxRepository.save(oldEvent);
+        oldEvent.markFailed("boom", Duration.ZERO);
+        jdbcOutboxRepository.update(oldEvent);
+
+        jdbcOutboxRepository.save(buildPendingEvent("NEW", aggregateId, Instant.now()));
+
+        List<String> pendingBatch = claimEventTestHelper.getIdsInBatch(15);
+        Assertions.assertFalse(pendingBatch.contains("NEW"));
+
+        List<String> failedBatch = claimEventTestHelper.getFailedIdsInBatch(15, 5);
+        Assertions.assertTrue(failedBatch.contains("OLD"));
+    }
+
+    private OutboxEvent buildPendingEvent(String id, String aggregateId, Instant createdAt) {
+        return OutboxEvent.builder()
+                .id(id)
+                .eventType("OrderCreated")
+                .aggregateType("Order")
+                .aggregateId(aggregateId)
+                .payload("{\"orderId\":\"1\",\"status\":\"CREATED\",\"amount\":10.0}")
+                .headers(Map.of())
+                .createdAt(createdAt)
+                .publishedAt(null)
+                .status(OutboxEventStatus.PENDING)
+                .retryCount(0)
+                .lastError(null).build();
+    }
+}
