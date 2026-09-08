@@ -251,12 +251,19 @@ public class OutboxProcessor {
 
         metrics.recordFailed(event.getEventType(), event.getAggregateType());
 
-        if (attempts >= config.retry().maxAttempts()) {
+        boolean dead = attempts >= config.retry().maxAttempts();
+        if (dead) {
             event.markDead();
-            notifyDead(event);
         }
 
+        // Persist DEAD before notifying: notifyDead()'s log/metric/CDI-event layers claim the
+        // event is "durably DEAD in the database" (see OutboxDeadEvent's javadoc) — that must
+        // already be true by the time any observer sees it, not merely about to become true.
         repository.update(event);
+
+        if (dead) {
+            notifyDead(event);
+        }
     }
 
     /**

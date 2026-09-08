@@ -116,6 +116,48 @@ class OutboxProcessorTest {
     }
 
     /**
+     * Regression test for the bug where notifyDead() (ERROR log, Micrometer counter, and
+     * OutboxDeadEvent CDI event) fired even when the repository.update() call persisting that
+     * same DEAD status subsequently failed — violating OutboxDeadEvent's documented guarantee
+     * that an event is already durably DEAD in the database before any observer of it exists.
+     * update() must run first; if it throws, notifyDead() must never run.
+     */
+    @Test
+    void givenUpdateFailsWhileMarkingEventDead_thenDeadIsNeverNotified() {
+        OutboxEvent event = OutboxRepositoryMock.pendingEvent("A");
+        event.markFailed("boom", Duration.ZERO);
+        event.markFailed("boom", Duration.ZERO);
+        event.markFailed("boom", Duration.ZERO);
+        event.markFailed("boom", Duration.ZERO);
+        // retryCount is now 4; default outbox.retry.max-attempts is 5, so one more failure kills it.
+
+        OutboxRepositoryMock poisonedRepository = new OutboxRepositoryMock() {
+            @Override
+            public void update(OutboxEvent e) {
+                if (e.getStatus() == OutboxEventStatus.DEAD) {
+                    throw new IllegalStateException("simulated persistence failure while marking DEAD");
+                }
+                super.update(e);
+            }
+        };
+        poisonedRepository.save(event);
+        publisher.setMode(OutboxEventPublisherMock.Mode.FAIL_SYNC);
+
+        OutboxProcessor processor = new OutboxProcessor(poisonedRepository,
+                publisher,
+                config,
+                metrics,
+                InstanceMocks.getRecordingOutboxDeadEvent(deadEvents),
+                InstanceMocks.getLockRecoverable(),
+                InstanceMocks.getStaleLockRelease());
+
+        processor.processOutbox();
+
+        assertThat(deadEvents).isEmpty();
+        assertThat(counter(OutboxMetrics.METRIC_DEAD)).isEqualTo(0.0);
+    }
+
+    /**
      * Regression test for the bug where an unexpected RuntimeException while finalizing one
      * event in the batch propagated out of the (shared, @Transactional) processOutbox() loop,
      * which would have rolled back already-applied updates for every other event processed
