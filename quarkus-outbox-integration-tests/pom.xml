@@ -15,12 +15,12 @@
     <name>Quarkus Outbox - Integration Tests</name>
 
     <!--
-        Konsument z zewnątrz, bez Jandexu — sprawdza że OBA moduły (JDBC storage +
-        Kafka publisher), tak jak w realnym wdrożeniu, wiążą się razem przez
-        quarkus-outbox-jdbc-deployment i quarkus-outbox-kafka-deployment jednocześnie.
-        Świadomie jeden wspólny moduł zamiast dwóch osobnych (per storage/publisher) —
-        realny konsument i tak zawsze bierze oba naraz, więc to jest scenariusz wart
-        pokrycia, a osobne moduły nigdy by go nie przetestowały.
+        An external consumer, with no Jandex of its own - verifies that BOTH modules (JDBC
+        storage + Kafka publisher), just like in a real deployment, wire up together through
+        quarkus-outbox-jdbc-deployment and quarkus-outbox-kafka-deployment at the same time.
+        Deliberately one shared module instead of two separate ones (per storage/publisher) -
+        a real consumer always pulls in both anyway, so this is a scenario worth covering,
+        and separate modules would never catch it.
     -->
     <dependencies>
         <dependency>

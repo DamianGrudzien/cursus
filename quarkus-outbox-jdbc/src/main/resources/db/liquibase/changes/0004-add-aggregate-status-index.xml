@@ -7,9 +7,9 @@
             http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
 
     <!--
-    Wspiera predykaty NOT EXISTS / earliest-per-aggregate w LOCK_PENDING_SQL i
-    LOCK_FAILED_SQL (JdbcOutboxRepository), które gwarantują, że co najwyżej jeden
-    event danego aggregate_id jest claimowalny naraz w całym klastrze instancji.
+    Supports the NOT EXISTS / earliest-per-aggregate predicates in LOCK_PENDING_SQL and
+    LOCK_FAILED_SQL (JdbcOutboxRepository), which guarantee that at most one event of a
+    given aggregate_id is claimable at a time across the whole instance cluster.
     -->
     <changeSet id="0004-add-aggregate-status-index" author="quarkus-outbox">
         <createIndex indexName="idx_outbox_aggregate_status"

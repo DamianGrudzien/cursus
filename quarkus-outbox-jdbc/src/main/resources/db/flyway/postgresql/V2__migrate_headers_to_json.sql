@@ -1,18 +1,19 @@
 -- =============================================================================
--- Quarkus Outbox Pattern — migracja headersów z formatu key=value; do JSON
+-- Quarkus Outbox Pattern — migrate headers from key=value; format to JSON
 -- DB:      PostgreSQL 12+
 -- Tool:    Flyway
 -- Version: V2
 -- =============================================================================
 --
--- Migracja jest potrzebna TYLKO jeśli używałeś wcześniejszej wersji biblioteki
--- która zapisywała nagłówki w formacie "key1=value1;key2=value2".
+-- This migration is only needed if you used an earlier version of the library
+-- that stored headers in the "key1=value1;key2=value2" format.
 --
--- Nowe instalacje mogą pominąć tę migrację (jest bezpieczna — idempotentna).
--- Wiersze z nagłówkami już w formacie JSON nie zostaną zmodyfikowane.
+-- New installs can skip this migration (it's safe — idempotent).
+-- Rows whose headers are already JSON are left untouched.
 --
--- Strategia: konwertujemy format key=value; → JSON za pomocą PL/pgSQL.
--- Wiersze z NULL lub już w formacie JSON (zaczynające się od '{') są pomijane.
+-- Strategy: convert the key=value; format to JSON using PL/pgSQL.
+-- Rows with NULL headers, or headers already in JSON form (starting with '{'),
+-- are skipped.
 -- =============================================================================
 
 DO $$
@@ -30,10 +31,10 @@ BEGIN
         FROM outbox_events
         WHERE headers IS NOT NULL
           AND headers != ''
-          AND headers NOT LIKE '{%'   -- Pomiń już skonwertowane (JSON)
+          AND headers NOT LIKE '{%'   -- Skip rows already converted (JSON)
     LOOP
         BEGIN
-            -- Podziel po ';', zbuduj JSON ręcznie
+            -- Split on ';', build the JSON manually
             json_obj := '{';
             pairs := string_to_array(rec.headers, ';');
             FOR pair IN SELECT unnest(pairs) LOOP
@@ -42,7 +43,7 @@ BEGIN
                 kv := string_to_array(pair, '=');
                 CONTINUE WHEN array_length(kv, 1) < 2;
 
-                -- Klucz to kv[1], wartość to reszta (na wypadek '=' w wartości)
+                -- The key is kv[1], the value is everything else (in case '=' appears in the value)
                 json_obj := json_obj
                     || '"' || replace(kv[1], '"', '\"') || '"'
                     || ':'
@@ -53,15 +54,15 @@ BEGIN
                     || ',';
             END LOOP;
 
-            -- Usuń trailing przecinek, zamknij obiekt
+            -- Strip the trailing comma, close the object
             IF json_obj = '{' THEN
-                -- Brak par do skonwertowania — ustaw pusty JSON
+                -- No pairs to convert — use an empty JSON object
                 json_obj := '{}';
             ELSE
                 json_obj := left(json_obj, length(json_obj) - 1) || '}';
             END IF;
 
-            -- Walidacja poprawności JSON przed zapisem
+            -- Validate the JSON is well-formed before writing it
             PERFORM json_obj::json;
 
             UPDATE outbox_events
@@ -71,7 +72,7 @@ BEGIN
             converted := converted + 1;
 
         EXCEPTION WHEN OTHERS THEN
-            -- Nie przerywaj całej migracji przez jeden zepsuty wiersz
+            -- Don't abort the whole migration over one bad row
             RAISE WARNING 'Could not convert headers for outbox event id=%, headers=[%]. Error: %',
                 rec.id, rec.headers, SQLERRM;
             skipped := skipped + 1;

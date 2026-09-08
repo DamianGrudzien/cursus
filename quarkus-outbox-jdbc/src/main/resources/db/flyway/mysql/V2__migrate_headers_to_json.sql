@@ -1,19 +1,19 @@
 -- =============================================================================
--- Quarkus Outbox Pattern — migracja headersów z formatu key=value; do JSON
+-- Quarkus Outbox Pattern — migrate headers from key=value; format to JSON
 -- DB:      MySQL 8.0+ / MariaDB 10.6+
 -- Tool:    Flyway
 -- Version: V2
 -- =============================================================================
 --
--- MySQL nie ma tak rozbudowanego PL/pgSQL jak PostgreSQL, dlatego używamy
--- prostego UPDATE z JSON_OBJECT i wyrażeniami regularnymi.
+-- MySQL doesn't have PL/pgSQL's expressiveness, so this uses a plain UPDATE
+-- with JSON_OBJECT and regular expressions instead.
 --
--- UWAGA: MySQL nie obsługuje konwersji dowolnego formatu key=value; → JSON
--- w czystym SQL tak elegancko jak PostgreSQL. Poniższe podejście używa
--- procedury składowanej, którą usuwamy po migracji.
+-- NOTE: MySQL can't convert an arbitrary key=value; format to JSON in plain
+-- SQL as elegantly as PostgreSQL. The approach below uses a stored procedure,
+-- which is dropped again after the migration runs.
 --
--- Alternatywa: jeśli wolisz, możesz tę migrację wykonać jednorazowym
--- skryptem Java/Python zamiast SQL.
+-- Alternative: if you'd rather not do this in SQL, run this migration as a
+-- one-off Java/Python script instead.
 -- =============================================================================
 
 DROP PROCEDURE IF EXISTS outbox_migrate_headers;
@@ -34,7 +34,7 @@ BEGIN
         FROM outbox_events
         WHERE headers IS NOT NULL
           AND headers != ''
-          AND headers NOT LIKE '{%';   -- pomiń już skonwertowane
+          AND headers NOT LIKE '{%';   -- skip rows already converted
 
     DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = TRUE;
 
@@ -43,20 +43,20 @@ BEGIN
         FETCH cur INTO event_id, raw_hdrs;
         IF done THEN LEAVE read_loop; END IF;
 
-        -- Prosta konwersja: oczekujemy formatu "k1=v1;k2=v2;"
-        -- MySQL 8.0+ wspiera JSON_OBJECT i dynamiczne wyrażenia
+        -- Simple conversion: expects the "k1=v1;k2=v2;" format
+        -- MySQL 8.0+ supports JSON_OBJECT and dynamic expressions
         BEGIN
             DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
             BEGIN
                 SET skipped = skipped + 1;
             END;
 
-            -- Budujemy JSON przez konkatenację par (MySQL nie ma split w loopie)
-            -- Dla każdego wiersza wywołujemy pomocniczą funkcję JSON_OBJECT
-            -- z parami wyekstrahowanymi przez REGEXP_SUBSTR
+            -- Build the JSON by concatenating pairs (MySQL has no split-in-a-loop)
+            -- For each row, call the JSON_OBJECT helper with pairs extracted
+            -- via REGEXP_SUBSTR
             --
-            -- Ograniczenie: ta implementacja obsługuje do 10 par key=value.
-            -- Dla większej liczby headersów rozszerz poniższy SELECT.
+            -- Limitation: this implementation handles up to 10 key=value pairs.
+            -- Extend the SELECT below for more headers than that.
             SET json_result = (
                 SELECT JSON_OBJECTAGG(
                     TRIM(SUBSTRING_INDEX(pair, '=', 1)),

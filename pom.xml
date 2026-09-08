@@ -22,12 +22,12 @@
         <module>quarkus-outbox-integration-tests</module>
     </modules>
     <!--
-        quarkus-outbox-core ma dwa właściwe rozszerzenia Quarkusa — quarkus-outbox-jdbc
-        (+ -deployment) i quarkus-outbox-kafka (+ -deployment) — każde z własnym
-        quarkus-extension-maven-plugin (generuje quarkus-extension.yaml) i BuildStepami
-        w odpowiednim module -deployment (AdditionalBeanBuildItem zamiast ręcznego
-        jandex-maven-plugin). Wspólny quarkus-outbox-deployment (build-time walidacja
-        configu + Dev UI) nie jest jeszcze zaimplementowany.
+        quarkus-outbox-core has two proper Quarkus extensions on top of it - quarkus-outbox-jdbc
+        (+ -deployment) and quarkus-outbox-kafka (+ -deployment) - each with its own
+        quarkus-extension-maven-plugin (generates quarkus-extension.yaml) and BuildSteps
+        in the matching -deployment module (AdditionalBeanBuildItem instead of a manual
+        jandex-maven-plugin). A shared quarkus-outbox-deployment (build-time config
+        validation + Dev UI) is not implemented yet.
     -->
 
     <properties>
@@ -94,9 +94,9 @@
                     </configuration>
                 </plugin>
                 <!--
-                    Bez jawnej wersji Maven używa domyślnego (bardzo starego) bindingu
-                    surefire, który nie widzi testów JUnit 5 / JUnit Platform i cicho
-                    zwraca "Tests run: 0" zamiast błędu.
+                    Without an explicit version, Maven falls back to the default (very old)
+                    surefire binding, which doesn't see JUnit 5 / JUnit Platform tests and
+                    silently reports "Tests run: 0" instead of an error.
                 -->
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>

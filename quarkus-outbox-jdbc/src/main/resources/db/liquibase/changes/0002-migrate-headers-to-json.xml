@@ -8,17 +8,17 @@
 
     <!--
     =========================================================================
-    Changeset 0002: Migracja headersów z formatu key=value; do JSON
+    Changeset 0002: Migrate headers from key=value; format to JSON
     =========================================================================
-    Uruchom TYLKO jeśli używałeś wcześniejszej wersji biblioteki.
-    Nowe instalacje (V1 jako pierwsza migracja) mogą pominąć ten changeset
-    przez usunięcie go z outbox-changelog-master.xml.
+    Run this ONLY if you used an earlier version of the library.
+    New installs (V1 as the first migration) can skip this changeset by
+    removing it from outbox-changelog-master.xml.
 
-    Changeset jest idempotentny — wiersze już w JSON nie zostaną zmienione.
+    The changeset is idempotent — rows already in JSON are left unchanged.
     =========================================================================
     -->
 
-    <!-- PostgreSQL: konwersja przez PL/pgSQL (pełna obsługa edge-case'ów) -->
+    <!-- PostgreSQL: conversion via PL/pgSQL (full edge-case handling) -->
     <changeSet id="0002-migrate-headers-to-json" author="quarkus-outbox" dbms="postgresql"
                runOnChange="false">
         <comment>Migrate outbox_events.headers from key=value; format to JSON — PostgreSQL</comment>
@@ -29,12 +29,12 @@
                  splitStatements="false"/>
 
         <rollback>
-            <!-- Rollback nie jest możliwy bez backup — pomijamy intentionally -->
+            <!-- No rollback possible without a backup — skipped intentionally -->
             <comment>No automated rollback — restore from backup if needed</comment>
         </rollback>
     </changeSet>
 
-    <!-- MySQL: konwersja przez procedurę składowaną -->
+    <!-- MySQL: conversion via a stored procedure -->
     <changeSet id="0002-migrate-headers-to-json" author="quarkus-outbox" dbms="mysql,mariadb"
                runOnChange="false">
         <comment>Migrate outbox_events.headers from key=value; format to JSON — MySQL</comment>

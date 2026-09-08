@@ -1,13 +1,13 @@
 # =============================================================================
-# Quarkus Outbox — przykładowa konfiguracja application.properties
+# Quarkus Outbox — example application.properties configuration
 # =============================================================================
-# Wybierz jeden blok konfiguracji (Flyway LUB Liquibase) i odkomentuj go.
-# Pamiętaj żeby wyłączyć auto-create-table gdy używasz migracji zewnętrznych.
+# Pick one configuration block (Flyway OR Liquibase) and uncomment it.
+# Remember to disable auto-create-table when using external migrations.
 # =============================================================================
 
 
 # =============================================================================
-# OPCJA A: Flyway (PostgreSQL)
+# OPTION A: Flyway (PostgreSQL)
 # =============================================================================
 #
 # quarkus.flyway.migrate-at-start=true
@@ -15,12 +15,12 @@
 # quarkus.flyway.baseline-on-migrate=true
 # quarkus.flyway.baseline-version=0
 #
-# Wyłącz auto-DDL biblioteki — schema zarządzana przez Flyway
+# Disable the library's auto-DDL — schema managed by Flyway
 # outbox.jdbc.auto-create-table=false
 
 
 # =============================================================================
-# OPCJA B: Flyway (MySQL / MariaDB)
+# OPTION B: Flyway (MySQL / MariaDB)
 # =============================================================================
 #
 # quarkus.flyway.migrate-at-start=true
@@ -32,7 +32,7 @@
 
 
 # =============================================================================
-# OPCJA C: Liquibase (PostgreSQL lub MySQL — auto-detect przez dbms)
+# OPTION C: Liquibase (PostgreSQL or MySQL — auto-detected via dbms)
 # =============================================================================
 #
 # quarkus.liquibase.migrate-at-start=true
@@ -42,9 +42,9 @@
 
 
 # =============================================================================
-# OPCJA D: Schema zarządzana ręcznie przez DBA (brak narzędzia migracji)
+# OPTION D: Schema managed manually by a DBA (no migration tool)
 # =============================================================================
-# Skopiuj odpowiedni skrypt SQL do DBA:
+# Hand the DBA the matching SQL script:
 #   PostgreSQL : db/flyway/postgresql/V1__create_outbox_events.sql
 #   MySQL      : db/flyway/mysql/V1__create_outbox_events.sql
 #
@@ -52,35 +52,35 @@
 
 
 # =============================================================================
-# OPCJA E: Auto-DDL (domyślna, dobre na dev/test)
+# OPTION E: Auto-DDL (default, fine for dev/test)
 # =============================================================================
-# Tabela tworzona automatycznie przy starcie aplikacji.
-# NIE zalecane na produkcji — DBA powinien zarządzać schematem.
+# Table is created automatically on application startup.
+# NOT recommended in production — a DBA should own the schema.
 #
-# outbox.jdbc.auto-create-table=true   # to jest domyślne, nie trzeba ustawiać
+# outbox.jdbc.auto-create-table=true   # this is the default, no need to set it
 
 
 # =============================================================================
-# Pozostałe ustawienia outbox (wspólne dla wszystkich opcji)
+# Remaining outbox settings (shared across all options)
 # =============================================================================
 
-# Jak często scheduler sprawdza tabelę (ISO-8601 duration)
+# How often the scheduler polls the table (ISO-8601 duration)
 outbox.polling.interval=PT5S
 
-# Ile eventów przetwarzamy per cykl
+# How many events are processed per cycle
 outbox.polling.batch-size=100
 
-# Maksymalna liczba prób przed oznaczeniem eventu jako DEAD
+# Maximum number of attempts before marking an event DEAD
 outbox.retry.max-attempts=5
 
-# Czy automatycznie retryować eventy FAILED
+# Whether to automatically retry FAILED events
 outbox.retry.enabled=true
 
-# Czas (sekundy) na przetworzenie jednego eventu przed wygaśnięciem lease
-# Zwiększ jeśli Kafka jest wolna lub payload duży
+# Time (seconds) allowed to process a single event before its lease expires
+# Increase if Kafka is slow or the payload is large
 outbox.jdbc.lease-duration-seconds=30
 
-# Cleanup: usuwaj PUBLISHED eventy starsze niż N dni
+# Cleanup: delete PUBLISHED events older than N days
 outbox.cleanup.enabled=true
 outbox.cleanup.retention-days=7
 outbox.cleanup.cron=0 0 0 * * ?
@@ -91,8 +91,8 @@ outbox.kafka.producer.acks=all
 outbox.kafka.producer.enable-idempotence=true
 outbox.kafka.default-topic=outbox-events
 
-# Routing topicu Kafka: użyj formatu "AggregateType.EventType"
+# Kafka topic routing: use the "AggregateType.EventType" format
 # outbox.kafka.use-aggregate-type-as-topic-prefix=true
 
-# Lub dodaj prefix do wszystkich topiców
+# Or add a prefix to every topic
 # outbox.kafka.topic-prefix=myapp.
