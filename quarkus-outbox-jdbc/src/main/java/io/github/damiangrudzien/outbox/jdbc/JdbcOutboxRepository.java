@@ -80,7 +80,7 @@ import java.util.UUID;
  * Also expressed as versioned Flyway/Liquibase scripts under
  * {@code quarkus-outbox-jdbc/src/main/resources/db}, for consumers who set
  * {@code outbox.jdbc.auto-create-table=false} and manage the schema themselves — see the note
- * on {@code CREATE_TABLE_SQL} before changing this DDL.
+ * on {@code OutboxSql.CREATE_TABLE_SQL} before changing this DDL.
  *
  * <h2>Configuration</h2>
  * <pre>
@@ -92,212 +92,6 @@ import java.util.UUID;
 @ApplicationScoped
 @IfBuildProperty(name = "outbox.repository.type", stringValue = "jdbc", enableIfMissing = true)
 public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecoverable, StaleLockRelease {
-
-    // -------------------------------------------------------------------------
-    // SQL
-    // -------------------------------------------------------------------------
-
-    private static final String INSERT_SQL = """
-            INSERT INTO outbox_events
-                (id, event_type, aggregate_type, aggregate_id, payload, headers,
-                 status, retry_count, last_error, created_at, published_at,
-                 locked_until, locked_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """;
-
-    // The NOT EXISTS / earliest-per-aggregate predicates below guarantee that at most one
-    // event per aggregate_id is ever claimable cluster-wide at a time: NOT EXISTS blocks an
-    // aggregate that already has an event PROCESSING (possibly on another instance) or FAILED
-    // (still waiting for its retry — otherwise a newer PENDING event of the same aggregate
-    // could jump ahead of it, reordering delivery), and the "o.id = earliest eligible id"
-    // check stops a single instance from claiming more than one PENDING/FAILED row of the same
-    // aggregate in the very same batch. This matches on the earliest row's id (via
-    // ORDER BY created_at, id LIMIT 1), not on created_at's value directly: two events for the
-    // same aggregate can legitimately share the same created_at (e.g. inserted within the same
-    // millisecond, or coarser — MySQL's plain TIMESTAMP/DATETIME truncate to whole seconds
-    // without an explicit fractional-seconds precision), and matching by value would let both
-    // satisfy the predicate and be claimed together, violating the one-per-aggregate guarantee.
-    // "id ASC" as the tie-breaker doesn't need to reflect true insertion order — ties are, by
-    // definition, indistinguishable at the clock's resolution — it only needs to pick exactly
-    // one row deterministically. Window functions (ROW_NUMBER() OVER ...) would express this
-    // more naturally but PostgreSQL rejects them combined with FOR UPDATE in the same query, so
-    // this uses correlated subqueries instead.
-    private static final String LOCK_PENDING_SQL = """
-            SELECT id FROM outbox_events o
-            WHERE status = 'PENDING'
-              AND NOT EXISTS (
-                  SELECT 1 FROM outbox_events e2
-                  WHERE e2.aggregate_id = o.aggregate_id
-                    AND e2.status IN ('PROCESSING', 'FAILED')
-              )
-              AND o.id = (
-                  SELECT e3.id FROM outbox_events e3
-                  WHERE e3.aggregate_id = o.aggregate_id
-                    AND e3.status = 'PENDING'
-                  ORDER BY e3.created_at ASC, e3.id ASC
-                  LIMIT 1
-              )
-            ORDER BY created_at ASC
-            LIMIT ?
-            FOR UPDATE SKIP LOCKED
-            """;
-
-    private static final String LOCK_FAILED_SQL = """
-            SELECT id FROM outbox_events o
-            WHERE status = 'FAILED'
-              AND retry_count < ?
-              AND next_retry_at <= ?
-              AND NOT EXISTS (
-                  SELECT 1 FROM outbox_events e2
-                  WHERE e2.aggregate_id = o.aggregate_id
-                    AND e2.status = 'PROCESSING'
-              )
-              AND o.id = (
-                  SELECT e3.id FROM outbox_events e3
-                  WHERE e3.aggregate_id = o.aggregate_id
-                    AND e3.status = 'FAILED'
-                    AND e3.retry_count < ?
-                    AND e3.next_retry_at <= ?
-                  ORDER BY e3.created_at ASC, e3.id ASC
-                  LIMIT 1
-              )
-            ORDER BY created_at ASC
-            LIMIT ?
-            FOR UPDATE SKIP LOCKED
-            """;
-
-    // Claiming binds the same lease/instanceId (and, for FAILED, maxRetryCount) to every row of
-    // the batch, so all claimed ids are set to PROCESSING in a single UPDATE ... WHERE id IN (...)
-    // rather than one round trip per row — built dynamically in claimEvents() since the number
-    // of ids varies per cycle (see SELECT_BY_IDS_PREFIX/loadByIds() for the same pattern). The
-    // "AND status = '...'" guard is defense in depth, not load-bearing: these ids were already
-    // locked by this same transaction's FOR UPDATE SKIP LOCKED, so no other transaction could
-    // have changed their status in between.
-    private static final String CLAIM_PENDING_SQL_PREFIX = """
-            UPDATE outbox_events
-            SET status       = 'PROCESSING',
-                locked_until = ?,
-                locked_by    = ?
-            WHERE status = 'PENDING'
-              AND id IN (
-            """;
-
-    private static final String CLAIM_FAILED_SQL_PREFIX = """
-            UPDATE outbox_events
-            SET status       = 'PROCESSING',
-                locked_until = ?,
-                locked_by    = ?
-            WHERE status = 'FAILED'
-              AND retry_count < ?
-              AND id IN (
-            """;
-
-    private static final String SELECT_BY_IDS_PREFIX = "SELECT * FROM outbox_events WHERE id IN (";
-
-    private static final String ORDER_BY_CREATED_AT_SUFFIX = " ORDER BY created_at ASC";
-
-    // The "locked_by" guard is load-bearing: without it, an instance whose lease expired
-    // mid-publish (slow broker, GC pause) could finish AFTER recoverStaleLocks() already
-    // reset the row to PENDING and a DIFFERENT instance re-claimed and published it — and
-    // this UPDATE would then silently clobber that other instance's result (e.g. stomp a
-    // fresh PUBLISHED/PROCESSING back to FAILED). "locked_by = ?" blocks exactly that: once
-    // another instance has re-claimed the row, locked_by is its id, not ours, so our stale
-    // update becomes a no-op instead of a lost update. "OR locked_by IS NULL" is kept
-    // permissive for rows nobody currently holds a lease on — e.g. a row whose lease was
-    // recovered but not yet re-claimed by anyone, or one updated without ever going through
-    // the claim flow (as some tests do) — since there is no other instance's result to
-    // protect in that case.
-    private static final String UPDATE_SQL = """
-            UPDATE outbox_events
-            SET status       = ?,
-                retry_count  = ?,
-                last_error   = ?,
-                published_at = ?,
-                locked_until = NULL,
-                locked_by    = NULL,
-                next_retry_at = ?
-            WHERE id = ?
-              AND (locked_by = ? OR locked_by IS NULL)
-            """;
-
-    private static final String DELETE_PUBLISHED_SQL = """
-            DELETE FROM outbox_events
-            WHERE status = 'PUBLISHED'
-              AND published_at < ?
-            """;
-
-    private static final String DELETE_DEAD_SQL = """
-            DELETE FROM outbox_events
-            WHERE status = 'DEAD'
-              AND created_at < ?
-            """;
-
-    private static final String RECOVER_STALE_LOCKS_SQL = """
-            UPDATE outbox_events
-            SET status       = 'PENDING',
-                locked_until = NULL,
-                locked_by    = NULL
-            WHERE status = 'PROCESSING'
-              AND locked_until < ?
-            """;
-
-    private static final String RELEASE_STALE_LOCKS_SQL = """
-            UPDATE outbox_events
-            SET status       = 'PENDING',
-                locked_until = NULL,
-                locked_by    = NULL
-            WHERE status = 'PROCESSING'
-              AND locked_by = ?
-            """;
-
-    // -------------------------------------------------------------------------
-    // DDL
-    // -------------------------------------------------------------------------
-
-    // Keep this in sync with the Flyway/Liquibase scripts under
-    // quarkus-outbox-jdbc/src/main/resources/db (both PostgreSQL and MySQL) — those are the
-    // schema definition for consumers who disable outbox.jdbc.auto-create-table, and must not
-    // drift from what this auto-create path produces.
-    //
-    // TIMESTAMP(3), not a bare TIMESTAMP: PostgreSQL's plain TIMESTAMP already defaults to
-    // microsecond precision, but MySQL/MariaDB's TIMESTAMP/DATETIME truncate to whole seconds
-    // without an explicit fractional-seconds precision (the MySQL Flyway migration under
-    // db/flyway/mysql already uses DATETIME(3) for exactly this reason). Losing sub-second
-    // precision on created_at lets two same-aggregate events inserted within the same second
-    // collide, which LOCK_PENDING_SQL/LOCK_FAILED_SQL's id-based tie-break tolerates for
-    // correctness (never claims both), but coarser timestamps still mean more frequent, needless
-    // ties. TIMESTAMP(p) is valid, portable syntax on both PostgreSQL and MySQL 8.0+/MariaDB
-    // 10.6+ (the minimum versions this repository already requires for FOR UPDATE SKIP LOCKED).
-    private static final String CREATE_TABLE_SQL = """
-            CREATE TABLE IF NOT EXISTS outbox_events (
-                id             VARCHAR(36)     PRIMARY KEY,
-                event_type     VARCHAR(255)    NOT NULL,
-                aggregate_type VARCHAR(255)    NOT NULL,
-                aggregate_id   VARCHAR(255)    NOT NULL,
-                payload        TEXT            NOT NULL,
-                headers        TEXT,
-                status         VARCHAR(20)     NOT NULL DEFAULT 'PENDING',
-                retry_count    INT             NOT NULL DEFAULT 0,
-                last_error     TEXT,
-                created_at     TIMESTAMP(3)    NOT NULL,
-                published_at   TIMESTAMP(3),
-                locked_until   TIMESTAMP(3),
-                locked_by      VARCHAR(255),
-                next_retry_at  TIMESTAMP(3)
-            )
-            """;
-
-    private static final String CREATE_INDEX_SQL = """
-            CREATE INDEX IF NOT EXISTS idx_outbox_status_created
-            ON outbox_events(status, created_at)
-            """;
-
-    // Supports the NOT EXISTS / earliest-per-aggregate correlated subqueries in
-    // LOCK_PENDING_SQL / LOCK_FAILED_SQL.
-    private static final String CREATE_AGGREGATE_INDEX_SQL = """
-            CREATE INDEX IF NOT EXISTS idx_outbox_aggregate_status
-            ON outbox_events(aggregate_id, status)
-            """;
 
     // -------------------------------------------------------------------------
     // Fields
@@ -320,14 +114,39 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     }
 
     // -------------------------------------------------------------------------
+    // Internal — SQL execution helper
+    // -------------------------------------------------------------------------
+
+    @FunctionalInterface
+    private interface SqlBinder {
+        void bind(PreparedStatement ps) throws SQLException;
+    }
+
+    // Shared by every plain "prepare, bind, executeUpdate" call site (save/update/delete/lock
+    // maintenance) so each of them only has to state its SQL, its own bind logic, and the error
+    // message to wrap a SQLException in — not the connection/statement boilerplate. Statements
+    // whose shape differs from that (claimEvents()'s lock+claim pair, loadByIds()'s query,
+    // createTableIfNotExists()'s DDL via a plain Statement) intentionally stay outside this
+    // helper rather than being forced into it.
+    private int executeUpdate(String sql, String errorMessage, SqlBinder binder) {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+
+            binder.bind(ps);
+            return ps.executeUpdate();
+
+        } catch (SQLException e) {
+            throw new OutboxPersistenceException(errorMessage, e);
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // OutboxRepository implementation
     // -------------------------------------------------------------------------
 
     @Override
     public void save(OutboxEvent event) {
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(INSERT_SQL)) {
-
+        executeUpdate(OutboxSql.INSERT_SQL, "Failed to save outbox event: " + event.getId(), ps -> {
             ps.setString(1, event.getId());
             ps.setString(2, event.getEventType());
             ps.setString(3, event.getAggregateType());
@@ -341,11 +160,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             ps.setTimestamp(11, null);
             ps.setTimestamp(12, null);
             ps.setString(13, null);
-            ps.executeUpdate();
-
-        } catch (SQLException e) {
-            throw new OutboxPersistenceException("Failed to save outbox event: " + event.getId(), e);
-        }
+        });
     }
 
     @Override
@@ -353,12 +168,12 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         return claimEvents(
                 batchSize,
                 conn -> {
-                    PreparedStatement ps = conn.prepareStatement(LOCK_PENDING_SQL);
+                    PreparedStatement ps = conn.prepareStatement(OutboxSql.LOCK_PENDING_SQL);
                     ps.setInt(1, batchSize);
                     return ps;
                 },
                 (conn, ids, lease) -> {
-                    PreparedStatement ps = conn.prepareStatement(claimSql(CLAIM_PENDING_SQL_PREFIX, ids.size()));
+                    PreparedStatement ps = conn.prepareStatement(claimSql(OutboxSql.CLAIM_PENDING_SQL_PREFIX, ids.size()));
                     ps.setTimestamp(1, lease);
                     ps.setString(2, instanceId);
                     bindIds(ps, 3, ids);
@@ -372,7 +187,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         return claimEvents(
                 batchSize,
                 conn -> {
-                    PreparedStatement ps = conn.prepareStatement(LOCK_FAILED_SQL);
+                    PreparedStatement ps = conn.prepareStatement(OutboxSql.LOCK_FAILED_SQL);
                     Timestamp now = Timestamp.from(Instant.now());
                     ps.setInt(1, maxRetryCount);
                     ps.setTimestamp(2, now);
@@ -382,7 +197,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                     return ps;
                 },
                 (conn, ids, lease) -> {
-                    PreparedStatement ps = conn.prepareStatement(claimSql(CLAIM_FAILED_SQL_PREFIX, ids.size()));
+                    PreparedStatement ps = conn.prepareStatement(claimSql(OutboxSql.CLAIM_FAILED_SQL_PREFIX, ids.size()));
                     ps.setTimestamp(1, lease);
                     ps.setString(2, instanceId);
                     ps.setInt(3, maxRetryCount);
@@ -394,9 +209,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
 
     @Override
     public void update(OutboxEvent event) {
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(UPDATE_SQL)) {
-
+        int updated = executeUpdate(OutboxSql.UPDATE_SQL, "Failed to update outbox event: " + event.getId(), ps -> {
             ps.setString(1, event.getStatus().name());
             ps.setInt(2, event.getRetryCount());
             ps.setString(3, event.getLastError());
@@ -406,64 +219,43 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                     ? Timestamp.from(event.getNextRetryAt()) : null);
             ps.setString(6, event.getId());
             ps.setString(7, instanceId);
-            int updated = ps.executeUpdate();
+        });
 
-            if (updated == 0) {
-                log.warn("Outbox event update skipped: lease no longer owned by this instance " +
-                                "(id={}, attemptedStatus={}, instanceId={}). The event was likely " +
-                                "reclaimed by another instance after a stale-lock recovery.",
-                        event.getId(), event.getStatus(), instanceId);
-            }
-
-        } catch (SQLException e) {
-            throw new OutboxPersistenceException("Failed to update outbox event: " + event.getId(), e);
+        if (updated == 0) {
+            log.warn("Outbox event update skipped: lease no longer owned by this instance " +
+                            "(id={}, attemptedStatus={}, instanceId={}). The event was likely " +
+                            "reclaimed by another instance after a stale-lock recovery.",
+                    event.getId(), event.getStatus(), instanceId);
         }
     }
 
     @Override
     public int deletePublishedOlderThan(int olderThanDays) {
-        Instant cutoff = Instant.now().minusSeconds((long) olderThanDays * 86400);
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(DELETE_PUBLISHED_SQL)) {
-
-            ps.setTimestamp(1, Timestamp.from(cutoff));
-            return ps.executeUpdate();
-
-        } catch (SQLException e) {
-            throw new OutboxPersistenceException("Failed to delete published outbox events", e);
-        }
+        return deleteOlderThan(OutboxSql.DELETE_PUBLISHED_SQL, olderThanDays,
+                "Failed to delete published outbox events");
     }
 
     @Override
     public int deleteDeadOlderThan(int olderThanDays) {
+        return deleteOlderThan(OutboxSql.DELETE_DEAD_SQL, olderThanDays,
+                "Failed to delete dead outbox events");
+    }
+
+    private int deleteOlderThan(String sql, int olderThanDays, String errorMessage) {
         Instant cutoff = Instant.now().minusSeconds((long) olderThanDays * 86400);
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(DELETE_DEAD_SQL)) {
-
-            ps.setTimestamp(1, Timestamp.from(cutoff));
-            return ps.executeUpdate();
-
-        } catch (SQLException e) {
-            throw new OutboxPersistenceException("Failed to delete dead outbox events", e);
-        }
+        return executeUpdate(sql, errorMessage, ps -> ps.setTimestamp(1, Timestamp.from(cutoff)));
     }
 
     @Override
     public long recoverStaleLocks() {
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(RECOVER_STALE_LOCKS_SQL)) {
+        int recovered = executeUpdate(OutboxSql.RECOVER_STALE_LOCKS_SQL, "Failed to recover stale outbox locks",
+                ps -> ps.setTimestamp(1, Timestamp.from(Instant.now())));
 
-            ps.setTimestamp(1, Timestamp.from(Instant.now()));
-            long recovered = ps.executeUpdate();
-            if (recovered > 0) {
-                log.warn("Recovered {} stale-locked outbox event(s) back to PENDING (instanceId={}).",
-                        recovered, instanceId);
-            }
-            return recovered;
-
-        } catch (SQLException e) {
-            throw new OutboxPersistenceException("Failed to recover stale outbox locks", e);
+        if (recovered > 0) {
+            log.warn("Recovered {} stale-locked outbox event(s) back to PENDING (instanceId={}).",
+                    recovered, instanceId);
         }
+        return recovered;
     }
 
     // -------------------------------------------------------------------------
@@ -489,14 +281,14 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         try (Connection conn = dataSource.getConnection();
              Statement stmt = conn.createStatement()) {
 
-            stmt.execute(CREATE_TABLE_SQL);
+            stmt.execute(OutboxSql.CREATE_TABLE_SQL);
             try {
-                stmt.execute(CREATE_INDEX_SQL);
+                stmt.execute(OutboxSql.CREATE_INDEX_SQL);
             } catch (SQLException ex) {
                 log.debug("Index may already exist: {}", ex.getMessage());
             }
             try {
-                stmt.execute(CREATE_AGGREGATE_INDEX_SQL);
+                stmt.execute(OutboxSql.CREATE_AGGREGATE_INDEX_SQL);
             } catch (SQLException ex) {
                 log.debug("Index may already exist: {}", ex.getMessage());
             }
@@ -509,20 +301,14 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
 
     @Override
     public long releaseStaleLocks() {
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(RELEASE_STALE_LOCKS_SQL)) {
+        int released = executeUpdate(OutboxSql.RELEASE_STALE_LOCKS_SQL, "Failed to release stale outbox locks",
+                ps -> ps.setString(1, instanceId));
 
-            ps.setString(1, instanceId);
-            long recovered = ps.executeUpdate();
-            if (recovered > 0) {
-                log.warn("Released {} locked outbox event(s) back to PENDING (instanceId={}).",
-                        recovered, instanceId);
-            }
-            return recovered;
-
-        } catch (SQLException e) {
-            throw new OutboxPersistenceException("Failed to recover stale outbox locks", e);
+        if (released > 0) {
+            log.warn("Released {} locked outbox event(s) back to PENDING (instanceId={}).",
+                    released, instanceId);
         }
+        return released;
     }
 
     // -------------------------------------------------------------------------
@@ -594,7 +380,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     private List<OutboxEvent> loadByIds(List<String> ids) {
         if (ids.isEmpty()) return List.of();
 
-        String sql = SELECT_BY_IDS_PREFIX + inPlaceholders(ids.size()) + ")" + ORDER_BY_CREATED_AT_SUFFIX;
+        String sql = OutboxSql.SELECT_BY_IDS_PREFIX + inPlaceholders(ids.size()) + ")" + OutboxSql.ORDER_BY_CREATED_AT_SUFFIX;
 
         List<OutboxEvent> events = new ArrayList<>();
         try (Connection conn = dataSource.getConnection();
@@ -613,8 +399,9 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         return events;
     }
 
-    // Completes a CLAIM_*_SQL_PREFIX (which ends in an open "id IN (") into a full statement for
-    // exactly ids.size() placeholders, mirroring loadByIds()'s SELECT_BY_IDS_PREFIX pattern.
+    // Completes an OutboxSql.CLAIM_*_SQL_PREFIX (which ends in an open "id IN (") into a full
+    // statement for exactly ids.size() placeholders, mirroring loadByIds()'s use of
+    // OutboxSql.SELECT_BY_IDS_PREFIX.
     private String claimSql(String sqlPrefix, int idCount) {
         return sqlPrefix + inPlaceholders(idCount) + ")";
     }
