@@ -2,6 +2,7 @@ package io.github.damiangrudzien.outbox.kafka;
 
 import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
+import io.github.damiangrudzien.outbox.core.spi.OutboxPublishException;
 import io.smallrye.config.SmallRyeConfig;
 import io.smallrye.config.SmallRyeConfigBuilder;
 import org.junit.jupiter.api.Test;
@@ -9,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Plain unit tests for {@link KafkaOutboxEventPublisher#resolveTopic}, the four-branch topic
@@ -38,12 +40,23 @@ class KafkaOutboxEventPublisherTest {
 
     @Test
     void givenHeaderOverridePresentAndAllowed_thenHeaderTopicWins() {
-        KafkaOutboxEventPublisher publisher = publisherWith(Map.of());
+        KafkaOutboxEventPublisher publisher = publisherWith(
+                Map.of("outbox.kafka.allow-topic-override-header", "true"));
         OutboxEvent event = baseEvent()
                 .headers(Map.of(KafkaOutboxEventPublisher.HEADER_TOPIC_OVERRIDE, "custom-topic"))
                 .build();
 
         assertThat(publisher.resolveTopic(event)).isEqualTo("custom-topic");
+    }
+
+    @Test
+    void givenHeaderOverridePresentButNotExplicitlyAllowed_thenHeaderIsIgnoredByDefault() {
+        KafkaOutboxEventPublisher publisher = publisherWith(Map.of());
+        OutboxEvent event = baseEvent()
+                .headers(Map.of(KafkaOutboxEventPublisher.HEADER_TOPIC_OVERRIDE, "custom-topic"))
+                .build();
+
+        assertThat(publisher.resolveTopic(event)).isEqualTo("OrderCreated");
     }
 
     @Test
@@ -78,8 +91,9 @@ class KafkaOutboxEventPublisherTest {
 
     @Test
     void givenHeaderOverrideAndUseAggregateTypeBothApply_thenHeaderOverrideTakesPrecedence() {
-        KafkaOutboxEventPublisher publisher = publisherWith(
-                Map.of("outbox.kafka.use-aggregate-type-as-topic-prefix", "true"));
+        KafkaOutboxEventPublisher publisher = publisherWith(Map.of(
+                "outbox.kafka.allow-topic-override-header", "true",
+                "outbox.kafka.use-aggregate-type-as-topic-prefix", "true"));
         OutboxEvent event = baseEvent()
                 .headers(Map.of(KafkaOutboxEventPublisher.HEADER_TOPIC_OVERRIDE, "custom-topic"))
                 .build();
@@ -113,5 +127,49 @@ class KafkaOutboxEventPublisherTest {
         OutboxEvent event = baseEvent().eventType("").headers(Map.of()).build();
 
         assertThat(publisher.resolveTopic(event)).isEqualTo("fallback-topic");
+    }
+
+    @Test
+    void givenLegalTopicName_whenValidating_thenNoExceptionThrown() {
+        KafkaOutboxEventPublisher publisher = publisherWith(Map.of());
+        OutboxEvent event = baseEvent().build();
+
+        publisher.validateTopicName("Order.OrderCreated-v1_2", event);
+    }
+
+    @Test
+    void givenTopicNameWithIllegalCharacters_whenValidating_thenOutboxPublishExceptionThrown() {
+        KafkaOutboxEventPublisher publisher = publisherWith(Map.of());
+        OutboxEvent event = baseEvent().build();
+
+        assertThatThrownBy(() -> publisher.validateTopicName("Order Created!", event))
+                .isInstanceOf(OutboxPublishException.class);
+    }
+
+    @Test
+    void givenNullTopicName_whenValidating_thenOutboxPublishExceptionThrown() {
+        KafkaOutboxEventPublisher publisher = publisherWith(Map.of());
+        OutboxEvent event = baseEvent().build();
+
+        assertThatThrownBy(() -> publisher.validateTopicName(null, event))
+                .isInstanceOf(OutboxPublishException.class);
+    }
+
+    @Test
+    void givenHeaderOverrideAllowedWithIllegalTopicName_whenResolvingViaGetProducerRecordPath_thenValidationRejectsIt() {
+        // resolveTopic() itself doesn't validate — validateTopicName() is a separate step
+        // getProducerRecord() applies afterward — so a header override can still resolve to an
+        // illegal topic name; this confirms resolveTopic() alone lets it through, and validation
+        // is what's responsible for catching it.
+        KafkaOutboxEventPublisher publisher = publisherWith(
+                Map.of("outbox.kafka.allow-topic-override-header", "true"));
+        OutboxEvent event = baseEvent()
+                .headers(Map.of(KafkaOutboxEventPublisher.HEADER_TOPIC_OVERRIDE, "not a valid topic!"))
+                .build();
+
+        String resolved = publisher.resolveTopic(event);
+        assertThat(resolved).isEqualTo("not a valid topic!");
+        assertThatThrownBy(() -> publisher.validateTopicName(resolved, event))
+                .isInstanceOf(OutboxPublishException.class);
     }
 }

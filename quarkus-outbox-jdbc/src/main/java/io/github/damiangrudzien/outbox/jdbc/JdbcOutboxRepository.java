@@ -60,9 +60,11 @@ import java.util.UUID;
  *
  * <h2>Header serialization</h2>
  * The {@code headers} {@code TEXT} column is populated by the injected
- * {@link OutboxHeadersSerializer} (JSON, e.g.
- * {@code {"X-Correlation-Id":"abc","Authorization":"Bearer xyz"}}, with the legacy
- * {@code key=value;} format still readable on read for backwards compatibility).
+ * {@link OutboxHeadersSerializer} (JSON, e.g. {@code {"X-Correlation-Id":"abc-123"}}, with the
+ * legacy {@code key=value;} format still readable on read for backwards compatibility). This
+ * column is plaintext, with no encryption or access control beyond the database's own — avoid
+ * putting anything header-worthy-but-sensitive (an auth token, a signed URL, ...) into
+ * {@code OutboxEvent.headers} unless the table itself is treated as holding secrets.
  *
  * <h2>Required schema</h2>
  * <pre>

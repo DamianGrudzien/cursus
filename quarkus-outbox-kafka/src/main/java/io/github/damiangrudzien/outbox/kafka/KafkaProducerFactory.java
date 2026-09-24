@@ -22,13 +22,16 @@ import java.util.concurrent.TimeUnit;
  * <pre>
  * outbox.kafka.producer.bootstrap-servers=localhost:9092
  * outbox.kafka.producer.acks=all
- * outbox.kafka.producer.retries=3
  * outbox.kafka.producer.linger-ms=5
  * outbox.kafka.producer.enable-idempotence=true
  * </pre>
  * The producer's {@code max.block.ms} is not independently configurable here — it is always
  * derived from {@code outbox.publish.timeout-seconds}, so the whole cycle's publish budget stays
  * governed by one property (see that property's Javadoc on {@code OutboxConfig.Publish}).
+ * {@code retries} is left at the Kafka client's own default ({@code Integer.MAX_VALUE}, bounded by
+ * {@code delivery.timeout.ms}) unless {@code outbox.kafka.producer.retries} is set explicitly —
+ * see that property's Javadoc for why. Anything else the named properties above don't cover can be
+ * set via {@code outbox.kafka.producer.properties.*} (see {@code OutboxConfig.Kafka.Producer.properties()}).
  */
 @Slf4j
 @ApplicationScoped
@@ -58,10 +61,16 @@ public class KafkaProducerFactory {
         props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
         props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
         props.put(ProducerConfig.ACKS_CONFIG, config.acks());
-        props.put(ProducerConfig.RETRIES_CONFIG, config.retries());
+        config.retries().ifPresent(retries -> props.put(ProducerConfig.RETRIES_CONFIG, retries));
         props.put(ProducerConfig.LINGER_MS_CONFIG, config.lingerMs());
         props.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, config.enableIdempotence());
         config.clientId().ifPresent(id -> props.put(ProducerConfig.CLIENT_ID_CONFIG, id));
+
+        // Applied last, after every named property above, so a key set here can deliberately
+        // override its named counterpart (e.g. a caller who really does want to pin `retries`
+        // back down can do it through this map too) — see OutboxConfig.Kafka.Producer.properties()'s
+        // Javadoc.
+        props.putAll(config.properties());
 
         // Bounds how long a single producer.send() call can block this thread (e.g. waiting on
         // cluster metadata for a not-yet-seen topic) to outbox.publish.timeout-seconds — the same

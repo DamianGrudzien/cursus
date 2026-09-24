@@ -5,6 +5,7 @@ import io.smallrye.config.WithDefault;
 import io.smallrye.config.WithName;
 
 import java.time.Duration;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -296,12 +297,18 @@ public interface OutboxConfig {
 
         /**
          * Whether the {@code _outbox_topic} event header is honored to override the
-         * destination topic. Disable this if {@code OutboxEvent.headers} may ever be
-         * populated (directly or indirectly) from data an attacker can influence — otherwise
-         * they could redirect the message to an arbitrary Kafka topic.
-         * Default: {@code true}
+         * destination topic.
+         * <p>
+         * Defaults to {@code false}: {@code OutboxEvent.headers} usually ends up populated
+         * (directly or indirectly) from data the application only partially controls, and a
+         * header-driven topic override is a way for that data to redirect a message to an
+         * arbitrary Kafka topic — the safe default is to require an explicit opt-in. Whatever
+         * topic a header override resolves to is still validated against Kafka's legal topic-name
+         * charset before every send (see {@code KafkaOutboxEventPublisher.resolveTopic}), but that
+         * charset check alone doesn't stop a legal-looking topic name from being the wrong one.
+         * Default: {@code false}
          */
-        @WithDefault("true")
+        @WithDefault("false")
         @WithName("allow-topic-override-header")
         boolean allowTopicOverrideHeader();
 
@@ -325,10 +332,16 @@ public interface OutboxConfig {
             String acks();
 
             /**
-             * Default: {@code 3}
+             * Kafka producer {@code retries}. Unset by default — deliberately not defaulted to a
+             * small number: Kafka's own client default is {@code Integer.MAX_VALUE}, relying on
+             * {@code delivery.timeout.ms} (2 minutes by default) to bound total retry time
+             * instead. A small explicit {@code retries} value (this property used to default to
+             * {@code 3}) makes a brief broker/leader hiccup exhaust retries and fail fast — the
+             * event then goes {@code FAILED} and waits for the next backoff-scheduled retry cycle
+             * instead of the producer itself riding out the blip within its send window.
              */
-            @WithDefault("3")
-            int retries();
+            @WithName("retries")
+            Optional<Integer> retries();
 
             /**
              * Default: {@code 5}
@@ -358,6 +371,20 @@ public interface OutboxConfig {
             @WithDefault("30")
             @WithName("close-timeout-seconds")
             long closeTimeoutSeconds();
+
+            /**
+             * Arbitrary additional Kafka producer properties, applied after every named property
+             * above (so a key set here overrides its named counterpart) — for anything not
+             * already covered, e.g. {@code security.protocol}, {@code sasl.jaas.config},
+             * {@code ssl.truststore.location}, or {@code compression.type}. Empty by default.
+             * <p>
+             * Example:
+             * <pre>
+             * outbox.kafka.producer.properties.security.protocol=SASL_SSL
+             * outbox.kafka.producer.properties.sasl.jaas.config=...
+             * </pre>
+             */
+            Map<String, String> properties();
         }
     }
 

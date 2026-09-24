@@ -20,6 +20,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 
 /**
  * Kafka implementation of {@link OutboxEventPublisher}. Registered as an {@code @ApplicationScoped}
@@ -30,7 +31,9 @@ import java.util.concurrent.TimeoutException;
  * Topic resolution ({@link #resolveTopic(OutboxEvent)}), checked in this order:
  * <ol>
  *   <li>The {@code _outbox_topic} event header, if present and
- *       {@code outbox.kafka.allow-topic-override-header} is {@code true} (the default)</li>
+ *       {@code outbox.kafka.allow-topic-override-header} is {@code true} (default: {@code false}
+ *       — this is an explicit opt-in, since {@code OutboxEvent.headers} is application-supplied
+ *       data)</li>
  *   <li>{@code {aggregateType}.{eventType}}, if
  *       {@code outbox.kafka.use-aggregate-type-as-topic-prefix=true} and the event has a
  *       non-blank {@code aggregateType}</li>
@@ -38,6 +41,10 @@ import java.util.concurrent.TimeoutException;
  *       {@code eventType}</li>
  *   <li>{@code outbox.kafka.default-topic}, as the final fallback</li>
  * </ol>
+ * Whichever step resolves the topic, the result is validated against Kafka's legal topic-name
+ * charset before every send ({@code getProducerRecord}) — an invalid name fails the same way any
+ * other publish failure does (FAILED, then retried/DEAD per {@code outbox.retry.*}), not with a
+ * broker round-trip first.
  * <p>
  * The Kafka message key is always the event's {@code aggregateId}, which keeps every event for
  * a given aggregate in the same partition and therefore delivered in order.
@@ -60,6 +67,13 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
 
     /** Standard header forwarded to Kafka: the outbox event UUID. */
     public static final String HEADER_EVENT_ID = "outbox-event-id";
+
+    // Kafka's own legal topic-name charset (see org.apache.kafka.common.internals.Topic —
+    // not reused directly to avoid depending on an internal class), checked against every
+    // resolved topic name regardless of which resolution step produced it. This is a shape
+    // check, not a trust check: outbox.kafka.allow-topic-override-header (default false) is
+    // still the actual control for whether a header can influence the topic at all.
+    private static final Pattern VALID_TOPIC_NAME = Pattern.compile("[a-zA-Z0-9._-]{1,249}");
 
     private final KafkaProducer<String, String> producer;
     private final OutboxConfig config;
@@ -127,6 +141,7 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
 
     private @NonNull ProducerRecord<String, String> getProducerRecord(OutboxEvent event) {
         String topic = resolveTopic(event);
+        validateTopicName(topic, event);
         String key = event.getAggregateId();
         String value = event.getPayload();
 
@@ -161,6 +176,23 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
         }
 
         return config.kafka().defaultTopic();
+    }
+
+    // Package-private, not private: same reason as resolveTopic() — lets
+    // KafkaOutboxEventPublisherTest exercise it directly. Called for every resolved topic, not
+    // only header overrides: outbox.kafka.topic-prefix and eventType/aggregateType are also
+    // application-supplied strings, not a fixed enum, so a typo or an unexpected character in any
+    // of them can just as easily produce an illegal topic name — this is a uniform shape check on
+    // the final result, not specific to one resolution path. Thrown from within
+    // getProducerRecord(), called before the try blocks in publish()/publishAsync() even start —
+    // OutboxProcessor's own catch-all around publishAsync() (see processAsyncEvent()'s Javadoc)
+    // turns this into the same FAILED/retry/DEAD handling as any other publish failure, it just
+    // never reaches the broker first.
+    void validateTopicName(String topic, OutboxEvent event) {
+        if (topic == null || !VALID_TOPIC_NAME.matcher(topic).matches()) {
+            throw new OutboxPublishException(
+                    "Resolved Kafka topic name is invalid for event " + event.getId() + ": [" + topic + "]");
+        }
     }
 
     // ---- Header building ----

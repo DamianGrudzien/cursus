@@ -4,18 +4,23 @@ import io.github.damiangrudzien.outbox.kafka.KafkaOutboxEventPublisher;
 import io.github.damiangrudzien.outbox.kafka.KafkaProducerFactory;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.deployment.annotations.BuildStep;
+import io.quarkus.deployment.annotations.Produce;
 import io.quarkus.deployment.builditem.FeatureBuildItem;
+import io.quarkus.deployment.builditem.ServiceStartBuildItem;
+import org.eclipse.microprofile.config.Config;
+import org.eclipse.microprofile.config.ConfigProvider;
+import org.jboss.logging.Logger;
 
 /**
  * Build-time steps for the {@code quarkus-outbox-kafka} extension: registering the
- * {@link FeatureBuildItem} and exposing its publisher beans to ArC. Unlike
- * {@code quarkus-outbox-core-deployment}/{@code quarkus-outbox-jdbc-deployment}, this module
- * does not yet validate any {@code outbox.kafka.*} config at build time
- * and doesn't need an {@code IndexDependencyBuildItem} for the runtime jar,
- * since neither of its beans has anything (e.g. a {@code @Scheduled} method) that another
- * extension's own build-time index scan would need to discover.
+ * {@link FeatureBuildItem}, exposing its publisher beans to ArC, and a best-effort
+ * {@code outbox.kafka.*} config sanity check. Doesn't need an {@code IndexDependencyBuildItem}
+ * for the runtime jar, since neither of its beans has anything (e.g. a {@code @Scheduled} method)
+ * that another extension's own build-time index scan would need to discover.
  */
 public class QuarkusKafkaBuildSteps {
+
+    private static final Logger LOG = Logger.getLogger(QuarkusKafkaBuildSteps.class);
 
     /**
      * Registers this extension under the feature name {@code "dgq-kafka-outbox"} — see
@@ -39,5 +44,39 @@ public class QuarkusKafkaBuildSteps {
     @BuildStep
     public AdditionalBeanBuildItem additionalBuildStep() {
         return new AdditionalBeanBuildItem(KafkaOutboxEventPublisher.class, KafkaProducerFactory.class);
+    }
+
+    /**
+     * Warns (does not fail the build) when {@code outbox.kafka.producer.enable-idempotence=false}
+     * is set without also pinning {@code max.in.flight.requests.per.connection} down to 1 via
+     * {@code outbox.kafka.producer.properties.max.in.flight.requests.per.connection}. Without
+     * idempotence, Kafka's own default of 5 in-flight requests per connection combined with
+     * retries can reorder records within a partition on a retry — silently invalidating the
+     * per-aggregate delivery ordering this library otherwise guarantees end-to-end. A WARN, not a
+     * hard failure, because disabling idempotence together with an explicit max-in-flight of 1 is
+     * a legitimate, deliberate choice for a broker that doesn't support idempotent producers.
+     * Read via plain MicroProfile Config rather than injecting {@code OutboxConfig} directly,
+     * since it's a runtime-phase mapping — best-effort against whatever config sources are
+     * visible at build time, same caveat as every other build-time check in this repo.
+     */
+    @BuildStep
+    @Produce(ServiceStartBuildItem.class)
+    public void validateKafkaConfig() {
+        Config config = ConfigProvider.getConfig();
+
+        boolean idempotenceEnabled = config.getOptionalValue("outbox.kafka.producer.enable-idempotence", Boolean.class)
+                .orElse(true);
+        if (!idempotenceEnabled) {
+            int maxInFlight = config.getOptionalValue(
+                            "outbox.kafka.producer.properties.max.in.flight.requests.per.connection", Integer.class)
+                    .orElse(5);
+            if (maxInFlight > 1) {
+                LOG.warnf("outbox.kafka.producer.enable-idempotence=false without pinning "
+                        + "outbox.kafka.producer.properties.max.in.flight.requests.per.connection=1: "
+                        + "Kafka's default of 5 in-flight requests per connection, combined with retries, "
+                        + "can reorder records within a partition on a retry — silently breaking the "
+                        + "per-aggregate delivery ordering this library otherwise guarantees.");
+            }
+        }
     }
 }

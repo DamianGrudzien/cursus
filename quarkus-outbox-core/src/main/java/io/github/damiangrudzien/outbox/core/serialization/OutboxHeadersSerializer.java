@@ -18,8 +18,8 @@ import java.util.Map;
  *
  * <h2>Why JSON instead of key=value?</h2>
  * The legacy {@code key1=value1;key2=value2} format broke whenever a header value itself
- * contained a {@code =} or {@code ;} character (e.g. {@code Authorization: Bearer abc=xyz}).
- * JSON supports arbitrary text values without that ambiguity.
+ * contained a {@code =} or {@code ;} character (e.g. a value like {@code a=b;c}). JSON supports
+ * arbitrary text values without that ambiguity.
  *
  * <h2>On-disk format</h2>
  * <pre>
@@ -90,7 +90,12 @@ public class OutboxHeadersSerializer {
                 Map<String, String> parsed = objectMapper.readValue(raw, MAP_TYPE);
                 return Collections.unmodifiableMap(parsed);
             } catch (JsonProcessingException e) {
-                log.warn("Failed to parse headers as JSON, attempting legacy format. Raw value: [{}]", raw);
+                // Never logs the raw value: headers commonly carry values an application wants
+                // treated as sensitive (e.g. an Authorization header), and a WARN-level log is
+                // far more likely to be enabled in production than the storage layer's own access
+                // controls on the headers column — logging it here would be a second, easily
+                // overlooked place secrets leak from.
+                log.warn("Failed to parse headers as JSON ({} chars), attempting legacy format.", raw.length());
             }
         }
 
@@ -107,8 +112,10 @@ public class OutboxHeadersSerializer {
      * rather than failing the whole deserialization.
      */
     private Map<String, String> parseLegacyFormat(String raw) {
+        // Not logging the raw value here either — same reasoning as deserialize()'s JSON-parse
+        // failure log above.
         log.warn("Parsing outbox headers using legacy format (key=value;). " +
-                 "Consider migrating existing rows to JSON format. Raw value: [{}]", raw);
+                 "Consider migrating existing rows to JSON format.");
 
         Map<String, String> map = new HashMap<>();
         for (String pair : raw.split(";")) {

@@ -19,10 +19,17 @@
             <groupId>io.github.damiangrudzien</groupId>
             <artifactId>quarkus-outbox-core</artifactId>
         </dependency>
-        <!-- Quarkus Kafka client (SmallRye Reactive Messaging) -->
+        <!--
+            Plain Kafka client (KafkaProducer/KafkaConsumer + Dev Services), not
+            quarkus-messaging-kafka: this module never uses SmallRye Reactive Messaging's
+            @Incoming/@Outgoing channels or its own separate mp.messaging.* config namespace —
+            it only ever constructs a bare KafkaProducer (see KafkaProducerFactory) — so pulling
+            in the full Reactive Messaging runtime (and its health checks) on every consuming
+            application was dead weight.
+        -->
         <dependency>
             <groupId>io.quarkus</groupId>
-            <artifactId>quarkus-messaging-kafka</artifactId>
+            <artifactId>quarkus-kafka-client</artifactId>
         </dependency>
         <dependency>
             <groupId>io.quarkus</groupId>
