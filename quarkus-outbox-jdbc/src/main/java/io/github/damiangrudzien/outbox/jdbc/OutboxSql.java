@@ -161,6 +161,26 @@ final class OutboxSql {
 
     static final String SELECT_BY_IDS_PREFIX = "SELECT * FROM outbox_events WHERE id IN (";
 
+    // Backs JdbcOutboxRepository.findDeadEvents(offset, limit) — a browse/triage page, not a
+    // claim: no FOR UPDATE, ordered oldest-first (the order an operator would typically want to
+    // work through them in).
+    // "id ASC" as a tiebreaker: without it, two DEAD rows sharing the same created_at (a real
+    // possibility at whole-millisecond-or-coarser precision — see the comment on LOCK_PENDING_SQL
+    // for the same issue) would sort in an unspecified order across repeated calls, making
+    // pagination unstable (a row could be skipped or repeated across two calls with different
+    // offsets).
+    static final String SELECT_DEAD_PAGE_SQL = """
+            SELECT * FROM outbox_events
+            WHERE status = 'DEAD'
+            ORDER BY created_at ASC, id ASC
+            LIMIT ? OFFSET ?
+            """;
+
+    // Backs JdbcOutboxRepository.countByStatus(status).
+    static final String COUNT_BY_STATUS_SQL = """
+            SELECT COUNT(*) FROM outbox_events WHERE status = ?
+            """;
+
     static final String ORDER_BY_CREATED_AT_SUFFIX = " ORDER BY created_at ASC";
 
     // The "locked_by" guard is load-bearing: without it, an instance whose lease expired

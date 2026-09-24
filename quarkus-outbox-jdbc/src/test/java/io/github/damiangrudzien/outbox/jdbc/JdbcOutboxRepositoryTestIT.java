@@ -339,6 +339,47 @@ class JdbcOutboxRepositoryTestIT {
         Assertions.assertFalse(requeuedAgain);
     }
 
+    @Test
+    void givenMultipleDeadEvents_whenFindingDeadEventsPage_thenReturnsOldestFirstPaginated() throws SQLException {
+        for (String id : List.of("D1", "D2", "D3")) {
+            OutboxEvent event = buildPendingEvent(id, UUID.randomUUID().toString(), Instant.now());
+            jdbcOutboxRepository.save(event);
+            event.markFailed("boom", Duration.ZERO);
+            jdbcOutboxRepository.update(event);
+            event.markDead();
+            jdbcOutboxRepository.update(event);
+        }
+
+        List<OutboxEvent> page1 = jdbcOutboxRepository.findDeadEvents(0, 2);
+        List<OutboxEvent> page2 = jdbcOutboxRepository.findDeadEvents(2, 2);
+
+        Assertions.assertEquals(List.of("D1", "D2"), page1.stream().map(OutboxEvent::getId).toList());
+        Assertions.assertEquals(List.of("D3"), page2.stream().map(OutboxEvent::getId).toList());
+        Assertions.assertTrue(jdbcOutboxRepository.findDeadEvents(3, 2).isEmpty());
+    }
+
+    @Test
+    void givenEventsInVariousStatuses_whenCountingByStatus_thenCountsAreCorrect() throws SQLException {
+        // beforeEach() already seeded EVENTS_COUNT PENDING events.
+
+        OutboxEvent failedEvent = buildPendingEvent(UUID.randomUUID().toString(), UUID.randomUUID().toString(), Instant.now());
+        jdbcOutboxRepository.save(failedEvent);
+        failedEvent.markFailed("boom", Duration.ZERO);
+        jdbcOutboxRepository.update(failedEvent);
+
+        OutboxEvent deadEvent = buildPendingEvent(UUID.randomUUID().toString(), UUID.randomUUID().toString(), Instant.now());
+        jdbcOutboxRepository.save(deadEvent);
+        deadEvent.markFailed("boom", Duration.ZERO);
+        jdbcOutboxRepository.update(deadEvent);
+        deadEvent.markDead();
+        jdbcOutboxRepository.update(deadEvent);
+
+        Assertions.assertEquals(EVENTS_COUNT, jdbcOutboxRepository.countByStatus(OutboxEventStatus.PENDING));
+        Assertions.assertEquals(1, jdbcOutboxRepository.countByStatus(OutboxEventStatus.FAILED));
+        Assertions.assertEquals(1, jdbcOutboxRepository.countByStatus(OutboxEventStatus.DEAD));
+        Assertions.assertEquals(0, jdbcOutboxRepository.countByStatus(OutboxEventStatus.PUBLISHED));
+    }
+
     /**
      * Regression coverage for batched cleanup deletes (each {@code deletePublishedOlderThan}
      * call must respect {@code batchSize} via {@code LIMIT}, not delete every eligible row in one

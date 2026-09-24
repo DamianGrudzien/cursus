@@ -290,6 +290,59 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         return updated > 0;
     }
 
+    /**
+     * Returns a page of {@code DEAD} events, ordered by {@code createdAt} ascending (oldest
+     * first — the order an operator would typically want to triage them in). Not part of
+     * {@link OutboxRepository}, same as {@link #requeueDeadEvent}: an operator-facing browse
+     * affordance for building an admin endpoint or Dev UI around, meant to replace ad hoc
+     * {@code SELECT * FROM outbox_events WHERE status = 'DEAD'} queries.
+     *
+     * @param offset number of DEAD events to skip (0-based)
+     * @param limit  maximum number of events to return
+     * @return the requested page of DEAD events; empty if {@code offset} is past the end
+     * @throws OutboxPersistenceException if the query could not be performed
+     */
+    public List<OutboxEvent> findDeadEvents(int offset, int limit) {
+        List<OutboxEvent> events = new ArrayList<>();
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(OutboxSql.SELECT_DEAD_PAGE_SQL)) {
+
+            ps.setInt(1, limit);
+            ps.setInt(2, offset);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    events.add(mapRow(rs));
+                }
+            }
+        } catch (SQLException e) {
+            throw new OutboxPersistenceException("Failed to load dead outbox events", e);
+        }
+        return events;
+    }
+
+    /**
+     * Returns the current number of events in the given status — a cheap, single-purpose
+     * alternative to {@link #currentBacklogStats()} when only one status is needed (e.g. a
+     * lightweight health/readiness check, or paginating {@link #findDeadEvents} without loading
+     * every page first). Not part of {@link OutboxRepository}, same as {@link #requeueDeadEvent}.
+     *
+     * @param status the status to count
+     * @return number of events currently in {@code status}
+     * @throws OutboxPersistenceException if the query could not be performed
+     */
+    public long countByStatus(OutboxEventStatus status) {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(OutboxSql.COUNT_BY_STATUS_SQL)) {
+
+            ps.setString(1, status.name());
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : 0;
+            }
+        } catch (SQLException e) {
+            throw new OutboxPersistenceException("Failed to count outbox events by status", e);
+        }
+    }
+
     @Override
     public int deletePublishedOlderThan(int olderThanDays, int batchSize) {
         return deleteOlderThan(OutboxSql.DELETE_PUBLISHED_BATCH_SQL, olderThanDays, batchSize,
