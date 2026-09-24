@@ -75,6 +75,7 @@ public class OutboxMetrics {
     public static final String METRIC_CYCLE_DURATION = "outbox.polling.cycle.duration";
     public static final String METRIC_CLAIM_SIZE = "outbox.claim.size";
     public static final String METRIC_DRAIN_ITERATIONS = "outbox.polling.drain.iterations";
+    public static final String METRIC_CHAIN_RELEASED = "outbox.events.chain.released";
 
     // Backlog gauges: a separate "outbox.backlog.*" namespace, not "outbox.events.*" — a Gauge
     // can't share a name with the Counters above (Prometheus's exposition format requires one
@@ -152,6 +153,26 @@ public class OutboxMetrics {
                 ))
                 .register(registry)
                 .record(latency);
+    }
+
+    /**
+     * Increments {@code outbox.events.chain.released} by {@code count}: events of a
+     * multi-event claim (see {@code outbox.ordering.max-events-per-aggregate}) that were never
+     * handed to the publisher because an earlier event of their aggregate failed, or the cycle's
+     * publish budget ran out, and were reset to {@code PENDING} for the next claim. A separate
+     * counter from {@code outbox.events.released} (shutdown lease release) because it signals
+     * something different: a chain cut short, usually by a failing or slow broker. A no-op when
+     * {@code count <= 0}.
+     *
+     * @param count number of events released
+     */
+    public void recordChainReleased(long count) {
+        if (count > 0) {
+            Counter.builder(METRIC_CHAIN_RELEASED)
+                    .description("Outbox chain events released back to PENDING without a publish attempt")
+                    .register(registry)
+                    .increment(count);
+        }
     }
 
     /**

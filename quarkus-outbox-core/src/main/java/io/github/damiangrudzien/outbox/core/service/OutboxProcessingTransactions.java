@@ -67,7 +67,10 @@ public class OutboxProcessingTransactions {
         recoverStaleLocks();
 
         int batchSize = config.polling().batchSize();
-        List<OutboxEvent> events = new ArrayList<>(repository.findPendingEvents(batchSize));
+        int maxEventsPerAggregate = config.ordering().maxEventsPerAggregate();
+        List<OutboxEvent> events = new ArrayList<>(maxEventsPerAggregate > 1
+                ? repository.findPendingEvents(batchSize, maxEventsPerAggregate)
+                : repository.findPendingEvents(batchSize));
 
         if (config.retry().enabled()) {
             int remaining = batchSize - events.size();

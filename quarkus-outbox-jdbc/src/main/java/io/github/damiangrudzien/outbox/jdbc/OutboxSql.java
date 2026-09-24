@@ -133,6 +133,60 @@ final class OutboxSql {
             FOR UPDATE SKIP LOCKED
             """;
 
+    // Chain claiming (outbox.ordering.max-events-per-aggregate > 1), step 1: exactly the
+    // LOCK_PENDING_SQL_* queries above — so the head of every chain is chosen, and locked, by the
+    // same proven predicates as a one-event claim — plus the columns step 2 needs and a has_tail
+    // flag, so step 2 only runs for aggregates that actually have more PENDING events. The locked
+    // head doubles as the aggregate's mutex for the rest of the claim transaction: another
+    // instance's claim can't pick any later event of this aggregate as its own head, because the
+    // earliest-per-aggregate predicate still resolves to our (locked, skipped) head, and after
+    // commit every claimed row is PROCESSING, which the NOT EXISTS predicate blocks on.
+    static final String LOCK_PENDING_HEADS_SQL_DEAD_BLOCKS = withChainColumns(LOCK_PENDING_SQL_DEAD_BLOCKS);
+    static final String LOCK_PENDING_HEADS_SQL_DEAD_ALLOWS = withChainColumns(LOCK_PENDING_SQL_DEAD_ALLOWS);
+
+    private static String withChainColumns(String lockPendingSql) {
+        String select = "SELECT id FROM outbox_events o";
+        if (!lockPendingSql.startsWith(select)) {
+            throw new IllegalStateException("Unexpected claim query shape: " + lockPendingSql);
+        }
+        return """
+                SELECT o.id, o.aggregate_id, o.created_at,
+                       EXISTS (
+                           SELECT 1 FROM outbox_events t
+                           WHERE t.aggregate_id = o.aggregate_id
+                             AND t.status = 'PENDING'
+                             AND t.id <> o.id
+                       ) AS has_tail
+                FROM outbox_events o""" + lockPendingSql.substring(select.length());
+    }
+
+    // Chain claiming, step 2 (per head with has_tail): the next PENDING events of the head's
+    // aggregate after the head, in the same (created_at, id) order the head was picked by, up to
+    // the chain's remaining length. SKIP LOCKED can leave a gap (e.g. MySQL next-key locks held
+    // by another instance's scan), and a gap would let a later event be published before the
+    // skipped one — so JdbcOutboxRepository runs this twice, locking and then plain
+    // (SELECT_PENDING_TAIL_SQL), and keeps only the longest common prefix of the two id lists.
+    // No NOWAIT: an error inside the claim transaction would abort it (PostgreSQL) and lose the
+    // whole batch, not just this chain.
+    static final String LOCK_PENDING_TAIL_SQL = """
+            SELECT id FROM outbox_events
+            WHERE aggregate_id = ?
+              AND status = 'PENDING'
+              AND (created_at > ? OR (created_at = ? AND id > ?))
+            ORDER BY created_at ASC, id ASC
+            LIMIT ?
+            FOR UPDATE SKIP LOCKED
+            """;
+
+    static final String SELECT_PENDING_TAIL_SQL = """
+            SELECT id FROM outbox_events
+            WHERE aggregate_id = ?
+              AND status = 'PENDING'
+              AND (created_at > ? OR (created_at = ? AND id > ?))
+            ORDER BY created_at ASC, id ASC
+            LIMIT ?
+            """;
+
     // Claiming binds the same lease/instanceId (and, for FAILED, maxRetryCount) to every row of
     // the batch, so all claimed ids are set to PROCESSING in a single UPDATE ... WHERE id IN (...)
     // rather than one round trip per row — completed dynamically by JdbcOutboxRepository since the
@@ -181,7 +235,12 @@ final class OutboxSql {
             SELECT COUNT(*) FROM outbox_events WHERE status = ?
             """;
 
-    static final String ORDER_BY_CREATED_AT_SUFFIX = " ORDER BY created_at ASC";
+    // "id ASC" as the tiebreaker, matching the claim queries' own earliest-per-aggregate order:
+    // with chains (outbox.ordering.max-events-per-aggregate > 1) two claimed events of one
+    // aggregate can share created_at, and OutboxProcessor publishes a chain in exactly the order
+    // loadByIds() returns it — so this must be the same total order the claim used, not just
+    // created_at.
+    static final String ORDER_BY_CREATED_AT_SUFFIX = " ORDER BY created_at ASC, id ASC";
 
     // The "locked_by" guard is load-bearing: without it, an instance whose lease expired
     // mid-publish (slow broker, GC pause) could finish AFTER recoverStaleLocks() already

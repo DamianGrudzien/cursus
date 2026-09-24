@@ -199,6 +199,30 @@ public interface OutboxConfig {
         @WithDefault("true")
         @WithName("dead-blocks-aggregate")
         boolean deadBlocksAggregate();
+
+        /**
+         * Maximum number of consecutive {@code PENDING} events of one {@code aggregateId} that a
+         * single claim may take (a "chain"), instead of only the earliest one.
+         * <p>
+         * {@code OutboxProcessor} publishes a chain strictly sequentially — event {@code n+1} is
+         * handed to the publisher only after the broker acknowledged event {@code n} — while
+         * different aggregates' chains still publish concurrently. If an event in a chain fails
+         * or times out, it goes {@code FAILED}/{@code DEAD} as usual and every later event of the
+         * chain, never handed to the publisher, is released back to {@code PENDING} untouched
+         * (no retry counted). Per-aggregate ordering of first deliveries is therefore preserved;
+         * as before, redeliveries after a lost ack or lease expiry can arrive after later events,
+         * so consumers must stay idempotent.
+         * <p>
+         * Chains only start from {@code PENDING} events: a retry of a {@code FAILED} event is
+         * always a chain of one. {@code 1} (the default) keeps the one-event-per-aggregate-per-claim
+         * behavior. Must be between {@code 1} and {@link Polling#batchSize()}. A chain is bounded
+         * by {@link Publish#timeoutSeconds()} as a whole — events not yet handed off when that
+         * budget runs out are released, not failed — so {@code K * broker round-trip} should stay
+         * comfortably below it.
+         * Default: {@code 1}
+         */
+        @WithDefault("1")
+        int maxEventsPerAggregate();
     }
 
     interface Publish {

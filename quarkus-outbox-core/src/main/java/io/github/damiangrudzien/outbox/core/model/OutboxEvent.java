@@ -22,8 +22,8 @@ import java.util.UUID;
  * <p>
  * Lifecycle: {@code PENDING → PROCESSING → PUBLISHED}, with {@code PROCESSING → FAILED → DEAD}
  * on repeated failure, and {@code PROCESSING → PENDING} on lease expiry (crash recovery, handled
- * entirely by the repository — this class has no corresponding transition method since no field
- * on this class needs to change for it, only the persisted status). See
+ * by the repository) or when {@code OutboxProcessor} releases the never-sent remainder of a
+ * multi-event claim ({@link #resetToPending()}). See
  * {@link OutboxEventStatus} for what each status means.
  * <p>
  * Instances are built via the generated {@link OutboxEventBuilder} ({@code OutboxEvent.builder()});
@@ -164,11 +164,13 @@ public class OutboxEvent {
     /**
      * Transitions this event back to {@code PENDING} without touching any other field.
      * <p>
-     * Models the {@code PROCESSING → PENDING} lease-expiry (crash recovery) transition at the
-     * domain level, for repository implementations that recover stale locks by loading, mutating
-     * and re-saving an {@code OutboxEvent}. The built-in {@code JdbcOutboxRepository} does not
-     * call this method — it resets stale leases with a single bulk {@code UPDATE} statement for
-     * efficiency, bypassing per-row domain objects entirely.
+     * Models the {@code PROCESSING → PENDING} transition at the domain level. Used by
+     * {@code OutboxProcessor} to release the unpublished remainder of a multi-event claim (see
+     * {@code outbox.ordering.max-events-per-aggregate}) after an earlier event of the same
+     * aggregate failed or the cycle ran out of publish budget — those events were never handed to
+     * the publisher, so no retry is counted. Also available to repository implementations that
+     * recover stale locks by loading, mutating and re-saving an {@code OutboxEvent}; the built-in
+     * {@code JdbcOutboxRepository} instead resets stale leases with a single bulk {@code UPDATE}.
      */
     public void resetToPending() {
         this.status = OutboxEventStatus.PENDING;

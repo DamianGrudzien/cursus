@@ -2,6 +2,7 @@ package io.github.damiangrudzien.outbox.core.service;
 
 import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
+import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
 import io.github.damiangrudzien.outbox.core.monitoring.OutboxDeadEvent;
 import io.github.damiangrudzien.outbox.core.monitoring.OutboxMetrics;
 import io.github.damiangrudzien.outbox.core.spi.OutboxEventPublisher;
@@ -22,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -141,7 +143,10 @@ public class OutboxProcessor {
      * with no transaction open at all, every event concurrently, bounded by one deadline shared
      * across the whole batch (see {@link #awaitOutcome}); the cycle's PUBLISHED outcomes are then
      * persisted together in one short transaction, and each FAILED/DEAD outcome in its own (see
-     * {@link #persistPublished} and {@link #handlePublishFailure}). After a cycle, another one
+     * {@link #persistOutcomes} and {@link #handlePublishFailure}). With
+     * {@code outbox.ordering.max-events-per-aggregate > 1} a claim can hold several consecutive
+     * events of one aggregate; those are published strictly one after another (see
+     * {@link #publishChains}). After a cycle, another one
      * starts immediately as long as the previous one claimed something and ended cleanly, within
      * the {@code outbox.polling.drain-max-duration} budget (see {@link #shouldDrainAgain}) — this
      * is what lifts per-aggregate throughput above one event per polling interval, since every
@@ -203,35 +208,130 @@ public class OutboxProcessor {
         }
 
         log.debug("Processing {} outbox event(s).", events.size());
-        // IdentityHashMap: makes the reference-identity keying explicit rather than relying on
-        // OutboxEvent's absent equals()/hashCode(), which a plain HashMap would use today anyway.
-        Map<OutboxEvent, CompletableFuture<Void>> mapEvents = new IdentityHashMap<>();
-        events.forEach((event) -> {
-            CompletableFuture<Void> asyncEvent = this.processAsyncEvent(event);
-            mapEvents.putIfAbsent(event, asyncEvent);
-        });
 
-        // One deadline shared by every future in the batch, not restarted per event: every
-        // publishAsync() call above already dispatched concurrently, so the underlying sends
-        // race each other, not queue up — an independent per-event timeout on top of that would
-        // let sequential future.get() calls stack into up to batch-size * timeout of worst-case
-        // wall-clock wait even though the sends themselves finish concurrently.
+        // One deadline shared by the whole cycle, not restarted per event: sends of different
+        // aggregates race each other rather than queue up, so an independent per-event timeout
+        // on top would let sequential future.get() calls stack into up to batch-size * timeout of
+        // worst-case wall-clock wait even though the sends themselves finish concurrently.
         Instant batchDeadline = Instant.now().plusSeconds(config.publish().timeoutSeconds());
         List<OutboxEvent> published = new ArrayList<>(events.size());
-        boolean clean = true;
-        for (Map.Entry<OutboxEvent, CompletableFuture<Void>> entry : mapEvents.entrySet()) {
-            clean &= awaitOutcome(entry.getKey(), entry.getValue(), batchDeadline, published);
+        List<OutboxEvent> released = new ArrayList<>();
+        boolean clean = publishChains(events, batchDeadline, published, released);
+
+        List<OutboxEvent> outcomes = new ArrayList<>(published.size() + released.size());
+        outcomes.addAll(published);
+        outcomes.addAll(released);
+        clean &= persistOutcomes(outcomes);
+        if (!released.isEmpty()) {
+            metrics.recordChainReleased(released.size());
         }
-        clean &= persistPublished(published);
 
         metrics.recordCycle(Duration.ofNanos(System.nanoTime() - startNanos), events.size());
         return new CycleResult(events.size(), clean);
     }
 
     /**
+     * Publishes a claimed batch as one chain per aggregate, in rounds: round {@code r} hands the
+     * {@code r}-th event of every still-running chain to the publisher at once, then awaits them
+     * all against {@code batchDeadline}. So different aggregates publish concurrently, while a
+     * chain's next event is handed off only after the broker acknowledged the previous one — the
+     * sequencing that keeps per-aggregate order across topics and across a failed send, which
+     * pipelining same-key sends would not (a later record can overtake an expired earlier one in
+     * the producer). A repository that claims one event per aggregate (the default) yields chains
+     * of one, i.e. a single round with every event in flight at once.
+     * <p>
+     * When an event fails (or times out) its chain stops there: the event itself goes through
+     * {@link #handlePublishFailure} as usual, and every later event of the chain — never handed
+     * to the publisher — is reset to {@code PENDING} into {@code released}, without counting a
+     * retry. The same happens to all remaining events when the deadline passes or shutdown
+     * starts between rounds. An event whose outcome is unknown is never released: it's the one
+     * that was in flight, and it is failed instead, so it can't be overtaken by its own tail.
+     *
+     * @return {@code true} if every event was published
+     */
+    private boolean publishChains(List<OutboxEvent> events, Instant batchDeadline,
+                                  List<OutboxEvent> published, List<OutboxEvent> released) {
+        List<Chain> running = groupIntoChains(events);
+        boolean clean = true;
+
+        while (!running.isEmpty()) {
+            if (!Instant.now().isBefore(batchDeadline) || shuttingDown) {
+                running.forEach(chain -> chain.releaseFromCurrent(released));
+                return false;
+            }
+
+            // IdentityHashMap: keyed by the chain object itself, which has no equals()/hashCode().
+            Map<Chain, CompletableFuture<Void>> round = new IdentityHashMap<>();
+            running.forEach(chain -> round.put(chain, processAsyncEvent(chain.current())));
+
+            List<Chain> next = new ArrayList<>(running.size());
+            for (Chain chain : running) {
+                if (awaitOutcome(chain.current(), round.get(chain), batchDeadline, published)) {
+                    if (chain.advance()) {
+                        next.add(chain);
+                    }
+                } else {
+                    clean = false;
+                    chain.releaseAfterCurrent(released);
+                }
+            }
+            running = next;
+        }
+        return clean;
+    }
+
+    // Keeps the claim's order both across chains (first-seen aggregate first) and within each
+    // chain — the repository returns events ordered by (createdAt, id), which within one
+    // aggregate is exactly its delivery order.
+    private static List<Chain> groupIntoChains(List<OutboxEvent> events) {
+        Map<String, List<OutboxEvent>> byAggregate = new LinkedHashMap<>();
+        for (OutboxEvent event : events) {
+            byAggregate.computeIfAbsent(event.getAggregateId(), id -> new ArrayList<>()).add(event);
+        }
+        List<Chain> chains = new ArrayList<>(byAggregate.size());
+        byAggregate.values().forEach(chainEvents -> chains.add(new Chain(chainEvents)));
+        return chains;
+    }
+
+    /** One aggregate's claimed events, in delivery order, with a cursor on the next to publish. */
+    private static final class Chain {
+        private final List<OutboxEvent> events;
+        private int position;
+
+        Chain(List<OutboxEvent> events) {
+            this.events = events;
+        }
+
+        OutboxEvent current() {
+            return events.get(position);
+        }
+
+        /** Moves to the next event; {@code false} once the chain is fully published. */
+        boolean advance() {
+            return ++position < events.size();
+        }
+
+        void releaseFromCurrent(List<OutboxEvent> released) {
+            release(position, released);
+        }
+
+        void releaseAfterCurrent(List<OutboxEvent> released) {
+            release(position + 1, released);
+        }
+
+        private void release(int from, List<OutboxEvent> released) {
+            for (int i = from; i < events.size(); i++) {
+                OutboxEvent event = events.get(i);
+                event.resetToPending();
+                released.add(event);
+            }
+        }
+    }
+
+    /**
      * Awaits the outcome of one event's publish attempt against the batch's shared deadline. On
      * success the event is marked {@code PUBLISHED} in memory and added to {@code published}, to
-     * be persisted together with the rest of the cycle's successes by {@link #persistPublished};
+     * be persisted together with the rest of the cycle's successes by {@link #persistOutcomes};
      * on failure it is marked FAILED/DEAD and persisted right away, in its own transaction, by
      * {@link #handlePublishFailure}.
      * <p>
@@ -269,40 +369,49 @@ public class OutboxProcessor {
     }
 
     /**
-     * Persists every successfully-published event of the cycle in one transaction
-     * ({@link OutboxProcessingTransactions#persistAll}) — one commit per cycle instead of one per
-     * event, which matters once the drain loop makes the cycle's own duration the per-aggregate
-     * throughput ceiling. If that shared transaction fails, falls back to one transaction per
-     * event ({@link OutboxProcessingTransactions#persist}), so a single bad row still can't keep
-     * the rest of the batch from being recorded as PUBLISHED. An event whose fallback persist also
-     * fails simply stays PROCESSING until its lease expires and is then redelivered — a duplicate,
-     * never a loss or a reordering.
+     * Persists the cycle's PUBLISHED events, together with any chain events released back to
+     * PENDING, in one transaction ({@link OutboxProcessingTransactions#persistAll}) — one commit
+     * per cycle instead of one per event, which matters once the drain loop makes the cycle's own
+     * duration the per-aggregate throughput ceiling. If that shared transaction fails, falls back
+     * to one transaction per event ({@link OutboxProcessingTransactions#persist}), so a single bad
+     * row still can't keep the rest of the batch from being recorded. An event whose fallback
+     * persist also fails simply stays PROCESSING until its lease expires and is then redelivered
+     * (a PUBLISHED one) or claimed again (a released one) — a duplicate, never a loss or a
+     * reordering: while it stays PROCESSING, the claim queries don't hand out any later event of
+     * its aggregate.
      *
      * @return {@code true} if the shared transaction succeeded, {@code false} if the fallback ran
      */
-    private boolean persistPublished(List<OutboxEvent> published) {
-        if (published.isEmpty()) return true;
+    private boolean persistOutcomes(List<OutboxEvent> outcomes) {
+        if (outcomes.isEmpty()) return true;
 
         try {
-            transactions.persistAll(published);
-            published.forEach(this::recordPublished);
+            transactions.persistAll(outcomes);
+            outcomes.forEach(this::recordPersisted);
             return true;
         } catch (RuntimeException batchFailure) {
-            log.warn("Persisting {} published outbox event(s) in one transaction failed; " +
-                    "falling back to one transaction per event.", published.size(), batchFailure);
+            log.warn("Persisting {} outbox event outcome(s) in one transaction failed; " +
+                    "falling back to one transaction per event.", outcomes.size(), batchFailure);
         }
 
-        for (OutboxEvent event : published) {
+        for (OutboxEvent event : outcomes) {
             try {
                 transactions.persist(event);
-                recordPublished(event);
+                recordPersisted(event);
             } catch (RuntimeException unexpected) {
-                log.error("Failed to persist PUBLISHED status of outbox event; it will be " +
-                                "redelivered once its lease expires: id={}, type={}, aggregateId={}",
-                        event.getId(), event.getEventType(), event.getAggregateId(), unexpected);
+                log.error("Failed to persist {} status of outbox event; it stays PROCESSING " +
+                                "until its lease expires: id={}, type={}, aggregateId={}",
+                        event.getStatus(), event.getId(), event.getEventType(), event.getAggregateId(),
+                        unexpected);
             }
         }
         return false;
+    }
+
+    private void recordPersisted(OutboxEvent event) {
+        if (event.getStatus() == OutboxEventStatus.PUBLISHED) {
+            recordPublished(event);
+        }
     }
 
     private void recordPublished(OutboxEvent event) {

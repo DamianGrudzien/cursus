@@ -22,4 +22,10 @@ class TransactionalTestPublisher {
     void publish(OutboxEvent event) {
         outboxService.publish(event);
     }
+
+    /** All events in one transaction, so they become visible to the claim query together. */
+    @Transactional
+    void publishAll(java.util.List<OutboxEvent> events) {
+        events.forEach(outboxService::publish);
+    }
 }

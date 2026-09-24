@@ -96,6 +96,14 @@ public class QuarkusCoreBuildSteps {
                     "outbox.polling.batch-size must be positive, but was: " + batchSize);
         }
 
+        int maxEventsPerAggregate = config.getOptionalValue("outbox.ordering.max-events-per-aggregate", Integer.class)
+                .orElse(1);
+        if (maxEventsPerAggregate < 1 || maxEventsPerAggregate > batchSize) {
+            throw new IllegalStateException(
+                    "outbox.ordering.max-events-per-aggregate must be between 1 and outbox.polling.batch-size ("
+                            + batchSize + "), but was: " + maxEventsPerAggregate);
+        }
+
         int maxAttempts = config.getOptionalValue("outbox.retry.max-attempts", Integer.class).orElse(5);
         if (maxAttempts <= 0) {
             throw new IllegalStateException(

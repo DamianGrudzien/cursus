@@ -42,6 +42,12 @@ public class ClaimEventTestHelper {
         return claimed.isEmpty() ? null : claimed.get(0);
     }
 
+    /** Chain claim ({@code findPendingEvents(batch, maxEventsPerAggregate)}) in a real JTA transaction. */
+    @Transactional
+    public List<OutboxEvent> claimChains(int batch, int maxEventsPerAggregate) {
+        return jdbcOutboxRepository.findPendingEvents(batch, maxEventsPerAggregate);
+    }
+
     /** Same as {@link #claimOnePending}, but claiming a whole batch instead of a single row. */
     @Transactional
     public List<OutboxEvent> claimPendingBatch(JdbcOutboxRepository repository, int batch) {

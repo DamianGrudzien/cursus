@@ -71,6 +71,31 @@ public interface OutboxRepository {
     List<OutboxEvent> findPendingEvents(int batchSize);
 
     /**
+     * Same as {@link #findPendingEvents(int)}, but may return up to {@code maxEventsPerAggregate}
+     * events of the same {@code aggregateId} (see {@code outbox.ordering.max-events-per-aggregate}).
+     * <p>
+     * The events returned for one aggregate must be a contiguous, in-order prefix of that
+     * aggregate's {@code PENDING} events (no gaps — skipping one would let a later event be
+     * delivered before it), and must all be claimed by this one call, so that no other instance
+     * can claim any of them or any later event of that aggregate until each of them is persisted
+     * or its lease expires. {@code OutboxProcessor} publishes them sequentially in the returned
+     * order and may release the unpublished remainder back to {@code PENDING} via
+     * {@link #update(OutboxEvent)}.
+     * <p>
+     * The default implementation ignores {@code maxEventsPerAggregate} and delegates to
+     * {@link #findPendingEvents(int)} — always correct, just without the throughput benefit.
+     *
+     * @param batchSize             maximum number of events to return in total
+     * @param maxEventsPerAggregate maximum number of events of one aggregate to return
+     * @return claimed pending events ordered by {@code createdAt} ascending (ties broken by
+     *         {@code id}); empty if none are eligible
+     * @throws OutboxPersistenceException if the claim could not be performed
+     */
+    default List<OutboxEvent> findPendingEvents(int batchSize, int maxEventsPerAggregate) {
+        return findPendingEvents(batchSize);
+    }
+
+    /**
      * Claims and returns a batch of {@code FAILED} events eligible for a retry attempt.
      * <p>
      * Only called when {@code outbox.retry.enabled=true}, after

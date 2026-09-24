@@ -134,6 +134,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     // per query: the config value can't change at runtime, so there's no reason to re-decide it
     // on every claim. See OutboxSql.LOCK_PENDING_SQL_DEAD_BLOCKS/DEAD_ALLOWS for what these pick between.
     private final String lockPendingSql;
+    private final String lockPendingHeadsSql;
     private final String lockFailedSql;
 
     @Inject
@@ -147,6 +148,8 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         boolean deadBlocksAggregate = config.ordering().deadBlocksAggregate();
         this.lockPendingSql = deadBlocksAggregate
                 ? OutboxSql.LOCK_PENDING_SQL_DEAD_BLOCKS : OutboxSql.LOCK_PENDING_SQL_DEAD_ALLOWS;
+        this.lockPendingHeadsSql = deadBlocksAggregate
+                ? OutboxSql.LOCK_PENDING_HEADS_SQL_DEAD_BLOCKS : OutboxSql.LOCK_PENDING_HEADS_SQL_DEAD_ALLOWS;
         this.lockFailedSql = deadBlocksAggregate
                 ? OutboxSql.LOCK_FAILED_SQL_DEAD_BLOCKS : OutboxSql.LOCK_FAILED_SQL_DEAD_ALLOWS;
     }
@@ -218,6 +221,121 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                     return ps;
                 }
         );
+    }
+
+    /**
+     * Claims up to {@code batchSize} PENDING events, taking up to {@code maxEventsPerAggregate}
+     * consecutive events ("a chain") per aggregate instead of only the earliest one. Runs inside
+     * the caller's JTA transaction, like {@link #claimEvents} (see its Javadoc).
+     * <p>
+     * Two steps, one transaction:
+     * <ol>
+     *   <li>Chain heads: the regular one-per-aggregate claim query
+     *       ({@code OutboxSql.LOCK_PENDING_HEADS_SQL_*}) — same predicates, same locking — so heads
+     *       are chosen exactly as in a one-event claim. Heads alone take up to {@code batchSize}
+     *       slots first, so a few hot aggregates can't crowd out cold ones.</li>
+     *   <li>Chain tails: for each head that has more PENDING events, while batch capacity
+     *       remains, the following events of its aggregate, locked with {@code SKIP LOCKED} and
+     *       cut to the longest prefix that also matches a plain read of the same range — a
+     *       skipped row would otherwise leave a gap in the chain (see
+     *       {@code OutboxSql.LOCK_PENDING_TAIL_SQL}).</li>
+     * </ol>
+     * All heads and tails are then leased in one {@code UPDATE}, so a chain shares one lease and
+     * {@link #recoverStaleLocks()} resets it as a whole.
+     */
+    @Override
+    public List<OutboxEvent> findPendingEvents(int batchSize, int maxEventsPerAggregate) {
+        if (maxEventsPerAggregate <= 1) return findPendingEvents(batchSize);
+        if (batchSize <= 0) return List.of();
+
+        List<String> claimedIds = new ArrayList<>();
+        Timestamp leaseExpiry = Timestamp.from(Instant.now().plusSeconds(leaseDurationSeconds));
+
+        try (Connection conn = dataSource.getConnection()) {
+            List<ChainHead> heads = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement(lockPendingHeadsSql)) {
+                ps.setInt(1, batchSize);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        heads.add(new ChainHead(rs.getString("id"), rs.getString("aggregate_id"),
+                                rs.getTimestamp("created_at", utcCalendar()), rs.getBoolean("has_tail")));
+                    }
+                }
+            }
+            if (heads.isEmpty()) {
+                return List.of();
+            }
+
+            heads.forEach(head -> claimedIds.add(head.id()));
+            int remaining = batchSize - heads.size();
+            for (ChainHead head : heads) {
+                if (remaining <= 0) break;
+                if (!head.hasTail()) continue;
+
+                List<String> tail = lockChainTail(conn, head, Math.min(maxEventsPerAggregate - 1, remaining));
+                claimedIds.addAll(tail);
+                remaining -= tail.size();
+            }
+
+            try (PreparedStatement claimPs = conn.prepareStatement(
+                    claimSql(OutboxSql.CLAIM_PENDING_SQL_PREFIX, claimedIds.size()))) {
+                claimPs.setTimestamp(1, leaseExpiry, utcCalendar());
+                claimPs.setString(2, instanceId);
+                bindIds(claimPs, 3, claimedIds);
+                claimPs.executeUpdate();
+            }
+
+            log.debug("Claimed {} event(s) in {} chain(s) for processing (instanceId={}).",
+                    claimedIds.size(), heads.size(), instanceId);
+
+        } catch (SQLException e) {
+            // Same as claimEvents(): unchecked, so the ambient transaction rolls back and
+            // releases every row lock taken above.
+            throw new OutboxPersistenceException("Failed to claim outbox event chains", e);
+        }
+
+        return loadByIds(claimedIds);
+    }
+
+    private record ChainHead(String id, String aggregateId, Timestamp createdAt, boolean hasTail) {
+    }
+
+    // Longest common prefix of the locked and the plainly-visible tail: the locked list can only
+    // be missing rows (skipped because someone else holds a lock on them), never contain extra
+    // ones, so the first mismatch marks the first gap and everything from there on is dropped.
+    // Rows dropped this way stay PENDING; their FOR UPDATE locks end with the claim transaction.
+    private List<String> lockChainTail(Connection conn, ChainHead head, int limit) throws SQLException {
+        List<String> locked = queryChainTail(conn, OutboxSql.LOCK_PENDING_TAIL_SQL, head, limit);
+        if (locked.isEmpty()) return locked;
+
+        List<String> visible = queryChainTail(conn, OutboxSql.SELECT_PENDING_TAIL_SQL, head, limit);
+        int prefix = 0;
+        while (prefix < locked.size() && prefix < visible.size()
+                && locked.get(prefix).equals(visible.get(prefix))) {
+            prefix++;
+        }
+        if (prefix < locked.size()) {
+            log.debug("Chain tail of aggregate {} cut from {} to {} event(s): a row in between is " +
+                    "locked by another transaction.", head.aggregateId(), locked.size(), prefix);
+        }
+        return locked.subList(0, prefix);
+    }
+
+    private List<String> queryChainTail(Connection conn, String sql, ChainHead head, int limit) throws SQLException {
+        List<String> ids = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, head.aggregateId());
+            ps.setTimestamp(2, head.createdAt(), utcCalendar());
+            ps.setTimestamp(3, head.createdAt(), utcCalendar());
+            ps.setString(4, head.id());
+            ps.setInt(5, limit);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    ids.add(rs.getString("id"));
+                }
+            }
+        }
+        return ids;
     }
 
     @Override
@@ -586,7 +704,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     }
 
     // A plain "IN (...)" does not guarantee row order, so the query re-applies
-    // ORDER BY created_at ASC to preserve the ordering guarantee claimEvents() promises its
+    // ORDER BY created_at ASC, id ASC to preserve the ordering guarantee claimEvents() promises its
     // callers even though the ids were already claimed in that order.
     private List<OutboxEvent> loadByIds(List<String> ids) {
         if (ids.isEmpty()) return List.of();

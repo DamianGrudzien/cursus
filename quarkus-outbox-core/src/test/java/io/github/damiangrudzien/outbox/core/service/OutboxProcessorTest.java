@@ -5,6 +5,7 @@ import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
 import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
 import io.github.damiangrudzien.outbox.core.monitoring.OutboxDeadEvent;
 import io.github.damiangrudzien.outbox.core.monitoring.OutboxMetrics;
+import io.github.damiangrudzien.outbox.core.spi.OutboxEventPublisher;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -14,8 +15,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -364,6 +371,209 @@ class OutboxProcessorTest {
         assertThat(failingBatchRepository.get("A").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
         assertThat(failingBatchRepository.claims).isEqualTo(1);
         assertThat(counter(OutboxMetrics.METRIC_PUBLISHED)).isEqualTo(1.0);
+    }
+
+    // -------------------------------------------------------------------------
+    // Chains (outbox.ordering.max-events-per-aggregate > 1)
+    // -------------------------------------------------------------------------
+
+    @Test
+    void givenChainsOfTwoAggregates_whenAllSucceed_thenEachChainIsPublishedInOrderOneEventPerRound() {
+        config = configWith("outbox.ordering.max-events-per-aggregate", "5");
+        ChainRepository chainRepository = new ChainRepository();
+        seedChain(chainRepository, "A", 3);
+        seedChain(chainRepository, "B", 2);
+        RecordingPublisher recordingPublisher = new RecordingPublisher();
+
+        newProcessor(chainRepository, recordingPublisher).processOutbox();
+
+        // Round-by-round: every chain's n-th event goes out before any chain's (n+1)-th, and
+        // within one aggregate strictly in claim order. Firing everything at once (pipelining)
+        // would show up here as A1, A2, A3, B1, B2.
+        assertThat(recordingPublisher.handedOff).containsExactly("A1", "B1", "A2", "B2", "A3");
+        for (String id : List.of("A1", "A2", "A3", "B1", "B2")) {
+            assertThat(chainRepository.get(id).getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
+        }
+    }
+
+    /**
+     * The core ordering rule for chains: once an event fails, nothing after it in its chain may be
+     * handed to the publisher in this cycle — those events go back to PENDING untouched (no retry
+     * counted), while the failed one is FAILED as usual and keeps blocking its aggregate.
+     */
+    @Test
+    void givenChainEventFails_thenEarlierArePublishedItIsFailedAndLaterAreReleasedNeverSent() {
+        config = configWith("outbox.ordering.max-events-per-aggregate", "5");
+        ChainRepository chainRepository = new ChainRepository();
+        seedChain(chainRepository, "A", 5);
+        seedChain(chainRepository, "B", 3);
+        RecordingPublisher recordingPublisher = new RecordingPublisher();
+        recordingPublisher.failing.add("A2");
+
+        newProcessor(chainRepository, recordingPublisher).processOutbox();
+
+        assertThat(chainRepository.get("A1").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
+        assertThat(chainRepository.get("A2").getStatus()).isEqualTo(OutboxEventStatus.FAILED);
+        assertThat(chainRepository.get("A2").getRetryCount()).isEqualTo(1);
+        for (String id : List.of("A3", "A4", "A5")) {
+            assertThat(chainRepository.get(id).getStatus()).isEqualTo(OutboxEventStatus.PENDING);
+            assertThat(chainRepository.get(id).getRetryCount()).isZero();
+        }
+        assertThat(recordingPublisher.handedOff).doesNotContain("A3", "A4", "A5");
+        // Another aggregate's chain is unaffected by A's failure.
+        for (String id : List.of("B1", "B2", "B3")) {
+            assertThat(chainRepository.get(id).getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
+        }
+        assertThat(counter(OutboxMetrics.METRIC_CHAIN_RELEASED)).isEqualTo(3.0);
+    }
+
+    @Test
+    void givenChainEventGoesDead_thenItIsNotifiedAfterPersistingAndTheTailIsReleased() {
+        config = new SmallRyeConfigBuilder()
+                .withMapping(OutboxConfig.class)
+                .withDefaultValue("outbox.ordering.max-events-per-aggregate", "5")
+                .withDefaultValue("outbox.retry.enabled", "false")
+                .build()
+                .getConfigMapping(OutboxConfig.class);
+        ChainRepository chainRepository = new ChainRepository();
+        seedChain(chainRepository, "A", 3);
+        RecordingPublisher recordingPublisher = new RecordingPublisher();
+        recordingPublisher.failing.add("A2");
+
+        newProcessor(chainRepository, recordingPublisher).processOutbox();
+
+        assertThat(chainRepository.get("A2").getStatus()).isEqualTo(OutboxEventStatus.DEAD);
+        assertThat(deadEvents).extracting(dead -> dead.getOutboxEvent().getId()).containsExactly("A2");
+        assertThat(chainRepository.get("A3").getStatus()).isEqualTo(OutboxEventStatus.PENDING);
+    }
+
+    /**
+     * A timed-out event's outcome is unknown (it may still reach the broker), so it must be
+     * failed, not released — releasing it could let its own tail overtake it on the next claim.
+     */
+    @Test
+    void givenChainEventTimesOut_thenItIsFailedAndTheTailIsReleased() {
+        config = new SmallRyeConfigBuilder()
+                .withMapping(OutboxConfig.class)
+                .withDefaultValue("outbox.ordering.max-events-per-aggregate", "5")
+                .withDefaultValue("outbox.publish.timeout-seconds", "1")
+                .build()
+                .getConfigMapping(OutboxConfig.class);
+        ChainRepository chainRepository = new ChainRepository();
+        seedChain(chainRepository, "A", 3);
+        RecordingPublisher recordingPublisher = new RecordingPublisher();
+        recordingPublisher.hanging.add("A2");
+
+        newProcessor(chainRepository, recordingPublisher).processOutbox();
+
+        assertThat(chainRepository.get("A1").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
+        assertThat(chainRepository.get("A2").getStatus()).isEqualTo(OutboxEventStatus.FAILED);
+        assertThat(chainRepository.get("A3").getStatus()).isEqualTo(OutboxEventStatus.PENDING);
+        assertThat(recordingPublisher.handedOff).doesNotContain("A3");
+    }
+
+    @Test
+    void givenShutdownStarted_whenChainIsClaimed_thenOnlyTheFirstRoundIsSkippedAndAllIsReleased() {
+        config = configWith("outbox.ordering.max-events-per-aggregate", "5");
+        ChainRepository chainRepository = new ChainRepository();
+        seedChain(chainRepository, "A", 3);
+        RecordingPublisher recordingPublisher = new RecordingPublisher();
+        OutboxProcessor processor = newProcessor(chainRepository, recordingPublisher);
+
+        processor.shutdown();
+        processor.processOutbox();
+
+        assertThat(recordingPublisher.handedOff).isEmpty();
+        for (String id : List.of("A1", "A2", "A3")) {
+            assertThat(chainRepository.get(id).getStatus()).isEqualTo(OutboxEventStatus.PENDING);
+        }
+    }
+
+    /** A custom repository that doesn't override the chain claim still works (chains of one). */
+    @Test
+    void givenRepositoryWithoutChainSupport_whenChainsConfigured_thenItFallsBackToOnePerClaim() {
+        config = configWith("outbox.ordering.max-events-per-aggregate", "5");
+        OneEventPerClaimRepository cappedRepository = new OneEventPerClaimRepository();
+        seedChain(cappedRepository, "A", 3);
+
+        newProcessor(cappedRepository).processOutbox();
+
+        for (String id : List.of("A1", "A2", "A3")) {
+            assertThat(cappedRepository.get(id).getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
+        }
+    }
+
+    private OutboxProcessor newProcessor(OutboxRepositoryMock activeRepository,
+                                         OutboxEventPublisher activePublisher) {
+        OutboxProcessingTransactions transactions = new OutboxProcessingTransactions(
+                activeRepository, config, metrics, InstanceMocks.getLockRecoverable());
+        return new OutboxProcessor(activePublisher,
+                config,
+                metrics,
+                InstanceMocks.getRecordingOutboxDeadEvent(deadEvents),
+                InstanceMocks.getStaleLockRelease(),
+                InstanceMocks.getStatsProviderUnsatisfied(),
+                transactions);
+    }
+
+    /** Seeds {@code count} PENDING events "{prefix}1".."{prefix}{count}" of aggregate {@code prefix}. */
+    private static void seedChain(OutboxRepositoryMock target, String aggregate, int count) {
+        Instant base = Instant.now().minusSeconds(60);
+        for (int i = 1; i <= count; i++) {
+            target.save(OutboxEvent.builder()
+                    .id(aggregate + i)
+                    .eventType("StockAdjusted")
+                    .aggregateType("InventoryItem")
+                    .aggregateId(aggregate)
+                    .payload("{}")
+                    .headers(Map.of())
+                    .createdAt(base.plusMillis(i))
+                    .status(OutboxEventStatus.PENDING)
+                    .retryCount(0)
+                    .build());
+        }
+    }
+
+    /**
+     * Chain-aware in-memory claim: up to {@code maxEventsPerAggregate} PENDING events per
+     * aggregate, in store (= insertion = created_at) order.
+     */
+    private static class ChainRepository extends OutboxRepositoryMock {
+        @Override
+        public List<OutboxEvent> findPendingEvents(int batchSize, int maxEventsPerAggregate) {
+            Map<String, Integer> perAggregate = new HashMap<>();
+            List<OutboxEvent> claimed = new ArrayList<>();
+            for (OutboxEvent event : findPendingEvents(Integer.MAX_VALUE)) {
+                if (claimed.size() == batchSize) break;
+                if (perAggregate.merge(event.getAggregateId(), 1, Integer::sum) <= maxEventsPerAggregate) {
+                    claimed.add(event);
+                }
+            }
+            return claimed;
+        }
+    }
+
+    /** Records hand-off order; fails, or never completes, for chosen event ids. */
+    private static class RecordingPublisher implements OutboxEventPublisher {
+        final List<String> handedOff = new ArrayList<>();
+        final Set<String> failing = new HashSet<>();
+        final Set<String> hanging = new HashSet<>();
+
+        @Override
+        public void publish(OutboxEvent event) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public CompletableFuture<Void> publishAsync(OutboxEvent event) {
+            handedOff.add(event.getId());
+            if (hanging.contains(event.getId())) {
+                return new CompletableFuture<>();
+            }
+            return failing.contains(event.getId())
+                    ? CompletableFuture.failedFuture(new IllegalStateException("simulated failure " + event.getId()))
+                    : CompletableFuture.completedFuture(null);
+        }
     }
 
     /**

@@ -252,6 +252,140 @@ class JdbcOutboxRepositoryTestIT {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Chain claims (findPendingEvents(batch, maxEventsPerAggregate))
+    // -------------------------------------------------------------------------
+
+    @Test
+    void givenFivePendingEventsOfOneAggregate_whenClaimingChainsOfThree_thenTheFirstThreeAreClaimedUnderOneLease()
+            throws SQLException {
+        String aggregateId = UUID.randomUUID().toString();
+        seedAggregate(aggregateId, "C", 5, Instant.now().minusSeconds(60));
+
+        List<OutboxEvent> claimed = claimEventTestHelper.claimChains(EVENTS_COUNT + 5, 3).stream()
+                .filter(event -> aggregateId.equals(event.getAggregateId()))
+                .toList();
+
+        Assertions.assertEquals(List.of("C1", "C2", "C3"), claimed.stream().map(OutboxEvent::getId).toList());
+        Assertions.assertEquals("PENDING", currentStatus("C4"));
+        Assertions.assertEquals("PENDING", currentStatus("C5"));
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement ps = connection.prepareStatement(
+                     "SELECT COUNT(DISTINCT locked_by), COUNT(DISTINCT locked_until), COUNT(*) FROM outbox_events "
+                             + "WHERE id IN ('C1', 'C2', 'C3') AND status = 'PROCESSING'");
+             ResultSet rs = ps.executeQuery()) {
+            rs.next();
+            Assertions.assertEquals(1, rs.getInt(1), "one locked_by for the whole chain");
+            Assertions.assertEquals(1, rs.getInt(2), "one locked_until for the whole chain");
+            Assertions.assertEquals(3, rs.getInt(3));
+        }
+    }
+
+    /**
+     * Ties on created_at are broken by id — in the claim's tail query and in loadByIds() alike —
+     * so the order the processor publishes a chain in is the same order the claim picked it in.
+     */
+    @Test
+    void givenChainEventsWithIdenticalCreatedAt_whenClaimed_thenTheyComeBackOrderedById() {
+        String aggregateId = UUID.randomUUID().toString();
+        Instant sameInstant = Instant.now().minusSeconds(60);
+        for (String id : List.of("T-c", "T-a", "T-d", "T-b")) {
+            jdbcOutboxRepository.save(buildPendingEvent(id, aggregateId, sameInstant));
+        }
+
+        List<String> claimed = claimEventTestHelper.claimChains(EVENTS_COUNT + 4, 10).stream()
+                .filter(event -> aggregateId.equals(event.getAggregateId()))
+                .map(OutboxEvent::getId)
+                .toList();
+
+        Assertions.assertEquals(List.of("T-a", "T-b", "T-c", "T-d"), claimed);
+    }
+
+    /**
+     * Heads claim batch slots before any tail does: a hot aggregate's chain only gets what's left
+     * after every other aggregate's head, so cold aggregates are never crowded out.
+     */
+    @Test
+    void givenHotAggregateAndColdOnes_whenClaimingChains_thenEveryHeadIsClaimedBeforeTails() {
+        String hot = UUID.randomUUID().toString();
+        seedAggregate(hot, "H", 20, Instant.now().minusSeconds(60));
+
+        // 11 aggregates in total (hot + the EVENTS_COUNT cold ones from beforeEach()), batch 15.
+        List<OutboxEvent> claimed = claimEventTestHelper.claimChains(15, 10);
+
+        long hotCount = claimed.stream().filter(event -> hot.equals(event.getAggregateId())).count();
+        Assertions.assertEquals(15, claimed.size());
+        Assertions.assertEquals(5, hotCount, "hot chain gets only the 4 slots left after 11 heads, plus its head");
+        Assertions.assertEquals(EVENTS_COUNT, claimed.size() - hotCount);
+    }
+
+    @Test
+    void givenChainHeadLockedByAnotherTransaction_whenClaimingChains_thenNothingOfThatAggregateIsClaimed()
+            throws SQLException {
+        String aggregateId = UUID.randomUUID().toString();
+        seedAggregate(aggregateId, "L", 4, Instant.now().minusSeconds(60));
+
+        try (Connection other = dataSource.getConnection()) {
+            other.setAutoCommit(false);
+            try (PreparedStatement ps = other.prepareStatement("SELECT id FROM outbox_events WHERE id = 'L1' FOR UPDATE")) {
+                ps.executeQuery().close();
+            }
+
+            List<OutboxEvent> claimed = claimEventTestHelper.claimChains(EVENTS_COUNT + 4, 10);
+
+            Assertions.assertTrue(claimed.stream().noneMatch(event -> aggregateId.equals(event.getAggregateId())),
+                    "a later event of an aggregate whose head is locked elsewhere must never be claimed");
+            other.rollback();
+        }
+    }
+
+    /**
+     * A row in the middle of a chain locked by someone else would be skipped by SKIP LOCKED; the
+     * prefix check must cut the chain right before it instead of leaving a gap.
+     */
+    @Test
+    void givenRowInsideChainLockedByAnotherTransaction_whenClaimingChains_thenChainStopsBeforeIt()
+            throws SQLException {
+        String aggregateId = UUID.randomUUID().toString();
+        seedAggregate(aggregateId, "G", 5, Instant.now().minusSeconds(60));
+
+        try (Connection other = dataSource.getConnection()) {
+            other.setAutoCommit(false);
+            try (PreparedStatement ps = other.prepareStatement("SELECT id FROM outbox_events WHERE id = 'G3' FOR UPDATE")) {
+                ps.executeQuery().close();
+            }
+
+            List<String> claimed = claimEventTestHelper.claimChains(EVENTS_COUNT + 5, 10).stream()
+                    .filter(event -> aggregateId.equals(event.getAggregateId()))
+                    .map(OutboxEvent::getId)
+                    .toList();
+
+            Assertions.assertEquals(List.of("G1", "G2"), claimed);
+            other.rollback();
+        }
+        Assertions.assertEquals("PENDING", currentStatus("G4"));
+    }
+
+    @Test
+    void givenAggregateHasFailedEvent_whenClaimingChains_thenNoPendingEventOfItIsClaimed() {
+        String aggregateId = UUID.randomUUID().toString();
+        OutboxEvent failed = buildPendingEvent("F0", aggregateId, Instant.now().minusSeconds(120));
+        jdbcOutboxRepository.save(failed);
+        failed.markFailed("boom", Duration.ZERO);
+        jdbcOutboxRepository.update(failed);
+        seedAggregate(aggregateId, "F", 3, Instant.now().minusSeconds(60));
+
+        List<OutboxEvent> claimed = claimEventTestHelper.claimChains(EVENTS_COUNT + 4, 10);
+
+        Assertions.assertTrue(claimed.stream().noneMatch(event -> aggregateId.equals(event.getAggregateId())));
+    }
+
+    private void seedAggregate(String aggregateId, String idPrefix, int count, Instant firstCreatedAt) {
+        for (int i = 1; i <= count; i++) {
+            jdbcOutboxRepository.save(buildPendingEvent(idPrefix + i, aggregateId, firstCreatedAt.plusMillis(i)));
+        }
+    }
+
     /** Auto-create must produce the same aggregate-order index the V6 migration adds. */
     @Test
     void givenAutoCreatedTable_thenAggregateOrderIndexExists() throws SQLException {
