@@ -40,4 +40,7 @@
     <include file="db/liquibase/changes/0005-add-next-retry-at-index.xml"
              relativeToChangelogFile="false"/>
 
+    <include file="db/liquibase/changes/0006-add-aggregate-order-index.xml"
+             relativeToChangelogFile="false"/>
+
 </databaseChangeLog>

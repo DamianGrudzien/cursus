@@ -225,6 +225,169 @@ class OutboxProcessorTest {
         assertThat(poisonedRepository.get("A").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
     }
 
+    // -------------------------------------------------------------------------
+    // Drain loop (outbox.polling.drain-max-duration)
+    // -------------------------------------------------------------------------
+
+    /**
+     * A real repository never returns two events of one aggregate in the same
+     * claim, so a backlog concentrated on one aggregate used to drain at one event per polling
+     * interval. {@link OneEventPerClaimRepository} reproduces that cap; one scheduled run must now
+     * keep claiming until the backlog is empty.
+     */
+    @Test
+    void givenBacklogCappedAtOneEventPerClaim_whenProcessOutboxRuns_thenOneRunDrainsAllOfIt() {
+        OneEventPerClaimRepository cappedRepository = new OneEventPerClaimRepository();
+        for (String id : List.of("A", "B", "C", "D", "E")) {
+            cappedRepository.save(OutboxRepositoryMock.pendingEvent(id));
+        }
+
+        newProcessor(cappedRepository).processOutbox();
+
+        for (String id : List.of("A", "B", "C", "D", "E")) {
+            assertThat(cappedRepository.get(id).getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
+        }
+        // 5 non-empty claims, then the empty one that ends the loop.
+        assertThat(cappedRepository.claims).isEqualTo(6);
+        assertThat(counter(OutboxMetrics.METRIC_PUBLISHED)).isEqualTo(5.0);
+        assertThat(registry.find(OutboxMetrics.METRIC_DRAIN_ITERATIONS).summary().max()).isEqualTo(6.0);
+    }
+
+    @Test
+    void givenDrainDisabled_whenProcessOutboxRuns_thenExactlyOneCycleRuns() {
+        config = configWith("outbox.polling.drain-max-duration", "PT0S");
+        OneEventPerClaimRepository cappedRepository = new OneEventPerClaimRepository();
+        cappedRepository.save(OutboxRepositoryMock.pendingEvent("A"));
+        cappedRepository.save(OutboxRepositoryMock.pendingEvent("B"));
+
+        newProcessor(cappedRepository).processOutbox();
+
+        assertThat(cappedRepository.claims).isEqualTo(1);
+        assertThat(cappedRepository.get("A").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
+        assertThat(cappedRepository.get("B").getStatus()).isEqualTo(OutboxEventStatus.PENDING);
+    }
+
+    /**
+     * With a broker down, draining must not churn through every aggregate's head event in one
+     * run, turning each of them FAILED — the first failed cycle ends the run.
+     */
+    @Test
+    void givenPublishFails_whenProcessOutboxRuns_thenDrainStopsAfterTheFailedCycle() {
+        OneEventPerClaimRepository cappedRepository = new OneEventPerClaimRepository();
+        cappedRepository.save(OutboxRepositoryMock.pendingEvent("A"));
+        cappedRepository.save(OutboxRepositoryMock.pendingEvent("B"));
+        publisher.setMode(OutboxEventPublisherMock.Mode.FAIL_ASYNC);
+
+        newProcessor(cappedRepository).processOutbox();
+
+        assertThat(cappedRepository.claims).isEqualTo(1);
+        assertThat(cappedRepository.get("A").getStatus()).isEqualTo(OutboxEventStatus.FAILED);
+        assertThat(cappedRepository.get("B").getStatus()).isEqualTo(OutboxEventStatus.PENDING);
+    }
+
+    @Test
+    void givenEndlessBacklog_whenProcessOutboxRuns_thenDrainStopsAtItsTimeBudget() {
+        config = configWith("outbox.polling.drain-max-duration", "PT0.2S");
+        OutboxRepositoryMock endlessRepository = new OneEventPerClaimRepository() {
+            @Override
+            public List<OutboxEvent> findPendingEvents(int batchSize) {
+                save(OutboxRepositoryMock.pendingEvent("E" + claims));
+                return super.findPendingEvents(batchSize);
+            }
+        };
+
+        long start = System.nanoTime();
+        newProcessor(endlessRepository).processOutbox();
+        Duration elapsed = Duration.ofNanos(System.nanoTime() - start);
+
+        assertThat(((OneEventPerClaimRepository) endlessRepository).claims).isGreaterThan(1);
+        assertThat(elapsed).isLessThan(Duration.ofSeconds(5));
+    }
+
+    @Test
+    void givenShutdownStarted_whenProcessOutboxRuns_thenNoFollowUpCycleRuns() {
+        OneEventPerClaimRepository cappedRepository = new OneEventPerClaimRepository();
+        cappedRepository.save(OutboxRepositoryMock.pendingEvent("A"));
+        cappedRepository.save(OutboxRepositoryMock.pendingEvent("B"));
+        OutboxProcessor processor = newProcessor(cappedRepository);
+
+        processor.shutdown();
+        processor.processOutbox();
+
+        assertThat(cappedRepository.claims).isEqualTo(1);
+        assertThat(cappedRepository.get("B").getStatus()).isEqualTo(OutboxEventStatus.PENDING);
+    }
+
+    // -------------------------------------------------------------------------
+    // Batched persistence of PUBLISHED outcomes
+    // -------------------------------------------------------------------------
+
+    @Test
+    void givenSeveralEventsPublished_thenTheirStatusIsPersistedInOneUpdateAllCall() {
+        List<List<OutboxEvent>> updateAllCalls = new ArrayList<>();
+        OutboxRepositoryMock recordingRepository = new OutboxRepositoryMock() {
+            @Override
+            public void updateAll(List<OutboxEvent> events) {
+                updateAllCalls.add(List.copyOf(events));
+                super.updateAll(events);
+            }
+        };
+        recordingRepository.save(OutboxRepositoryMock.pendingEvent("A"));
+        recordingRepository.save(OutboxRepositoryMock.pendingEvent("B"));
+        recordingRepository.save(OutboxRepositoryMock.pendingEvent("C"));
+
+        newProcessor(recordingRepository).processOutbox();
+
+        assertThat(updateAllCalls).hasSize(1);
+        assertThat(updateAllCalls.get(0)).extracting(OutboxEvent::getId)
+                .containsExactlyInAnyOrder("A", "B", "C");
+        assertThat(counter(OutboxMetrics.METRIC_PUBLISHED)).isEqualTo(3.0);
+    }
+
+    /**
+     * If the shared PUBLISHED transaction fails, every event must still be persisted through the
+     * per-event fallback — and, since the cycle wasn't clean, the drain loop must not go on.
+     */
+    @Test
+    void givenBatchPersistFails_thenEachEventIsPersistedIndividuallyAndDrainStops() {
+        OneEventPerClaimRepository failingBatchRepository = new OneEventPerClaimRepository() {
+            @Override
+            public void updateAll(List<OutboxEvent> events) {
+                throw new IllegalStateException("simulated batch persistence failure");
+            }
+        };
+        failingBatchRepository.save(OutboxRepositoryMock.pendingEvent("A"));
+        failingBatchRepository.save(OutboxRepositoryMock.pendingEvent("B"));
+
+        newProcessor(failingBatchRepository).processOutbox();
+
+        assertThat(failingBatchRepository.get("A").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
+        assertThat(failingBatchRepository.claims).isEqualTo(1);
+        assertThat(counter(OutboxMetrics.METRIC_PUBLISHED)).isEqualTo(1.0);
+    }
+
+    /**
+     * Mimics the real repositories' per-aggregate cap (never two events of one aggregate per
+     * claim) in its simplest form — at most one event per claim — and counts claims.
+     */
+    private static class OneEventPerClaimRepository extends OutboxRepositoryMock {
+        int claims;
+
+        @Override
+        public List<OutboxEvent> findPendingEvents(int batchSize) {
+            claims++;
+            return super.findPendingEvents(Math.min(batchSize, 1));
+        }
+    }
+
+    private static OutboxConfig configWith(String key, String value) {
+        return new SmallRyeConfigBuilder()
+                .withMapping(OutboxConfig.class)
+                .withDefaultValue(key, value)
+                .build()
+                .getConfigMapping(OutboxConfig.class);
+    }
+
     private double counter(String name) {
         Counter counter = registry.find(name).counter();
         return counter != null ? counter.count() : 0.0;

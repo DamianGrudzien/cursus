@@ -100,12 +100,37 @@ public interface OutboxConfig {
          * Maximum number of events claimed per polling cycle, shared between newly-claimed
          * {@code PENDING} events and, if {@link Retry#enabled()}, {@code FAILED} events eligible
          * for a retry. Note that per-aggregate ordering guarantees mean a single batch never
-         * contains two events for the same {@code aggregateId}, so actual throughput per
-         * aggregate is capped at one event per cycle regardless of this value.
+         * contains two events for the same {@code aggregateId}, so throughput per aggregate is
+         * capped at one event per claim regardless of this value — see {@link #drainMaxDuration()}
+         * for how consecutive claims within one scheduled run lift that cap above one event per
+         * {@link #interval()}.
          * Default: {@code 100}
          */
         @WithDefault("100")
         int batchSize();
+
+        /**
+         * Upper bound on how long one scheduled run keeps claiming follow-up batches back to back
+         * ("draining") instead of waiting for the next {@link #interval()} tick.
+         * <p>
+         * After a claim-publish-persist cycle, {@code OutboxProcessor} immediately starts another
+         * one as long as the previous claim returned at least one event, no publish or persist in
+         * it failed, this budget hasn't elapsed, and the application isn't shutting down. The
+         * loop continues on <em>any</em> non-empty claim, not only on a full batch: a handful of
+         * hot aggregates never fill a batch (each contributes at most one event per claim), yet
+         * are exactly the backlog draining exists for. Stopping on the first failure keeps a
+         * broker outage from churning every aggregate's head event through FAILED in one run.
+         * <p>
+         * This lifts the per-aggregate throughput ceiling from one event per {@link #interval()}
+         * to roughly one event per cycle round-trip (claim + broker ack + persist), without
+         * changing the ordering guarantee: each cycle still claims at most one event per
+         * aggregate, and only after the previous one's outcome is committed. {@code PT0S}
+         * disables draining (exactly one cycle per scheduled run, the pre-drain behavior). An
+         * idle outbox is unaffected either way — an empty claim always ends the run.
+         * Default: {@code PT5S}
+         */
+        @WithDefault("PT5S")
+        Duration drainMaxDuration();
     }
 
     interface Retry {

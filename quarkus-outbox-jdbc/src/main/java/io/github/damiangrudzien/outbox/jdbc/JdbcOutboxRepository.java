@@ -247,24 +247,64 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
 
     @Override
     public void update(OutboxEvent event) {
-        int updated = executeUpdate(OutboxSql.UPDATE_SQL, "Failed to update outbox event: " + event.getId(), ps -> {
-            ps.setString(1, event.getStatus().name());
-            ps.setInt(2, event.getRetryCount());
-            ps.setString(3, event.getLastError());
-            ps.setTimestamp(4, event.getPublishedAt() != null
-                    ? Timestamp.from(event.getPublishedAt()) : null, utcCalendar());
-            ps.setTimestamp(5, event.getNextRetryAt() != null
-                    ? Timestamp.from(event.getNextRetryAt()) : null, utcCalendar());
-            ps.setString(6, event.getId());
-            ps.setString(7, instanceId);
-        });
+        int updated = executeUpdate(OutboxSql.UPDATE_SQL, "Failed to update outbox event: " + event.getId(),
+                ps -> bindUpdate(ps, event));
 
         if (updated == 0) {
-            log.warn("Outbox event update skipped: lease no longer owned by this instance " +
-                            "(id={}, attemptedStatus={}, instanceId={}). The event was likely " +
-                            "reclaimed by another instance after a stale-lock recovery.",
-                    event.getId(), event.getStatus(), instanceId);
+            warnUpdateSkipped(event);
         }
+    }
+
+    /**
+     * Same statement and lease-ownership guard as {@link #update(OutboxEvent)}, sent as one JDBC
+     * batch over a single connection — {@code OutboxProcessor} uses this to persist all of a
+     * cycle's PUBLISHED outcomes in one round-trip and one commit. A row whose lease was reclaimed
+     * by another instance in the meantime is skipped (with the same warning as {@code update()}),
+     * without affecting the other rows in the batch.
+     */
+    @Override
+    public void updateAll(List<OutboxEvent> events) {
+        if (events.isEmpty()) return;
+
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(OutboxSql.UPDATE_SQL)) {
+
+            for (OutboxEvent event : events) {
+                bindUpdate(ps, event);
+                ps.addBatch();
+            }
+            int[] counts = ps.executeBatch();
+
+            // Only an explicit 0 means "guard didn't match"; drivers may legitimately report
+            // Statement.SUCCESS_NO_INFO (-2) for a row they did update.
+            for (int i = 0; i < counts.length && i < events.size(); i++) {
+                if (counts[i] == 0) {
+                    warnUpdateSkipped(events.get(i));
+                }
+            }
+        } catch (SQLException e) {
+            throw new OutboxPersistenceException(
+                    "Failed to batch-update " + events.size() + " outbox event(s)", e);
+        }
+    }
+
+    private void bindUpdate(PreparedStatement ps, OutboxEvent event) throws SQLException {
+        ps.setString(1, event.getStatus().name());
+        ps.setInt(2, event.getRetryCount());
+        ps.setString(3, event.getLastError());
+        ps.setTimestamp(4, event.getPublishedAt() != null
+                ? Timestamp.from(event.getPublishedAt()) : null, utcCalendar());
+        ps.setTimestamp(5, event.getNextRetryAt() != null
+                ? Timestamp.from(event.getNextRetryAt()) : null, utcCalendar());
+        ps.setString(6, event.getId());
+        ps.setString(7, instanceId);
+    }
+
+    private void warnUpdateSkipped(OutboxEvent event) {
+        log.warn("Outbox event update skipped: lease no longer owned by this instance " +
+                        "(id={}, attemptedStatus={}, instanceId={}). The event was likely " +
+                        "reclaimed by another instance after a stale-lock recovery.",
+                event.getId(), event.getStatus(), instanceId);
     }
 
     /**
@@ -405,6 +445,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             createIndexIfMissing(conn, "idx_outbox_aggregate_status", OutboxSql.CREATE_AGGREGATE_INDEX_SQL);
             createIndexIfMissing(conn, "idx_outbox_published_at", OutboxSql.CREATE_PUBLISHED_AT_INDEX_SQL);
             createIndexIfMissing(conn, "idx_outbox_status_next_retry_at", OutboxSql.CREATE_NEXT_RETRY_AT_INDEX_SQL);
+            createIndexIfMissing(conn, "idx_outbox_aggregate_order", OutboxSql.CREATE_AGGREGATE_ORDER_INDEX_SQL);
             log.info("Outbox JDBC table initialized (instanceId={}).", instanceId);
 
         } catch (SQLException e) {

@@ -3,6 +3,7 @@ package io.github.damiangrudzien.outbox.core.monitoring;
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
 import io.github.damiangrudzien.outbox.core.spi.OutboxBacklogStats;
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
@@ -71,6 +72,9 @@ public class OutboxMetrics {
     public static final String METRIC_RECOVERED  = "outbox.events.recovered";
     public static final String METRIC_RELEASED  = "outbox.events.released";
     public static final String METRIC_PUBLISH_LATENCY = "outbox.publish.latency";
+    public static final String METRIC_CYCLE_DURATION = "outbox.polling.cycle.duration";
+    public static final String METRIC_CLAIM_SIZE = "outbox.claim.size";
+    public static final String METRIC_DRAIN_ITERATIONS = "outbox.polling.drain.iterations";
 
     // Backlog gauges: a separate "outbox.backlog.*" namespace, not "outbox.events.*" — a Gauge
     // can't share a name with the Counters above (Prometheus's exposition format requires one
@@ -148,6 +152,43 @@ public class OutboxMetrics {
                 ))
                 .register(registry)
                 .record(latency);
+    }
+
+    /**
+     * Records one claim-publish-persist cycle: its wall-clock duration
+     * ({@code outbox.polling.cycle.duration}) and how many events its claim returned
+     * ({@code outbox.claim.size}). Called by {@code OutboxProcessor} once per cycle, including
+     * every follow-up cycle of a drain run. The cycle duration is what bounds per-aggregate
+     * throughput while draining (roughly one event per aggregate per cycle), so a rising value
+     * here is the first thing to check when a hot aggregate's backlog stops shrinking.
+     *
+     * @param duration wall-clock time of the cycle
+     * @param claimed  number of events claimed at the start of the cycle
+     */
+    public void recordCycle(Duration duration, int claimed) {
+        Timer.builder(METRIC_CYCLE_DURATION)
+                .description("Wall-clock time of one outbox claim-publish-persist cycle")
+                .register(registry)
+                .record(duration);
+        DistributionSummary.builder(METRIC_CLAIM_SIZE)
+                .description("Number of outbox events claimed per cycle")
+                .register(registry)
+                .record(claimed);
+    }
+
+    /**
+     * Records {@code outbox.polling.drain.iterations}: how many cycles one scheduled run of
+     * {@code OutboxProcessor} executed before its drain loop stopped (1 means no follow-up cycle
+     * ran). Consistently hitting the {@code outbox.polling.drain-max-duration} budget shows up
+     * here as a high, flat distribution.
+     *
+     * @param iterations number of cycles executed in the scheduled run
+     */
+    public void recordDrainIterations(int iterations) {
+        DistributionSummary.builder(METRIC_DRAIN_ITERATIONS)
+                .description("Number of claim-publish-persist cycles per scheduled outbox run")
+                .register(registry)
+                .record(iterations);
     }
 
     /**

@@ -225,6 +225,47 @@ class JdbcOutboxRepositoryTestIT {
         Assertions.assertEquals("PUBLISHED", currentStatus("RACE"));
     }
 
+    /**
+     * {@code updateAll()} sends every row through the same {@code UPDATE_SQL} as {@code update()},
+     * as one JDBC batch — so the {@code locked_by} guard must still apply per row: a row whose
+     * lease another instance now holds is skipped, while the rest of the batch is written.
+     */
+    @Test
+    void givenOneRowLeasedByAnotherInstance_whenUpdatingAllAsBatch_thenOnlyThatRowIsSkipped() throws SQLException {
+        List<OutboxEvent> claimed = claimEventTestHelper.claimPendingBatch(jdbcOutboxRepository, EVENTS_COUNT);
+        Assertions.assertEquals(EVENTS_COUNT, claimed.size());
+
+        OutboxEvent stolen = claimed.get(0);
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement ps = connection.prepareStatement(
+                     "UPDATE outbox_events SET locked_by = 'another-instance' WHERE id = ?")) {
+            ps.setString(1, stolen.getId());
+            ps.executeUpdate();
+        }
+
+        claimed.forEach(OutboxEvent::markPublished);
+        jdbcOutboxRepository.updateAll(claimed);
+
+        Assertions.assertEquals("PROCESSING", currentStatus(stolen.getId()));
+        for (OutboxEvent event : claimed.subList(1, claimed.size())) {
+            Assertions.assertEquals("PUBLISHED", currentStatus(event.getId()));
+        }
+    }
+
+    /** Auto-create must produce the same aggregate-order index the V6 migration adds. */
+    @Test
+    void givenAutoCreatedTable_thenAggregateOrderIndexExists() throws SQLException {
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement ps = connection.prepareStatement(
+                     "SELECT indexdef FROM pg_indexes WHERE tablename = 'outbox_events' "
+                             + "AND indexname = 'idx_outbox_aggregate_order'");
+             ResultSet rs = ps.executeQuery()) {
+            Assertions.assertTrue(rs.next(), "idx_outbox_aggregate_order is missing");
+            Assertions.assertTrue(rs.getString(1).contains("(aggregate_id, status, created_at, id)"),
+                    "Unexpected index definition: " + rs.getString(1));
+        }
+    }
+
     private String currentStatus(String id) throws SQLException {
         try (Connection connection = dataSource.getConnection();
              PreparedStatement ps = connection.prepareStatement("SELECT status FROM outbox_events WHERE id = ?")) {

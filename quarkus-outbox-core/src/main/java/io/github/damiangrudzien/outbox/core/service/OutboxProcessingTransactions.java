@@ -90,6 +90,18 @@ public class OutboxProcessingTransactions {
     }
 
     /**
+     * Persists several events' final statuses in one transaction — used for every event of a
+     * cycle that ended {@code PUBLISHED}, so a cycle pays one commit instead of one per event.
+     * All-or-nothing: if this throws, none of {@code events} is persisted, and
+     * {@link OutboxProcessor} falls back to {@link #persist} per event to keep one bad row from
+     * holding back the rest.
+     */
+    @Transactional(Transactional.TxType.REQUIRED)
+    void persistAll(List<OutboxEvent> events) {
+        repository.updateAll(events);
+    }
+
+    /**
      * Deletes one batch of old PUBLISHED events in its own transaction. Called repeatedly by
      * {@link OutboxProcessor#cleanupOldEvents()} until a call returns fewer than {@code batchSize}
      * — each batch committing separately is what keeps a large backlog from being deleted (and

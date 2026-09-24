@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="
+            http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+
+    <!--
+    Serves the earliest-per-aggregate correlated subquery in LOCK_PENDING_SQL / LOCK_FAILED_SQL
+    (WHERE aggregate_id = ? AND status = ? ORDER BY created_at, id LIMIT 1) straight off the
+    index, instead of fetching and sorting every PENDING/FAILED row of that aggregate for each
+    candidate — a cost OutboxProcessor's drain loop would otherwise pay on every back-to-back
+    claim. Same index on every dialect, like 0004. Makes 0004's idx_outbox_aggregate_status
+    redundant; that one is kept for now, to be dropped by a later changeset.
+    -->
+    <changeSet id="0006-add-aggregate-order-index" author="quarkus-outbox">
+        <createIndex indexName="idx_outbox_aggregate_order"
+                     tableName="outbox_events">
+            <column name="aggregate_id"/>
+            <column name="status"/>
+            <column name="created_at"/>
+            <column name="id"/>
+        </createIndex>
+    </changeSet>
+</databaseChangeLog>

@@ -360,4 +360,18 @@ final class OutboxSql {
             CREATE INDEX idx_outbox_status_next_retry_at
             ON outbox_events(status, next_retry_at)
             """;
+
+    // Serves LOCK_PENDING_SQL_* / LOCK_FAILED_SQL_*'s earliest-per-aggregate subquery
+    // (WHERE aggregate_id = ? AND status = ? ORDER BY created_at, id LIMIT 1) straight off the
+    // index, instead of fetching and sorting every PENDING/FAILED row of that aggregate for each
+    // candidate — with idx_outbox_aggregate_status alone, that cost grows with a hot aggregate's
+    // backlog, and OutboxProcessor's drain loop pays it on every back-to-back claim. Its
+    // (aggregate_id, status) prefix also covers the NOT EXISTS subquery, which makes
+    // idx_outbox_aggregate_status redundant; that one is kept for now so existing schemas don't
+    // lose an index in the same release that adds its replacement. Same "IF NOT EXISTS" caveat as
+    // CREATE_INDEX_SQL above.
+    static final String CREATE_AGGREGATE_ORDER_INDEX_SQL = """
+            CREATE INDEX idx_outbox_aggregate_order
+            ON outbox_events(aggregate_id, status, created_at, id)
+            """;
 }

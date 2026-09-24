@@ -20,6 +20,7 @@ import org.slf4j.MDC;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,12 +46,17 @@ import java.util.concurrent.TimeoutException;
  *       within {@code outbox.retry.max-attempts} to fill the rest of the batch</li>
  *   <li><b>Publish</b> (no transaction, every event concurrently) — each claimed event is handed
  *       to {@link OutboxEventPublisher#publishAsync}, and every future in the batch is awaited
- *       against one shared deadline (see {@link #finalizeEvent})</li>
- *   <li><b>Finalize</b> (one short transaction per event,
- *       {@link OutboxProcessingTransactions#persist}) — on success PUBLISHED, on failure FAILED,
- *       or DEAD once retryCount reaches {@code outbox.retry.max-attempts} (+ log ERROR +
- *       Micrometer + CDI event, fired only after that transaction commits)</li>
+ *       against one shared deadline (see {@link #awaitOutcome})</li>
+ *   <li><b>Finalize</b> — every PUBLISHED outcome of the cycle in one short transaction
+ *       ({@link OutboxProcessingTransactions#persistAll}, falling back to one transaction per
+ *       event if that fails); each failure in its own short transaction
+ *       ({@link OutboxProcessingTransactions#persist}) as FAILED, or DEAD once retryCount reaches
+ *       {@code outbox.retry.max-attempts} (+ log ERROR + Micrometer + CDI event, fired only after
+ *       that transaction commits)</li>
  * </ol>
+ * One scheduled run repeats this cycle back to back ("drains") while claims keep returning
+ * events and every cycle ends cleanly, bounded by {@code outbox.polling.drain-max-duration} —
+ * see {@link #processOutbox()}.
  * This job runs on the {@code @Scheduled} interval configured by {@code outbox.polling.interval}
  * (default 5s), with {@code concurrentExecution = SKIP} so a slow cycle is never joined by an
  * overlapping one competing for the same connection pool. Claiming and persisting each run in
@@ -99,6 +105,10 @@ public class OutboxProcessor {
     private final Instance<OutboxStatsProvider> statsProvider;
     private final OutboxProcessingTransactions transactions;
 
+    // Set first thing in shutdown(), so a drain run in progress stops after its current cycle
+    // instead of claiming fresh leases that releaseStaleLocks() would then have to hand back.
+    private volatile boolean shuttingDown;
+
     @Inject
     public OutboxProcessor(OutboxEventPublisher publisher,
                            OutboxConfig config,
@@ -121,16 +131,21 @@ public class OutboxProcessor {
     // -------------------------------------------------------------------------
 
     /**
-     * Runs one polling cycle: claims a batch of PENDING (and, if retry is enabled, FAILED)
-     * events, publishes each of them concurrently, and persists the outcome of every attempt.
+     * Runs one scheduled polling run: one or more back-to-back cycles, each of which claims a
+     * batch of PENDING (and, if retry is enabled, FAILED) events, publishes each of them
+     * concurrently, and persists the outcome of every attempt.
      * <p>
      * Invoked by the Quarkus scheduler every {@code outbox.polling.interval}; not intended to be
-     * called directly. Claiming happens in one short transaction
-     * ({@link OutboxProcessingTransactions#claimBatch()}); publishing then happens with no
-     * transaction open at all, every event concurrently, bounded by one deadline shared across
-     * the whole batch (see {@link #finalizeEvent}); each event's outcome is then persisted in its
-     * own short transaction ({@link OutboxProcessingTransactions#persist}), isolated from every
-     * other event in the batch. Skipped entirely if {@code outbox.enabled=false} — see
+     * called directly. Within a cycle ({@link #runCycle()}), claiming happens in one short
+     * transaction ({@link OutboxProcessingTransactions#claimBatch()}); publishing then happens
+     * with no transaction open at all, every event concurrently, bounded by one deadline shared
+     * across the whole batch (see {@link #awaitOutcome}); the cycle's PUBLISHED outcomes are then
+     * persisted together in one short transaction, and each FAILED/DEAD outcome in its own (see
+     * {@link #persistPublished} and {@link #handlePublishFailure}). After a cycle, another one
+     * starts immediately as long as the previous one claimed something and ended cleanly, within
+     * the {@code outbox.polling.drain-max-duration} budget (see {@link #shouldDrainAgain}) — this
+     * is what lifts per-aggregate throughput above one event per polling interval, since every
+     * claim still takes at most one event per aggregate. Skipped entirely if {@code outbox.enabled=false} — see
      * {@link OutboxDisabledSkipPredicate} — so a disabled outbox produces zero scheduler
      * executions instead of a steady stream of empty ones.
      */
@@ -138,11 +153,53 @@ public class OutboxProcessor {
             concurrentExecution = Scheduled.ConcurrentExecution.SKIP,
             skipExecutionIf = OutboxDisabledSkipPredicate.class)
     public void processOutbox() {
+        Instant drainDeadline = Instant.now().plus(config.polling().drainMaxDuration());
+        int iterations = 0;
+        boolean claimedAnything = false;
+        CycleResult result;
+        do {
+            result = runCycle();
+            iterations++;
+            claimedAnything |= result.claimed() > 0;
+        } while (shouldDrainAgain(result, drainDeadline));
+
+        if (claimedAnything) {
+            metrics.recordDrainIterations(iterations);
+            if (iterations > 1) {
+                log.debug("Outbox drain run finished after {} cycle(s).", iterations);
+            }
+        }
+    }
+
+    /**
+     * Whether {@link #processOutbox()} should immediately run another cycle instead of waiting
+     * for the next scheduler tick — see {@code OutboxConfig.Polling.drainMaxDuration()} for the
+     * rationale behind each condition. In particular, the loop keys off "claimed anything", not
+     * "claimed a full batch": hot aggregates contribute one event per claim each, so a backlog
+     * concentrated on a few of them never fills a batch.
+     */
+    private boolean shouldDrainAgain(CycleResult result, Instant drainDeadline) {
+        return result.claimed() > 0
+                && result.clean()
+                && !shuttingDown
+                && !Thread.currentThread().isInterrupted()
+                && Instant.now().isBefore(drainDeadline);
+    }
+
+    /**
+     * Runs one claim-publish-persist cycle and reports how many events it claimed and whether
+     * every one of them ended up cleanly persisted as {@code PUBLISHED}. Any publish failure,
+     * timeout, or persistence error makes the cycle "not clean", which ends the drain loop in
+     * {@link #processOutbox()} — the affected events are left to the regular retry/lease
+     * machinery on the next scheduler tick rather than being re-attempted in a tight loop.
+     */
+    private CycleResult runCycle() {
+        long startNanos = System.nanoTime();
         List<OutboxEvent> events = transactions.claimBatch();
 
         if (events.isEmpty()) {
             log.trace("No pending outbox events found.");
-            return;
+            return CycleResult.EMPTY;
         }
 
         log.debug("Processing {} outbox event(s).", events.size());
@@ -160,33 +217,42 @@ public class OutboxProcessor {
         // let sequential future.get() calls stack into up to batch-size * timeout of worst-case
         // wall-clock wait even though the sends themselves finish concurrently.
         Instant batchDeadline = Instant.now().plusSeconds(config.publish().timeoutSeconds());
-        mapEvents.forEach((event, future) -> finalizeEvent(event, future, batchDeadline));
+        List<OutboxEvent> published = new ArrayList<>(events.size());
+        boolean clean = true;
+        for (Map.Entry<OutboxEvent, CompletableFuture<Void>> entry : mapEvents.entrySet()) {
+            clean &= awaitOutcome(entry.getKey(), entry.getValue(), batchDeadline, published);
+        }
+        clean &= persistPublished(published);
+
+        metrics.recordCycle(Duration.ofNanos(System.nanoTime() - startNanos), events.size());
+        return new CycleResult(events.size(), clean);
     }
 
     /**
-     * Awaits the outcome of one event's publish attempt against the batch's shared deadline and
-     * persists it in its own transaction, via {@link OutboxProcessingTransactions#persist}.
+     * Awaits the outcome of one event's publish attempt against the batch's shared deadline. On
+     * success the event is marked {@code PUBLISHED} in memory and added to {@code published}, to
+     * be persisted together with the rest of the cycle's successes by {@link #persistPublished};
+     * on failure it is marked FAILED/DEAD and persisted right away, in its own transaction, by
+     * {@link #handlePublishFailure}.
      * <p>
-     * Any {@link RuntimeException} escaping this method (e.g. an overflow in
+     * Any {@link RuntimeException} escaping the failure path (e.g. an overflow in
      * {@code markFailed}'s backoff math, a broken {@code MeterRegistry}, a bug in a custom
      * publisher/repository, or {@code persist} itself failing) is deliberately caught and logged
      * rather than left to propagate: it can only roll back this one event's own short
-     * transaction, never another event's already-committed status, so there is nothing left here
-     * for the exception to protect by propagating further. An {@link Error} is intentionally left
-     * to propagate, since a JVM-level failure should still abort in-flight work.
+     * transaction, never another event's status, so there is nothing left here for the exception
+     * to protect by propagating further. An {@link Error} is intentionally left to propagate,
+     * since a JVM-level failure should still abort in-flight work.
+     *
+     * @return {@code true} if the publish succeeded, {@code false} on any failure
      */
-    private void finalizeEvent(OutboxEvent event, CompletableFuture<Void> future, Instant batchDeadline) {
+    private boolean awaitOutcome(OutboxEvent event, CompletableFuture<Void> future, Instant batchDeadline,
+                                 List<OutboxEvent> published) {
         try {
             try {
                 awaitDeadline(future, batchDeadline);
                 event.markPublished();
-                transactions.persist(event);
-
-                metrics.recordPublished(event.getEventType(), event.getAggregateType());
-                metrics.recordPublishLatency(event.getEventType(), event.getAggregateType(),
-                        Duration.between(event.getCreatedAt(), Instant.now()));
-                log.info("Outbox event published: id={}, type={}, aggregateId={}",
-                        event.getId(), event.getEventType(), event.getAggregateId());
+                published.add(event);
+                return true;
 
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -199,6 +265,57 @@ public class OutboxProcessor {
                             "cycle: id={}, type={}, aggregateId={}",
                     event.getId(), event.getEventType(), event.getAggregateId(), unexpected);
         }
+        return false;
+    }
+
+    /**
+     * Persists every successfully-published event of the cycle in one transaction
+     * ({@link OutboxProcessingTransactions#persistAll}) — one commit per cycle instead of one per
+     * event, which matters once the drain loop makes the cycle's own duration the per-aggregate
+     * throughput ceiling. If that shared transaction fails, falls back to one transaction per
+     * event ({@link OutboxProcessingTransactions#persist}), so a single bad row still can't keep
+     * the rest of the batch from being recorded as PUBLISHED. An event whose fallback persist also
+     * fails simply stays PROCESSING until its lease expires and is then redelivered — a duplicate,
+     * never a loss or a reordering.
+     *
+     * @return {@code true} if the shared transaction succeeded, {@code false} if the fallback ran
+     */
+    private boolean persistPublished(List<OutboxEvent> published) {
+        if (published.isEmpty()) return true;
+
+        try {
+            transactions.persistAll(published);
+            published.forEach(this::recordPublished);
+            return true;
+        } catch (RuntimeException batchFailure) {
+            log.warn("Persisting {} published outbox event(s) in one transaction failed; " +
+                    "falling back to one transaction per event.", published.size(), batchFailure);
+        }
+
+        for (OutboxEvent event : published) {
+            try {
+                transactions.persist(event);
+                recordPublished(event);
+            } catch (RuntimeException unexpected) {
+                log.error("Failed to persist PUBLISHED status of outbox event; it will be " +
+                                "redelivered once its lease expires: id={}, type={}, aggregateId={}",
+                        event.getId(), event.getEventType(), event.getAggregateId(), unexpected);
+            }
+        }
+        return false;
+    }
+
+    private void recordPublished(OutboxEvent event) {
+        metrics.recordPublished(event.getEventType(), event.getAggregateType());
+        metrics.recordPublishLatency(event.getEventType(), event.getAggregateType(),
+                Duration.between(event.getCreatedAt(), Instant.now()));
+        log.info("Outbox event published: id={}, type={}, aggregateId={}",
+                event.getId(), event.getEventType(), event.getAggregateId());
+    }
+
+    /** Outcome of one {@link #runCycle()}: events claimed, and whether all of them ended PUBLISHED. */
+    private record CycleResult(int claimed, boolean clean) {
+        static final CycleResult EMPTY = new CycleResult(0, true);
     }
 
     /**
@@ -287,8 +404,8 @@ public class OutboxProcessor {
     /**
      * Kicks off the publish. Deliberately does NOT call {@link #handlePublishFailure}
      * itself when {@code publisher.publishAsync()} throws synchronously — it only wraps
-     * the exception into a failed future. Failure handling happens exactly once, in the
-     * {@code mapEvents.forEach} loop in {@link #processOutbox()}, which unwraps this same
+     * the exception into a failed future. Failure handling happens exactly once, in
+     * {@link #awaitOutcome}, which unwraps this same
      * future via {@code .get()}. Calling {@code handlePublishFailure} here too would double
      * it (retryCount incremented twice, DB updated twice, DEAD notified twice) for any
      * publisher that fails synchronously instead of returning an already-failed future.
@@ -400,6 +517,7 @@ public class OutboxProcessor {
      */
     @Shutdown
     public void shutdown() {
+        shuttingDown = true;
         if (staleLockRelease.isUnsatisfied()) return;
 
         long released = staleLockRelease.get().releaseStaleLocks();

@@ -19,8 +19,10 @@ import java.util.List;
  * All methods except {@link #save(OutboxEvent)} are called exclusively by
  * {@code OutboxProcessor}'s two {@code @Scheduled} jobs, via the short-transaction collaborator
  * {@code OutboxProcessingTransactions}: {@link #findPendingEvents}/{@link #findFailedEvents} run
- * in one transaction (the claim), each {@link #update} call runs in its own separate transaction
- * (one per event, so one event's persistence failure can't roll back another's), and each
+ * in one transaction (the claim), a cycle's PUBLISHED outcomes are persisted together via
+ * {@link #updateAll} in one transaction (falling back to one {@link #update} transaction per event
+ * if that fails, so one event's persistence failure can't hold back another's), FAILED/DEAD
+ * outcomes are each persisted via {@link #update} in their own transaction, and each
  * {@code deleteXOlderThan} call is one batch of the cleanup job, also in its own transaction —
  * see {@code OutboxProcessor}'s class Javadoc for why the whole cycle deliberately isn't one
  * shared transaction anymore. Implementations are free to use whatever locking strategy fits
@@ -103,6 +105,28 @@ public interface OutboxRepository {
      * @throws OutboxPersistenceException if the update could not be performed
      */
     void update(OutboxEvent event);
+
+    /**
+     * Persists the outcomes of several previously-claimed events at once, with the same per-event
+     * semantics as {@link #update(OutboxEvent)} (including the lease-ownership no-op).
+     * <p>
+     * {@code OutboxProcessor} calls this inside one transaction for every event of a polling
+     * cycle that ended {@code PUBLISHED} — the common, high-volume path — so a cycle costs one
+     * commit instead of one per event. If this call (or its transaction's commit) fails, the
+     * processor falls back to persisting each event individually via {@link #update(OutboxEvent)}
+     * in its own transaction, so one bad row still can't prevent the others from being recorded.
+     * The default implementation simply delegates to {@link #update(OutboxEvent)} for each event;
+     * implementations can override it to use a real batch statement (e.g. JDBC
+     * {@code executeBatch()}).
+     *
+     * @param events the events with their post-attempt state already computed
+     * @throws OutboxPersistenceException if the update could not be performed
+     */
+    default void updateAll(List<OutboxEvent> events) {
+        for (OutboxEvent event : events) {
+            update(event);
+        }
+    }
 
     /**
      * Deletes up to {@code batchSize} events with {@code PUBLISHED} status older than the given

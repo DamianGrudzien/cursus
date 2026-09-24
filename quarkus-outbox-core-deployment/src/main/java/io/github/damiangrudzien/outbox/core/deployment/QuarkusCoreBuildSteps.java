@@ -124,6 +124,20 @@ public class QuarkusCoreBuildSteps {
                             + pollingInterval, e);
         }
 
+        Duration drainMaxDuration;
+        try {
+            drainMaxDuration = config.getOptionalValue("outbox.polling.drain-max-duration", Duration.class)
+                    .orElse(Duration.ofSeconds(5));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException(
+                    "outbox.polling.drain-max-duration must be a valid duration (e.g. PT5S), but was: "
+                            + config.getConfigValue("outbox.polling.drain-max-duration").getRawValue(), e);
+        }
+        if (drainMaxDuration.isNegative()) {
+            throw new IllegalStateException(
+                    "outbox.polling.drain-max-duration must not be negative, but was: " + drainMaxDuration);
+        }
+
         long publishTimeoutSeconds = config.getOptionalValue("outbox.publish.timeout-seconds", Long.class)
                 .orElse(10L);
         if (publishTimeoutSeconds <= 0) {
