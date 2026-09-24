@@ -15,7 +15,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * A condensed version of the docker-compose scenarios on a single replica (Dev Services
  * PostgreSQL + Kafka): concurrent business load with intentional rollbacks, poison events,
- * injected broker failures and lost acks, then a check of every invariant in the report.
+ * injected broker failures and lost acks, then a check of every invariant in the report -
+ * both before and after the DEAD events are requeued (the requeued events must still arrive
+ * ahead of the later events of their aggregates they were blocking).
  * <p>
  * Inventory traffic is spread over 50 SKUs on purpose: the outbox delivers at most one event
  * per aggregate per polling cycle, so a handful of very hot SKUs would turn this into a
@@ -54,7 +56,20 @@ class StressScenarioIT {
                     JsonPath r = report();
                     return r.getBoolean("drained")
                             && r.getLong("delivery.publishedButNotDelivered") == 0
-                            && r.getLong("outbox.deadRows") == r.getLong("outbox.deadLettersRecorded");
+                            && r.getLong("outbox.deadWithoutNotification") == 0;
+                });
+
+        JsonPath beforeRequeue = report();
+        assertTrue(beforeRequeue.getLong("outbox.deadRows") > 0, "Poison events should have ended up DEAD");
+        assertTrue(beforeRequeue.getLong("outbox.blockedBehindDead") > 0,
+                "Later events of a poisoned order should be held back behind its DEAD event");
+
+        given().post("/stress/dead/requeue").then().statusCode(200);
+        await().atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofSeconds(1))
+                .until(() -> {
+                    JsonPath r = report();
+                    return r.getBoolean("drained") && r.getLong("outbox.deadRows") == 0
+                            && r.getLong("delivery.publishedButNotDelivered") == 0;
                 });
 
         JsonPath report = report();
@@ -62,7 +77,7 @@ class StressScenarioIT {
         assertEquals(0, load.getLong("errors"), () -> "Load run: " + load.prettify());
         assertTrue(load.getLong("committed") > 1000, () -> "Too little load generated: " + load.prettify());
         assertTrue(load.getLong("intentionalRollbacks") > 0, "No rollback was exercised");
-        assertTrue(report.getLong("outbox.deadRows") > 0, "Poison events should have ended up DEAD");
+        assertEquals(0, report.getLong("outbox.blockedBehindDead"));
         assertTrue(report.getLong("delivery.duplicatedEvents") > 0,
                 "Lost acks should have caused at least one (tolerated) duplicate delivery");
         assertEquals(report.getLong("atomicity.orderMutations"), report.getLong("atomicity.orderOutboxRows"));

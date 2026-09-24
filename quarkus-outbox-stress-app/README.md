@@ -28,7 +28,8 @@ guarantee the outbox claims still holds.
 | No loss | Every `PUBLISHED` row was seen on Kafka within 30 s. | FAIL |
 | Ordering | Per aggregate, a first delivery never has a `seq` lower than one already delivered. | FAIL |
 | Duplicates | The same event id delivered more than once. At-least-once allows this. | warning |
-| Dead letters | Number of `DEAD` rows == number of `OutboxDeadEvent`s recorded by the `@ObservesAsync` handler. | warning |
+| Dead letters | Every `DEAD` row has an `OutboxDeadEvent` recorded by the `@ObservesAsync` handler. | warning |
+| Blocked behind DEAD | PENDING/FAILED rows of an aggregate with a `DEAD` event. `outbox.ordering.dead-blocks-aggregate=true` holds them back on purpose, so they don't count against "drained". | warning |
 | Latency | End-to-end latency percentiles, from the business transaction to the consumer. | info |
 
 The verifier is a raw `KafkaConsumer` with manual commits. It runs on exactly one replica
@@ -70,9 +71,16 @@ until the outbox drains, prints the report and saves it to
 | `flaky-broker` | 20% publish failures + 5% lost acks | PASS; retries, some duplicates |
 | `kafka-outage` | Kafka paused for 30 s mid-load | PASS; backlog builds, then drains |
 | `instance-crash` | app-2 hard-crashes (no lease release), app-3 shuts down gracefully, both restart | PASS; app-2's leases are recovered after `lease-duration-seconds` |
-| `poison` | 1% of events can never be published | PASS; those are `DEAD` + dead-lettered, later events of the same order still flow |
+| `poison` | 1% of events can never be published | PASS; those go `DEAD`, are dead-lettered and block their order's later events until requeued |
 | `slow-broker` | Every ack arrives after 12 s, beyond the 10 s publish timeout | PASS; duplicates expected |
 | `hot-aggregates` | 90% of traffic on 5 SKUs | PASS, but minutes of latency (see below) |
+
+Every scenario ends like an operator would: if anything is `DEAD`, the script marks it as fixed
+on all replicas (poison events are let through from then on), requeues it through the library's
+`JdbcOutboxRepository.requeueDeadEvent` (`POST /stress/dead/requeue`), and waits for the drain.
+The verifier then checks that each requeued event still arrives before the later events of its
+aggregate it was blocking. The pre-requeue numbers are saved to
+`target/stress-dead-<scenario>.json`.
 
 Crashes go through `POST /stress/crash` (`Runtime.halt`, no shutdown hooks) and
 `POST /stress/shutdown` (graceful). The scripts avoid `docker kill`/`stop` on purpose, because

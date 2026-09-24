@@ -4,17 +4,20 @@ import io.agroal.api.AgroalDataSource;
 import io.github.damiangrudzien.outbox.stress.chaos.ChaosSettings;
 import io.github.damiangrudzien.outbox.stress.load.LoadGenerator;
 import io.github.damiangrudzien.outbox.stress.load.LoadProfile;
+import io.github.damiangrudzien.outbox.stress.verify.DeadEventRequeuer;
 import io.github.damiangrudzien.outbox.stress.verify.ReportService;
 import io.github.damiangrudzien.outbox.stress.verify.StressReport;
 import io.quarkus.runtime.Quarkus;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
+import jakarta.ws.rs.DefaultValue;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
@@ -42,6 +45,9 @@ public class StressResource {
 
     @Inject
     AgroalDataSource dataSource;
+
+    @Inject
+    DeadEventRequeuer requeuer;
 
     @POST
     @Path("/load")
@@ -89,6 +95,18 @@ public class StressResource {
     }
 
     /**
+     * Marks every DEAD event as fixed (poison events are let through on this replica from now on)
+     * and, unless {@code requeue=false}, requeues it through the library's
+     * {@code JdbcOutboxRepository.requeueDeadEvent}.
+     */
+    @POST
+    @Path("/dead/requeue")
+    @Consumes(MediaType.WILDCARD)
+    public DeadEventRequeuer.Result requeueDead(@QueryParam("requeue") @DefaultValue("true") boolean requeue) {
+        return requeuer.requeueAll(requeue);
+    }
+
+    /**
      * Kills this replica on the spot, like SIGKILL / OOM-kill / pulled power: no shutdown hooks,
      * so its outbox leases are NOT released and must expire before another replica recovers
      * them. An endpoint rather than {@code docker kill}, so crash scenarios work the same on
@@ -96,6 +114,7 @@ public class StressResource {
      */
     @POST
     @Path("/crash")
+    @Consumes(MediaType.WILDCARD)
     public Response crash() {
         new Thread(() -> {
             sleepQuietly(200);
@@ -110,6 +129,7 @@ public class StressResource {
      */
     @POST
     @Path("/shutdown")
+    @Consumes(MediaType.WILDCARD)
     public Response shutdown() {
         new Thread(() -> {
             sleepQuietly(200);
@@ -132,6 +152,7 @@ public class StressResource {
      */
     @POST
     @Path("/reset")
+    @Consumes(MediaType.WILDCARD)
     public Response reset() throws SQLException {
         if (loadGenerator.status().running()) {
             throw new WebApplicationException("Stop the load run first", Response.Status.CONFLICT);

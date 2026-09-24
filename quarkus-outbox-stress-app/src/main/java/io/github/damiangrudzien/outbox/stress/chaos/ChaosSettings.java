@@ -2,6 +2,10 @@ package io.github.damiangrudzien.outbox.stress.chaos;
 
 import jakarta.enterprise.context.ApplicationScoped;
 
+import java.util.Collection;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
 /**
  * Runtime-adjustable fault injection for {@link ChaosPublisherDecorator}. Per replica - the
  * scenario scripts set it on every replica.
@@ -29,11 +33,22 @@ public class ChaosSettings {
 
     private volatile Settings current = Settings.NONE;
 
+    // Poison events an "operator" has fixed (see POST /stress/dead/requeue): let through from now on.
+    private final Set<String> curedEventIds = ConcurrentHashMap.newKeySet();
+
     public Settings get() {
         return current;
     }
 
     public void set(Settings settings) {
         current = settings;
+    }
+
+    public void cure(Collection<String> eventIds) {
+        curedEventIds.addAll(eventIds);
+    }
+
+    public boolean isCured(String eventId) {
+        return curedEventIds.contains(eventId);
     }
 }

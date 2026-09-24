@@ -50,10 +50,20 @@ public class ReportService {
             long publishedLastMinute = count(c,
                     "SELECT count(*) FROM outbox_events WHERE status = 'PUBLISHED' AND published_at > ?",
                     Timestamp.from(now.minusSeconds(60)));
-            long deadLetters = count(c, "SELECT count(*) FROM dead_letter");
+            long blockedBehindDead = count(c, """
+                    SELECT count(*) FROM outbox_events o
+                    WHERE o.status IN ('PENDING', 'FAILED')
+                      AND EXISTS (SELECT 1 FROM outbox_events d
+                                  WHERE d.aggregate_id = o.aggregate_id AND d.aggregate_type = o.aggregate_type
+                                    AND d.status = 'DEAD')
+                    """);
+            long deadWithoutNotification = count(c, """
+                    SELECT count(*) FROM outbox_events o
+                    WHERE o.status = 'DEAD' AND NOT EXISTS (SELECT 1 FROM dead_letter d WHERE d.event_id = o.id)
+                    """);
 
             StressReport.Outbox outbox = new StressReport.Outbox(byStatus, oldestAge, publishedLastMinute / 60.0,
-                    byStatus.get("DEAD"), deadLetters);
+                    byStatus.get("DEAD"), blockedBehindDead, deadWithoutNotification);
 
             StressReport.Atomicity atomicity = new StressReport.Atomicity(
                     count(c, "SELECT coalesce(sum(event_seq), 0) FROM shop_order"),
@@ -88,7 +98,9 @@ public class ReportService {
 
             StressReport.Latency latency = latency(c);
 
-            boolean drained = byStatus.get("PENDING") + byStatus.get("PROCESSING") + byStatus.get("FAILED") == 0;
+            // Rows held back behind a DEAD event are waiting for an operator, not for the outbox.
+            boolean drained = byStatus.get("PENDING") + byStatus.get("PROCESSING") + byStatus.get("FAILED")
+                    - blockedBehindDead == 0;
             List<String> failures = new ArrayList<>();
             List<String> warnings = new ArrayList<>();
             evaluate(atomicity, delivery, outbox, drained, failures, warnings);
@@ -121,9 +133,13 @@ public class ReportService {
         if (d.orderingViolations() > 0) {
             failures.add(d.orderingViolations() + " per-aggregate ordering violation(s)");
         }
-        if (drained && o.deadRows() != o.deadLettersRecorded()) {
-            warnings.add(o.deadRows() + " DEAD row(s) but " + o.deadLettersRecorded()
-                    + " OutboxDeadEvent notification(s) recorded (the async notification is best-effort)");
+        if (drained && o.deadWithoutNotification() > 0) {
+            warnings.add(o.deadWithoutNotification()
+                    + " DEAD row(s) without a recorded OutboxDeadEvent (the async notification is best-effort)");
+        }
+        if (o.blockedBehindDead() > 0) {
+            warnings.add(o.blockedBehindDead() + " event(s) held back behind a DEAD event of the same aggregate"
+                    + " (requeue it: POST /stress/dead/requeue)");
         }
         if (d.duplicatedEvents() > 0) {
             warnings.add(d.duplicatedEvents() + " event(s) delivered more than once (allowed: at-least-once)");

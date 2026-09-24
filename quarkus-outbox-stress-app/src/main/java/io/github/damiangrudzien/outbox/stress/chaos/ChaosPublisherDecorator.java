@@ -36,7 +36,7 @@ public abstract class ChaosPublisherDecorator implements OutboxEventPublisher {
         ChaosSettings.Settings settings = chaos.get();
         ThreadLocalRandom random = ThreadLocalRandom.current();
 
-        if ("true".equals(event.getHeaders().get(DomainEventPublisher.HEADER_POISON))) {
+        if ("true".equals(event.getHeaders().get(DomainEventPublisher.HEADER_POISON)) && !chaos.isCured(event.getId())) {
             return CompletableFuture.failedFuture(new OutboxPublishException("chaos: poison event " + event.getId()));
         }
         if (random.nextDouble() < settings.failureRate()) {

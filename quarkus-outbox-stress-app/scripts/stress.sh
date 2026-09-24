@@ -118,10 +118,26 @@ report() {
   curl -fsS "$REPORT_URL" | jq '{verdict, failures, warnings, drained, outbox, atomicity, delivery, latency}'
 }
 
+# With outbox.ordering.dead-blocks-aggregate=true (the default) later events of an aggregate
+# with a DEAD event stay PENDING until an operator requeues it. Play that operator: cure the
+# DEAD events on every replica, requeue them once, and let them drain too - the verifier then
+# checks each requeued event still arrives before the events it was blocking.
+requeue_dead() { # requeue_dead SCENARIO_NAME
+  local before
+  before="$(curl -fsS "$REPORT_URL" | jq -c '{dead: .outbox.deadRows, blockedBehindDead: .outbox.blockedBehindDead}')"
+  echo "$before" > "$MODULE_DIR/target/stress-dead-$1.json"
+  if echo "$before" | jq -e '.dead == 0' > /dev/null; then return; fi
+  log "Before requeue: $before - curing and requeuing DEAD events"
+  each_app POST '/stress/dead/requeue?requeue=false'
+  curl -fsS -X POST http://localhost:8081/stress/dead/requeue; echo
+  wait_for_drain
+}
+
 finish() { # finish SCENARIO_NAME
   wait_for_load
   no_chaos
   wait_for_drain
+  requeue_dead "$1"
   log "Report after scenario: $1"
   report | tee "$MODULE_DIR/target/stress-report-$1.json"
   jq -e '.verdict == "PASS"' "$MODULE_DIR/target/stress-report-$1.json" > /dev/null
@@ -173,7 +189,10 @@ poison() {
   reset; no_chaos
   load "$RATE" "$DURATION" '"poisonRate": 0.01'
   finish poison
-  curl -fsS "$REPORT_URL" | jq -e '.outbox.deadRows > 0' > /dev/null || { echo "  ! expected DEAD events"; return 1; }
+  jq -e '.dead > 0 and .blockedBehindDead > 0' "$MODULE_DIR/target/stress-dead-poison.json" > /dev/null \
+    || { echo "  ! expected DEAD events blocking later events of their orders"; return 1; }
+  jq -e '.outbox.deadRows == 0' "$MODULE_DIR/target/stress-report-poison.json" > /dev/null \
+    || { echo "  ! DEAD events left after requeue"; return 1; }
 }
 
 slow_broker() {

@@ -18,8 +18,15 @@ public record StressReport(
         Delivery delivery,
         Latency latency) {
 
+    /**
+     * @param blockedBehindDead PENDING/FAILED rows of an aggregate that has a DEAD event: held back
+     *                          on purpose by {@code outbox.ordering.dead-blocks-aggregate=true}
+     *                          until the DEAD event is requeued
+     * @param deadWithoutNotification DEAD rows for which no {@code OutboxDeadEvent} was recorded
+     */
     public record Outbox(Map<String, Long> rowsByStatus, double oldestUndeliveredAgeSeconds,
-                         double publishedPerSecondLastMinute, long deadRows, long deadLettersRecorded) {
+                         double publishedPerSecondLastMinute, long deadRows, long blockedBehindDead,
+                         long deadWithoutNotification) {
     }
 
     /** Each business mutation writes exactly one outbox row, so the two sums must match. */
