@@ -6,12 +6,15 @@
 #   ./scripts/stress.sh all                run every scenario below, one after another
 #   ./scripts/stress.sh <scenario>         steady | flaky-broker | kafka-outage | instance-crash
 #                                          | poison | slow-broker | hot-aggregates
+#                                          | hot-aggregates-heavy | hot-aggregates-chaos
 #   ./scripts/stress.sh load <rate/s per replica> <seconds> [extra JSON fields]
 #   ./scripts/stress.sh chaos <failureRate> <ackLossRate> <extraLatencyMs>
 #   ./scripts/stress.sh report | status | reset | down
 #
 # Tunables (env): RATE (default 300 tx/s per replica), DURATION (default 60 s),
-#                 DRAIN_TIMEOUT (default 600 s).
+#                 DRAIN_TIMEOUT (default 600 s), HOT_RATE (default 100 tx/s per replica, the
+#                 hot-aggregates-heavy/-chaos load). Library knobs for `up`: DRAIN (drain-max-duration,
+#                 default PT5S) and MAX_EVENTS_PER_AGGREGATE (default 1) - see docker-compose.yml.
 set -euo pipefail
 
 MODULE_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -22,6 +25,7 @@ declare -A PORTS=([app-1]=8081 [app-2]=8082 [app-3]=8083)
 RATE="${RATE:-300}"
 DURATION="${DURATION:-60}"
 DRAIN_TIMEOUT="${DRAIN_TIMEOUT:-600}"
+HOT_RATE="${HOT_RATE:-100}"
 REPORT_URL="http://localhost:8081/stress/report"
 
 log() { printf '\n\033[1;34m[%s] %s\033[0m\n' "$(date +%H:%M:%S)" "$*"; }
@@ -214,6 +218,24 @@ hot_aggregates() {
   DRAIN_TIMEOUT=$((DRAIN_TIMEOUT > 900 ? DRAIN_TIMEOUT : 900)) finish hot-aggregates
 }
 
+# Hot aggregates at a rate well above one event per aggregate per claim cycle (~54 events/s
+# per SKU at the default HOT_RATE): with chains of one, the per-SKU backlog grows for the whole
+# load; with MAX_EVENTS_PER_AGGREGATE > 1 a cycle can take a run of each SKU's events at once.
+hot_aggregates_heavy() {
+  reset; no_chaos
+  load "$HOT_RATE" "$DURATION" '"inventoryShare": 0.9, "hotSkus": 5'
+  DRAIN_TIMEOUT=$((DRAIN_TIMEOUT > 900 ? DRAIN_TIMEOUT : 900)) finish hot-aggregates-heavy
+}
+
+# Same load with publish failures and lost acks, so chains are regularly cut short mid-way:
+# failed events go FAILED, their never-sent tails back to PENDING - ordering must still hold.
+hot_aggregates_chaos() {
+  reset
+  chaos 0.1 0.03 0
+  load "$HOT_RATE" "$DURATION" '"inventoryShare": 0.9, "hotSkus": 5, "rollbackRate": 0.05'
+  DRAIN_TIMEOUT=$((DRAIN_TIMEOUT > 900 ? DRAIN_TIMEOUT : 900)) finish hot-aggregates-chaos
+}
+
 all() {
   local failed=() s
   for s in steady flaky_broker kafka_outage instance_crash poison slow_broker hot_aggregates; do
@@ -232,5 +254,7 @@ case "$cmd" in
   instance-crash) instance_crash ;;
   slow-broker) slow_broker ;;
   hot-aggregates) hot_aggregates ;;
+  hot-aggregates-heavy) hot_aggregates_heavy ;;
+  hot-aggregates-chaos) hot_aggregates_chaos ;;
   *) sed -n '2,15p' "$0" ;;
 esac

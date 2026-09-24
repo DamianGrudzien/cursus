@@ -20,6 +20,10 @@ x-app: &app
     KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     VERIFIER_ENABLED: "false"
     DB_POOL_MAX_SIZE: "40"
+    # Overridable per run: DRAIN=PT0S disables the drain loop, MAX_EVENTS_PER_AGGREGATE
+    # sets outbox.ordering.max-events-per-aggregate (chain length).
+    OUTBOX_POLLING_DRAIN_MAX_DURATION: ${DRAIN:-PT5S}
+    OUTBOX_ORDERING_MAX_EVENTS_PER_AGGREGATE: ${MAX_EVENTS_PER_AGGREGATE:-1}
   restart: "no"
   healthcheck:
     test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/localhost/8080 && printf \"GET /q/health/ready HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q UP <&3'"]
