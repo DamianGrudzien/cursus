@@ -282,11 +282,12 @@ class JdbcOutboxRepositoryTestIT {
     }
 
     /**
-     * Ties on created_at are broken by id — in the claim's tail query and in loadByIds() alike —
-     * so the order the processor publishes a chain in is the same order the claim picked it in.
+     * Identical created_at values don't matter for ordering anymore: a chain comes back in
+     * insertion (seq) order — in the claim's tail query and in loadByIds() alike — so the
+     * processor publishes it in the same order the claim picked it in.
      */
     @Test
-    void givenChainEventsWithIdenticalCreatedAt_whenClaimed_thenTheyComeBackOrderedById() {
+    void givenChainEventsWithIdenticalCreatedAt_whenClaimed_thenTheyComeBackInInsertionOrder() {
         String aggregateId = UUID.randomUUID().toString();
         Instant sameInstant = Instant.now().minusSeconds(60);
         for (String id : List.of("T-c", "T-a", "T-d", "T-b")) {
@@ -298,7 +299,7 @@ class JdbcOutboxRepositoryTestIT {
                 .map(OutboxEvent::getId)
                 .toList();
 
-        Assertions.assertEquals(List.of("T-a", "T-b", "T-c", "T-d"), claimed);
+        Assertions.assertEquals(List.of("T-c", "T-a", "T-d", "T-b"), claimed);
     }
 
     /**
@@ -386,18 +387,63 @@ class JdbcOutboxRepositoryTestIT {
         }
     }
 
-    /** Auto-create must produce the same aggregate-order index the V6 migration adds. */
+    /** Auto-create must produce the same aggregate-seq index the V7 migration adds. */
     @Test
-    void givenAutoCreatedTable_thenAggregateOrderIndexExists() throws SQLException {
+    void givenAutoCreatedTable_thenAggregateSeqIndexExists() throws SQLException {
         try (Connection connection = dataSource.getConnection();
              PreparedStatement ps = connection.prepareStatement(
                      "SELECT indexdef FROM pg_indexes WHERE tablename = 'outbox_events' "
-                             + "AND indexname = 'idx_outbox_aggregate_order'");
+                             + "AND indexname = 'idx_outbox_aggregate_seq'");
              ResultSet rs = ps.executeQuery()) {
-            Assertions.assertTrue(rs.next(), "idx_outbox_aggregate_order is missing");
-            Assertions.assertTrue(rs.getString(1).contains("(aggregate_id, status, created_at, id)"),
+            Assertions.assertTrue(rs.next(), "idx_outbox_aggregate_seq is missing");
+            Assertions.assertTrue(rs.getString(1).contains("(aggregate_id, status, seq)"),
                     "Unexpected index definition: " + rs.getString(1));
         }
+    }
+
+    /**
+     * A table auto-created by a version without seq must be upgraded in place by
+     * createTableIfNotExists(): existing rows numbered in their old (created_at, id) order, and
+     * new inserts continuing above them.
+     */
+    @Test
+    void givenTableWithoutSeqColumn_whenAutoCreateRuns_thenSeqIsAddedInOldOrderAndKeepsIncrementing()
+            throws SQLException {
+        try (Connection connection = dataSource.getConnection();
+             Statement stmt = connection.createStatement()) {
+            stmt.execute("TRUNCATE TABLE outbox_events");
+            stmt.execute("ALTER TABLE outbox_events DROP COLUMN seq");
+        }
+        String aggregateId = UUID.randomUUID().toString();
+        Instant now = Instant.now();
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement ps = connection.prepareStatement(
+                     "INSERT INTO outbox_events (id, event_type, aggregate_type, aggregate_id, payload, status, created_at) "
+                             + "VALUES (?, 'E', 'A', ?, '{}', 'PENDING', ?)")) {
+            // Inserted in reverse: the upgrade must number by created_at, like the old order.
+            for (int i = 3; i >= 1; i--) {
+                ps.setString(1, "UP-" + i);
+                ps.setString(2, aggregateId);
+                ps.setTimestamp(3, Timestamp.from(now.plusSeconds(i)), Calendar.getInstance(TimeZone.getTimeZone("UTC")));
+                ps.executeUpdate();
+            }
+        }
+
+        jdbcOutboxRepository.createTableIfNotExists();
+        jdbcOutboxRepository.save(buildPendingEvent("UP-4", aggregateId, now));
+
+        List<String> bySeq = new ArrayList<>();
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement ps = connection.prepareStatement(
+                     "SELECT id FROM outbox_events WHERE aggregate_id = ? ORDER BY seq");) {
+            ps.setString(1, aggregateId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    bySeq.add(rs.getString(1));
+                }
+            }
+        }
+        Assertions.assertEquals(List.of("UP-1", "UP-2", "UP-3", "UP-4"), bySeq);
     }
 
     private String currentStatus(String id) throws SQLException {
@@ -414,15 +460,38 @@ class JdbcOutboxRepositoryTestIT {
     void givenThreeEventsOfSameAggregate_whenClaimingPendingBatch_thenOnlyEarliestIsClaimed() throws SQLException {
         String aggregateId = UUID.randomUUID().toString();
 
-        jdbcOutboxRepository.save(buildPendingEvent("A", aggregateId, Instant.now().plusSeconds(120)));
+        jdbcOutboxRepository.save(buildPendingEvent("A", aggregateId, Instant.now()));
         jdbcOutboxRepository.save(buildPendingEvent("B", aggregateId, Instant.now()));
-        jdbcOutboxRepository.save(buildPendingEvent("C", aggregateId, Instant.now().plusSeconds(60)));
+        jdbcOutboxRepository.save(buildPendingEvent("C", aggregateId, Instant.now()));
 
         List<String> pendingBatch = claimEventTestHelper.getIdsInBatch(15);
 
-        Assertions.assertTrue(pendingBatch.contains("B"));
-        Assertions.assertFalse(pendingBatch.contains("A"));
+        Assertions.assertTrue(pendingBatch.contains("A"));
+        Assertions.assertFalse(pendingBatch.contains("B"));
         Assertions.assertFalse(pendingBatch.contains("C"));
+    }
+
+    /**
+     * An aggregate's order is its insertion order (the database-assigned seq column),
+     * not created_at — which comes from the application's clock and can be skewed between
+     * instances or set by the caller. Here the first-inserted event carries the latest createdAt,
+     * as if written by an instance whose clock runs ahead; it must still be claimed first, and
+     * chains must follow insertion order too.
+     */
+    @Test
+    void givenCreatedAtContradictsInsertionOrder_whenClaiming_thenInsertionOrderWins() {
+        String aggregateId = UUID.randomUUID().toString();
+        Instant now = Instant.now();
+        jdbcOutboxRepository.save(buildPendingEvent("SKEW-1", aggregateId, now.plusSeconds(300)));
+        jdbcOutboxRepository.save(buildPendingEvent("SKEW-2", aggregateId, now.minusSeconds(300)));
+        jdbcOutboxRepository.save(buildPendingEvent("SKEW-3", aggregateId, now));
+
+        List<String> chain = claimEventTestHelper.claimChains(EVENTS_COUNT + 3, 10).stream()
+                .filter(event -> aggregateId.equals(event.getAggregateId()))
+                .map(OutboxEvent::getId)
+                .toList();
+
+        Assertions.assertEquals(List.of("SKEW-1", "SKEW-2", "SKEW-3"), chain);
     }
 
     /**
@@ -456,22 +525,22 @@ class JdbcOutboxRepositoryTestIT {
     void givenEarliestEventOfAggregatePublished_whenClaimingPendingBatchAgain_thenNextEarliestIsClaimed() throws SQLException {
         String aggregateId = UUID.randomUUID().toString();
 
-        OutboxEvent eventA = buildPendingEvent("A", aggregateId, Instant.now().plusSeconds(120));
+        OutboxEvent eventA = buildPendingEvent("A", aggregateId, Instant.now());
         OutboxEvent eventB = buildPendingEvent("B", aggregateId, Instant.now());
-        OutboxEvent eventC = buildPendingEvent("C", aggregateId, Instant.now().plusSeconds(60));
+        OutboxEvent eventC = buildPendingEvent("C", aggregateId, Instant.now());
         jdbcOutboxRepository.save(eventA);
         jdbcOutboxRepository.save(eventB);
         jdbcOutboxRepository.save(eventC);
 
-        claimEventTestHelper.getIdsInBatch(15); // claims B, moves it to PROCESSING
+        claimEventTestHelper.getIdsInBatch(15); // claims A, moves it to PROCESSING
 
-        eventB.markPublished();
-        jdbcOutboxRepository.update(eventB);
+        eventA.markPublished();
+        jdbcOutboxRepository.update(eventA);
 
         List<String> nextBatch = claimEventTestHelper.getIdsInBatch(15);
 
-        Assertions.assertTrue(nextBatch.contains("C"));
-        Assertions.assertFalse(nextBatch.contains("A"));
+        Assertions.assertTrue(nextBatch.contains("B"));
+        Assertions.assertFalse(nextBatch.contains("C"));
     }
 
     @Test

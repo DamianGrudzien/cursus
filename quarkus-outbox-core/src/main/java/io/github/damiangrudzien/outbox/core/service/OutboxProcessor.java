@@ -281,8 +281,8 @@ public class OutboxProcessor {
     }
 
     // Keeps the claim's order both across chains (first-seen aggregate first) and within each
-    // chain — the repository returns events ordered by (createdAt, id), which within one
-    // aggregate is exactly its delivery order.
+    // chain — the repository returns each aggregate's events in its insertion order (see
+    // OutboxRepository.findPendingEvents(int, int)), which is exactly its delivery order.
     private static List<Chain> groupIntoChains(List<OutboxEvent> events) {
         Map<String, List<OutboxEvent>> byAggregate = new LinkedHashMap<>();
         for (OutboxEvent event : events) {

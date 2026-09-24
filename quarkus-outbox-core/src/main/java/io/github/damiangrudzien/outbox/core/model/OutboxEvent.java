@@ -71,7 +71,13 @@ public class OutboxEvent {
     private final Map<String, String> headers = Map.of();
 
     /**
-     * Timestamp when the event was created.
+     * Timestamp when the event was created, from the application's clock.
+     * <p>
+     * Metadata only as far as ordering is concerned: the order of one aggregate's events is their
+     * insertion order (the JDBC repository's database-assigned {@code seq} column), so clock skew
+     * between instances, or a caller-supplied value, can't reorder an aggregate's delivery. It
+     * still decides which aggregates a claim serves first, and drives latency metrics and cleanup
+     * of DEAD events.
      */
     @Builder.Default
     private final Instant createdAt = Instant.now();

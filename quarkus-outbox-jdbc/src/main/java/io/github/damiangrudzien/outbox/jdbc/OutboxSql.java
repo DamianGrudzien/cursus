@@ -22,23 +22,30 @@ final class OutboxSql {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
-    // The NOT EXISTS / earliest-per-aggregate predicates below guarantee that at most one
-    // event per aggregate_id is ever claimable cluster-wide at a time: NOT EXISTS blocks an
-    // aggregate that already has an event PROCESSING (possibly on another instance) or FAILED
-    // (still waiting for its retry — otherwise a newer PENDING event of the same aggregate
-    // could jump ahead of it, reordering delivery), and the "o.id = earliest eligible id"
-    // check stops a single instance from claiming more than one PENDING/FAILED row of the same
-    // aggregate in the very same batch. This matches on the earliest row's id (via
-    // ORDER BY created_at, id LIMIT 1), not on created_at's value directly: two events for the
-    // same aggregate can legitimately share the same created_at (e.g. inserted within the same
-    // millisecond, or coarser — MySQL's plain TIMESTAMP/DATETIME truncate to whole seconds
-    // without an explicit fractional-seconds precision), and matching by value would let both
-    // satisfy the predicate and be claimed together, violating the one-per-aggregate guarantee.
-    // "id ASC" as the tie-breaker doesn't need to reflect true insertion order — ties are, by
-    // definition, indistinguishable at the clock's resolution — it only needs to pick exactly
-    // one row deterministically. Window functions (ROW_NUMBER() OVER ...) would express this
-    // more naturally but PostgreSQL rejects them combined with FOR UPDATE in the same query, so
-    // this uses correlated subqueries instead.
+    // The two NOT EXISTS predicates below guarantee that at most one event per aggregate_id is
+    // ever claimable cluster-wide at a time: the first blocks an aggregate that already has an
+    // event PROCESSING (possibly on another instance) or FAILED (still waiting for its retry —
+    // otherwise a newer PENDING event of the same aggregate could jump ahead of it, reordering
+    // delivery); the second admits only the aggregate's earliest PENDING row, so one claim never
+    // takes two rows of the same aggregate (chains add those deliberately, see
+    // LOCK_PENDING_TAIL_SQL).
+    //
+    // "Earliest" is by seq, a database-assigned, auto-incremented column (Flyway V7 / Liquibase
+    // 0007), not by created_at: created_at comes from the application's clock and can be skewed
+    // between instances or set by the caller, which would reorder an aggregate's events. seq reflects insertion order, which within one aggregate equals commit order as long
+    // as the application serializes writes per aggregate (e.g. by locking the aggregate row in the
+    // same transaction) — the same assumption Debezium's outbox router makes. seq is unique, so
+    // there are no ties to break. created_at is still what orders aggregates against each other
+    // (the outer ORDER BY, served by idx_outbox_status_created): that only decides which
+    // aggregates get batch slots first, never the order within one aggregate.
+    //
+    // "No earlier PENDING row" (NOT EXISTS ... e3.seq < o.seq) instead of "o.id = (SELECT the
+    // earliest id ... LIMIT 1)": equivalent, but PostgreSQL estimates the equality-with-subquery
+    // form as very selective and then scans and sorts every PENDING row before applying LIMIT
+    // (128 ms at 20k PENDING in a 1M-row table), whereas the anti-join form lets it walk
+    // idx_outbox_status_created in order and stop at LIMIT (6.5 ms, same data). Window functions
+    // (ROW_NUMBER() OVER ...) are not an option: PostgreSQL rejects them combined with FOR UPDATE.
+    //
     // Two variants, selected once at construction time by JdbcOutboxRepository based on
     // outbox.ordering.dead-blocks-aggregate: the DEAD-blocking one adds 'DEAD' to the NOT EXISTS
     // status list so a permanently-failed event keeps blocking its aggregate (preserving ordering
@@ -53,12 +60,11 @@ final class OutboxSql {
                   WHERE e2.aggregate_id = o.aggregate_id
                     AND e2.status IN ('PROCESSING', 'FAILED', 'DEAD')
               )
-              AND o.id = (
-                  SELECT e3.id FROM outbox_events e3
+              AND NOT EXISTS (
+                  SELECT 1 FROM outbox_events e3
                   WHERE e3.aggregate_id = o.aggregate_id
                     AND e3.status = 'PENDING'
-                  ORDER BY e3.created_at ASC, e3.id ASC
-                  LIMIT 1
+                    AND e3.seq < o.seq
               )
             ORDER BY created_at ASC
             LIMIT ?
@@ -73,12 +79,11 @@ final class OutboxSql {
                   WHERE e2.aggregate_id = o.aggregate_id
                     AND e2.status IN ('PROCESSING', 'FAILED')
               )
-              AND o.id = (
-                  SELECT e3.id FROM outbox_events e3
+              AND NOT EXISTS (
+                  SELECT 1 FROM outbox_events e3
                   WHERE e3.aggregate_id = o.aggregate_id
                     AND e3.status = 'PENDING'
-                  ORDER BY e3.created_at ASC, e3.id ASC
-                  LIMIT 1
+                    AND e3.seq < o.seq
               )
             ORDER BY created_at ASC
             LIMIT ?
@@ -101,7 +106,7 @@ final class OutboxSql {
                     AND e3.status = 'FAILED'
                     AND e3.retry_count < ?
                     AND e3.next_retry_at <= ?
-                  ORDER BY e3.created_at ASC, e3.id ASC
+                  ORDER BY e3.seq ASC
                   LIMIT 1
               )
             ORDER BY created_at ASC
@@ -125,7 +130,7 @@ final class OutboxSql {
                     AND e3.status = 'FAILED'
                     AND e3.retry_count < ?
                     AND e3.next_retry_at <= ?
-                  ORDER BY e3.created_at ASC, e3.id ASC
+                  ORDER BY e3.seq ASC
                   LIMIT 1
               )
             ORDER BY created_at ASC
@@ -150,7 +155,7 @@ final class OutboxSql {
             throw new IllegalStateException("Unexpected claim query shape: " + lockPendingSql);
         }
         return """
-                SELECT o.id, o.aggregate_id, o.created_at,
+                SELECT o.id, o.aggregate_id, o.seq,
                        EXISTS (
                            SELECT 1 FROM outbox_events t
                            WHERE t.aggregate_id = o.aggregate_id
@@ -161,7 +166,7 @@ final class OutboxSql {
     }
 
     // Chain claiming, step 2 (per head with has_tail): the next PENDING events of the head's
-    // aggregate after the head, in the same (created_at, id) order the head was picked by, up to
+    // aggregate after the head, in the same seq order the head was picked by, up to
     // the chain's remaining length. SKIP LOCKED can leave a gap (e.g. MySQL next-key locks held
     // by another instance's scan), and a gap would let a later event be published before the
     // skipped one — so JdbcOutboxRepository runs this twice, locking and then plain
@@ -172,8 +177,8 @@ final class OutboxSql {
             SELECT id FROM outbox_events
             WHERE aggregate_id = ?
               AND status = 'PENDING'
-              AND (created_at > ? OR (created_at = ? AND id > ?))
-            ORDER BY created_at ASC, id ASC
+              AND seq > ?
+            ORDER BY seq ASC
             LIMIT ?
             FOR UPDATE SKIP LOCKED
             """;
@@ -182,8 +187,8 @@ final class OutboxSql {
             SELECT id FROM outbox_events
             WHERE aggregate_id = ?
               AND status = 'PENDING'
-              AND (created_at > ? OR (created_at = ? AND id > ?))
-            ORDER BY created_at ASC, id ASC
+              AND seq > ?
+            ORDER BY seq ASC
             LIMIT ?
             """;
 
@@ -235,12 +240,9 @@ final class OutboxSql {
             SELECT COUNT(*) FROM outbox_events WHERE status = ?
             """;
 
-    // "id ASC" as the tiebreaker, matching the claim queries' own earliest-per-aggregate order:
-    // with chains (outbox.ordering.max-events-per-aggregate > 1) two claimed events of one
-    // aggregate can share created_at, and OutboxProcessor publishes a chain in exactly the order
-    // loadByIds() returns it — so this must be the same total order the claim used, not just
-    // created_at.
-    static final String ORDER_BY_CREATED_AT_SUFFIX = " ORDER BY created_at ASC, id ASC";
+    // Same per-aggregate order as the claim queries (seq): OutboxProcessor publishes a chain
+    // (outbox.ordering.max-events-per-aggregate > 1) in exactly the order loadByIds() returns it.
+    static final String ORDER_BY_SEQ_SUFFIX = " ORDER BY seq ASC";
 
     // The "locked_by" guard is load-bearing: without it, an instance whose lease expired
     // mid-publish (slow broker, GC pause) could finish AFTER recoverStaleLocks() already
@@ -377,9 +379,46 @@ final class OutboxSql {
                 published_at   TIMESTAMP(3),
                 locked_until   TIMESTAMP(3),
                 locked_by      VARCHAR(255),
-                next_retry_at  TIMESTAMP(3)
+                next_retry_at  TIMESTAMP(3),
+                seq            {SEQ_COLUMN}
             )
             """;
+
+    // The only non-portable part of CREATE_TABLE_SQL: an auto-incremented, unique seq column.
+    // MySQL/MariaDB only have AUTO_INCREMENT (which must be a key, hence UNIQUE); PostgreSQL 10+
+    // (and other databases following the SQL standard) have identity columns.
+    static final String SEQ_COLUMN_MYSQL = "BIGINT NOT NULL AUTO_INCREMENT UNIQUE";
+    static final String SEQ_COLUMN_STANDARD = "BIGINT GENERATED BY DEFAULT AS IDENTITY UNIQUE";
+
+    static String createTableSql(boolean mysql) {
+        return CREATE_TABLE_SQL.replace("{SEQ_COLUMN}", mysql ? SEQ_COLUMN_MYSQL : SEQ_COLUMN_STANDARD);
+    }
+
+    // Upgrade path for tables auto-created before seq existed (same steps as Flyway V7): add the
+    // column, number existing rows in their old (created_at, id) order so in-flight PENDING
+    // backlogs keep their order, then make it auto-incrementing from there on.
+    static final String[] ADD_SEQ_COLUMN_POSTGRESQL = {
+            "ALTER TABLE outbox_events ADD COLUMN seq BIGINT",
+            """
+            UPDATE outbox_events o SET seq = r.rn
+            FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY created_at, id) AS rn FROM outbox_events) r
+            WHERE o.id = r.id
+            """,
+            "ALTER TABLE outbox_events ALTER COLUMN seq SET NOT NULL",
+            "ALTER TABLE outbox_events ADD CONSTRAINT uk_outbox_events_seq UNIQUE (seq)",
+            "ALTER TABLE outbox_events ALTER COLUMN seq ADD GENERATED BY DEFAULT AS IDENTITY",
+            "SELECT setval(pg_get_serial_sequence('outbox_events', 'seq'), COALESCE((SELECT MAX(seq) FROM outbox_events), 0) + 1, false)"
+    };
+
+    static final String[] ADD_SEQ_COLUMN_MYSQL = {
+            "ALTER TABLE outbox_events ADD COLUMN seq BIGINT NULL",
+            """
+            UPDATE outbox_events o
+            JOIN (SELECT id, ROW_NUMBER() OVER (ORDER BY created_at, id) AS rn FROM outbox_events) r ON o.id = r.id
+            SET o.seq = r.rn
+            """,
+            "ALTER TABLE outbox_events MODIFY seq BIGINT NOT NULL AUTO_INCREMENT, ADD UNIQUE KEY uk_outbox_events_seq (seq)"
+    };
 
     // No "IF NOT EXISTS": MySQL 8.x doesn't support it on CREATE INDEX (MariaDB-only extension;
     // see the MySQL Flyway V4 migration for the same issue). JdbcOutboxRepository.createTableIfNotExists()
@@ -420,17 +459,15 @@ final class OutboxSql {
             ON outbox_events(status, next_retry_at)
             """;
 
-    // Serves LOCK_PENDING_SQL_* / LOCK_FAILED_SQL_*'s earliest-per-aggregate subquery
-    // (WHERE aggregate_id = ? AND status = ? ORDER BY created_at, id LIMIT 1) straight off the
-    // index, instead of fetching and sorting every PENDING/FAILED row of that aggregate for each
-    // candidate — with idx_outbox_aggregate_status alone, that cost grows with a hot aggregate's
-    // backlog, and OutboxProcessor's drain loop pays it on every back-to-back claim. Its
-    // (aggregate_id, status) prefix also covers the NOT EXISTS subquery, which makes
-    // idx_outbox_aggregate_status redundant; that one is kept for now so existing schemas don't
-    // lose an index in the same release that adds its replacement. Same "IF NOT EXISTS" caveat as
-    // CREATE_INDEX_SQL above.
-    static final String CREATE_AGGREGATE_ORDER_INDEX_SQL = """
-            CREATE INDEX idx_outbox_aggregate_order
-            ON outbox_events(aggregate_id, status, created_at, id)
+    // Serves the per-aggregate predicates of every claim query straight off the index: the
+    // NOT EXISTS (... status IN (...)) blocker and the earlier-PENDING check (e3.seq < o.seq) on
+    // PENDING, the earliest-FAILED subquery (ORDER BY seq LIMIT 1), and the chain tail query
+    // (seq > ? ORDER BY seq). Replaces idx_outbox_aggregate_order (created_at, id) from V6, which
+    // stopped matching any query once ordering moved to seq; idx_outbox_aggregate_status (V4) is
+    // a prefix of this one and kept only so existing schemas don't lose an index in the same
+    // release. Same "IF NOT EXISTS" caveat as CREATE_INDEX_SQL above.
+    static final String CREATE_AGGREGATE_SEQ_INDEX_SQL = """
+            CREATE INDEX idx_outbox_aggregate_seq
+            ON outbox_events(aggregate_id, status, seq)
             """;
 }

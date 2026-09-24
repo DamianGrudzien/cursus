@@ -64,8 +64,10 @@ public interface OutboxRepository {
      *
      * @param batchSize maximum number of events to return; implementations should treat
      *                  {@code batchSize <= 0} as "claim nothing" rather than throwing
-     * @return claimed pending events ordered by {@code createdAt} ascending, never containing
-     *         two events with the same {@code aggregateId}; empty if none are eligible
+     * @return claimed pending events, never containing two events with the same
+     *         {@code aggregateId}; empty if none are eligible. Which event of an aggregate is its
+     *         "earliest" must follow the aggregate's insertion order, not the application-supplied
+     *         {@code createdAt} (the built-in JDBC repository uses a database-assigned sequence)
      * @throws OutboxPersistenceException if the claim could not be performed
      */
     List<OutboxEvent> findPendingEvents(int batchSize);
@@ -87,8 +89,9 @@ public interface OutboxRepository {
      *
      * @param batchSize             maximum number of events to return in total
      * @param maxEventsPerAggregate maximum number of events of one aggregate to return
-     * @return claimed pending events ordered by {@code createdAt} ascending (ties broken by
-     *         {@code id}); empty if none are eligible
+     * @return claimed pending events; within one aggregate in its insertion (delivery) order,
+     *         which {@code OutboxProcessor} relies on to publish the chain in that order; empty
+     *         if none are eligible
      * @throws OutboxPersistenceException if the claim could not be performed
      */
     default List<OutboxEvent> findPendingEvents(int batchSize, int maxEventsPerAggregate) {
@@ -109,8 +112,8 @@ public interface OutboxRepository {
      * @param maxRetryCount events with {@code retryCount >= maxRetryCount} are excluded — those
      *                      are handled by {@code OutboxProcessor} transitioning them to
      *                      {@code DEAD} instead, not by being returned here
-     * @return claimed failed events ordered by {@code createdAt} ascending, never containing
-     *         two events with the same {@code aggregateId}; empty if none are eligible
+     * @return claimed failed events, never containing two events with the same
+     *         {@code aggregateId}; empty if none are eligible
      * @throws OutboxPersistenceException if the claim could not be performed
      */
     List<OutboxEvent> findFailedEvents(int batchSize, int maxRetryCount);

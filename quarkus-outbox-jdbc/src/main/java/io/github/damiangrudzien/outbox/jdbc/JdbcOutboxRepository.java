@@ -258,7 +258,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         heads.add(new ChainHead(rs.getString("id"), rs.getString("aggregate_id"),
-                                rs.getTimestamp("created_at", utcCalendar()), rs.getBoolean("has_tail")));
+                                rs.getLong("seq"), rs.getBoolean("has_tail")));
                     }
                 }
             }
@@ -297,7 +297,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         return loadByIds(claimedIds);
     }
 
-    private record ChainHead(String id, String aggregateId, Timestamp createdAt, boolean hasTail) {
+    private record ChainHead(String id, String aggregateId, long seq, boolean hasTail) {
     }
 
     // Longest common prefix of the locked and the plainly-visible tail: the locked list can only
@@ -325,10 +325,8 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         List<String> ids = new ArrayList<>();
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, head.aggregateId());
-            ps.setTimestamp(2, head.createdAt(), utcCalendar());
-            ps.setTimestamp(3, head.createdAt(), utcCalendar());
-            ps.setString(4, head.id());
-            ps.setInt(5, limit);
+            ps.setLong(2, head.seq());
+            ps.setInt(3, limit);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     ids.add(rs.getString("id"));
@@ -558,12 +556,14 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         try (Connection conn = dataSource.getConnection();
              Statement stmt = conn.createStatement()) {
 
-            stmt.execute(OutboxSql.CREATE_TABLE_SQL);
+            boolean mysql = isMySql(conn);
+            stmt.execute(OutboxSql.createTableSql(mysql));
+            addSeqColumnIfMissing(conn, mysql);
             createIndexIfMissing(conn, "idx_outbox_status_created", OutboxSql.CREATE_INDEX_SQL);
             createIndexIfMissing(conn, "idx_outbox_aggregate_status", OutboxSql.CREATE_AGGREGATE_INDEX_SQL);
             createIndexIfMissing(conn, "idx_outbox_published_at", OutboxSql.CREATE_PUBLISHED_AT_INDEX_SQL);
             createIndexIfMissing(conn, "idx_outbox_status_next_retry_at", OutboxSql.CREATE_NEXT_RETRY_AT_INDEX_SQL);
-            createIndexIfMissing(conn, "idx_outbox_aggregate_order", OutboxSql.CREATE_AGGREGATE_ORDER_INDEX_SQL);
+            createIndexIfMissing(conn, "idx_outbox_aggregate_seq", OutboxSql.CREATE_AGGREGATE_SEQ_INDEX_SQL);
             log.info("Outbox JDBC table initialized (instanceId={}).", instanceId);
 
         } catch (SQLException e) {
@@ -575,6 +575,31 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     // PostgreSQL/MariaDB extension MySQL 8.x rejects (see OutboxSql.CREATE_INDEX_SQL), so
     // CREATE_INDEX_SQL/CREATE_AGGREGATE_INDEX_SQL are plain, portable "CREATE INDEX" statements
     // and existence is checked here instead, uniformly across every supported dialect.
+    private static boolean isMySql(Connection conn) throws SQLException {
+        String product = conn.getMetaData().getDatabaseProductName().toLowerCase(java.util.Locale.ROOT);
+        return product.contains("mysql") || product.contains("mariadb");
+    }
+
+    // A table auto-created by a version without seq survives CREATE TABLE IF NOT EXISTS
+    // unchanged, and every claim query now needs seq — so upgrade it in place, with the same
+    // steps as the Flyway V7 migration (see OutboxSql.ADD_SEQ_COLUMN_*).
+    private void addSeqColumnIfMissing(Connection conn, boolean mysql) throws SQLException {
+        try (ResultSet rs = conn.getMetaData().getColumns(conn.getCatalog(), null, "outbox_events", null)) {
+            while (rs.next()) {
+                if ("seq".equalsIgnoreCase(rs.getString("COLUMN_NAME"))) {
+                    return;
+                }
+            }
+        }
+        log.warn("outbox_events has no seq column (created by an older version); adding it and " +
+                "numbering existing rows by (created_at, id).");
+        try (Statement stmt = conn.createStatement()) {
+            for (String sql : mysql ? OutboxSql.ADD_SEQ_COLUMN_MYSQL : OutboxSql.ADD_SEQ_COLUMN_POSTGRESQL) {
+                stmt.execute(sql);
+            }
+        }
+    }
+
     private void createIndexIfMissing(Connection conn, String indexName, String createIndexSql) throws SQLException {
         try (ResultSet rs = conn.getMetaData().getIndexInfo(conn.getCatalog(), null, "outbox_events", false, false)) {
             while (rs.next()) {
@@ -704,12 +729,12 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     }
 
     // A plain "IN (...)" does not guarantee row order, so the query re-applies
-    // ORDER BY created_at ASC, id ASC to preserve the ordering guarantee claimEvents() promises its
+    // ORDER BY seq ASC to preserve the ordering guarantee claimEvents() promises its
     // callers even though the ids were already claimed in that order.
     private List<OutboxEvent> loadByIds(List<String> ids) {
         if (ids.isEmpty()) return List.of();
 
-        String sql = OutboxSql.SELECT_BY_IDS_PREFIX + inPlaceholders(ids.size()) + ")" + OutboxSql.ORDER_BY_CREATED_AT_SUFFIX;
+        String sql = OutboxSql.SELECT_BY_IDS_PREFIX + inPlaceholders(ids.size()) + ")" + OutboxSql.ORDER_BY_SEQ_SUFFIX;
 
         List<OutboxEvent> events = new ArrayList<>();
         try (Connection conn = dataSource.getConnection();

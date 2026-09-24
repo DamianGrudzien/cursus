@@ -113,10 +113,10 @@ class EndToEndOutboxKafkaIT {
                     .aggregateType("Order")
                     .aggregateId(aggregateId)
                     .payload(String.valueOf(seq))
-                    // Explicit, strictly increasing createdAt: the claim orders an aggregate by
-                    // (created_at, id), and random-UUID ids would break same-millisecond ties
-                    // arbitrarily.
-                    .createdAt(base.plusMillis(seq))
+                    // Deliberately *decreasing* createdAt: an aggregate's order is its insertion
+                    // order (the seq column), never the application clock — so this must not
+                    // reverse the delivery order.
+                    .createdAt(base.minusMillis(seq))
                     .build());
         }
 
