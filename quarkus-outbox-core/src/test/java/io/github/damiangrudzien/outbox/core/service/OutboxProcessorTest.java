@@ -48,12 +48,12 @@ class OutboxProcessorTest {
     private OutboxProcessor newProcessor(OutboxRepositoryMock activeRepository) {
         OutboxProcessingTransactions transactions = new OutboxProcessingTransactions(
                 activeRepository, config, metrics, InstanceMocks.getLockRecoverable());
-        return new OutboxProcessor(activeRepository,
-                publisher,
+        return new OutboxProcessor(publisher,
                 config,
                 metrics,
                 InstanceMocks.getRecordingOutboxDeadEvent(deadEvents),
                 InstanceMocks.getStaleLockRelease(),
+                InstanceMocks.getStatsProviderUnsatisfied(),
                 transactions);
     }
 
@@ -138,12 +138,12 @@ class OutboxProcessorTest {
 
         OutboxProcessingTransactions transactions = new OutboxProcessingTransactions(
                 repository, configWithRetryDisabled, metrics, InstanceMocks.getLockRecoverable());
-        OutboxProcessor processor = new OutboxProcessor(repository,
-                publisher,
+        OutboxProcessor processor = new OutboxProcessor(publisher,
                 configWithRetryDisabled,
                 metrics,
                 InstanceMocks.getRecordingOutboxDeadEvent(deadEvents),
                 InstanceMocks.getStaleLockRelease(),
+                InstanceMocks.getStatsProviderUnsatisfied(),
                 transactions);
 
         repository.save(OutboxRepositoryMock.pendingEvent("A"));

@@ -80,6 +80,11 @@ public interface OutboxConfig {
      */
     Repository repository();
 
+    /**
+     * Metrics configuration.
+     */
+    Metrics metrics();
+
     interface Polling {
         /**
          * How often {@code OutboxProcessor}'s polling job runs (ISO-8601 duration), i.e. how
@@ -228,6 +233,19 @@ public interface OutboxConfig {
         @WithDefault("30")
         @WithName("dead-retention-days")
         int deadRetentionDays();
+
+        /**
+         * Maximum number of rows deleted per {@code DELETE} statement by the cleanup job.
+         * {@code OutboxProcessor} calls {@code OutboxRepository.deletePublishedOlderThan}/
+         * {@code deleteDeadOlderThan} repeatedly, once per batch, until a call deletes fewer than
+         * this many rows — each batch is its own short transaction, so a large backlog is cleaned
+         * up incrementally instead of one unbounded {@code DELETE} holding locks and generating
+         * replication/WAL volume for the entire backlog at once.
+         * Default: {@code 1000}
+         */
+        @WithDefault("1000")
+        @WithName("batch-size")
+        int batchSize();
 
         /**
          * Cron expression or interval for the cleanup job.
@@ -389,5 +407,21 @@ public interface OutboxConfig {
          */
         @WithDefault("jdbc")
         String type();
+    }
+
+    interface Metrics {
+        /**
+         * How often {@code OutboxProcessor} refreshes the {@code outbox.backlog.*} gauges
+         * (PENDING/FAILED/DEAD counts, oldest-PENDING age) via the optional
+         * {@code OutboxStatsProvider} SPI, as an ISO-8601 duration.
+         * <p>
+         * Deliberately its own schedule, not tied to {@code outbox.polling.interval}: computing
+         * these stats is a {@code GROUP BY} scan of the whole table, which doesn't need to run on
+         * every claim cycle the way claiming itself does.
+         * Default: {@code PT30S} (every 30 seconds)
+         */
+        @WithDefault("PT30S")
+        @WithName("stats-interval")
+        String statsInterval();
     }
 }

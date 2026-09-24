@@ -203,16 +203,48 @@ final class OutboxSql {
               AND status = 'DEAD'
             """;
 
-    static final String DELETE_PUBLISHED_SQL = """
+    // Deletes at most one batch (the innermost LIMIT ?), not every eligible row: an unbounded
+    // single-statement DELETE over a large backlog can hold locks and generate replication/WAL
+    // volume for far longer than a single batch would. JdbcOutboxRepository calls this repeatedly
+    // until a call deletes fewer than the batch size. The double-nested "IN (SELECT id FROM
+    // (SELECT id FROM ... LIMIT ?) AS batch)" form, not a direct "DELETE ... WHERE id IN (SELECT
+    // id FROM outbox_events WHERE ...)": MySQL rejects selecting from the same table a DELETE
+    // targets directly in a subquery ("You can't specify target table for update in FROM clause")
+    // unless it's wrapped in a derived table first, which is also valid, portable SQL on
+    // PostgreSQL.
+    static final String DELETE_PUBLISHED_BATCH_SQL = """
             DELETE FROM outbox_events
-            WHERE status = 'PUBLISHED'
-              AND published_at < ?
+            WHERE id IN (
+                SELECT id FROM (
+                    SELECT id FROM outbox_events
+                    WHERE status = 'PUBLISHED'
+                      AND published_at < ?
+                    LIMIT ?
+                ) AS batch
+            )
             """;
 
-    static final String DELETE_DEAD_SQL = """
+    static final String DELETE_DEAD_BATCH_SQL = """
             DELETE FROM outbox_events
-            WHERE status = 'DEAD'
-              AND created_at < ?
+            WHERE id IN (
+                SELECT id FROM (
+                    SELECT id FROM outbox_events
+                    WHERE status = 'DEAD'
+                      AND created_at < ?
+                    LIMIT ?
+                ) AS batch
+            )
+            """;
+
+    // Backs OutboxStatsProvider.currentBacklogStats() — one grouped scan instead of three
+    // separate COUNT(*) queries. idx_outbox_status_created (status, created_at) covers this: the
+    // leading column is status, and created_at is already there for MIN(created_at) — a real
+    // covering index for this query, not just an assist.
+    static final String BACKLOG_STATS_SQL = """
+            SELECT status, COUNT(*) AS cnt, MIN(created_at) AS oldest_created_at
+            FROM outbox_events
+            WHERE status IN ('PENDING', 'FAILED', 'DEAD')
+            GROUP BY status
             """;
 
     static final String RECOVER_STALE_LOCKS_SQL = """
@@ -284,5 +316,16 @@ final class OutboxSql {
     static final String CREATE_AGGREGATE_INDEX_SQL = """
             CREATE INDEX idx_outbox_aggregate_status
             ON outbox_events(aggregate_id, status)
+            """;
+
+    // Supports DELETE_PUBLISHED_BATCH_SQL's WHERE status = 'PUBLISHED' AND published_at < ?.
+    // (DELETE_DEAD_BATCH_SQL's WHERE status = 'DEAD' AND created_at < ? is already served by
+    // idx_outbox_status_created above — no separate index needed for it.) Without this, the
+    // cleanup job's own claimed WHERE clause falls back to a full table scan on every batch,
+    // exactly the kind of cost batching is meant to avoid. Same "IF NOT EXISTS" caveat as
+    // CREATE_INDEX_SQL above.
+    static final String CREATE_PUBLISHED_AT_INDEX_SQL = """
+            CREATE INDEX idx_outbox_published_at
+            ON outbox_events(status, published_at)
             """;
 }

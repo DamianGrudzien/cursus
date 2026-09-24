@@ -6,6 +6,7 @@ import io.github.damiangrudzien.outbox.core.monitoring.OutboxDeadEvent;
 import io.github.damiangrudzien.outbox.core.monitoring.OutboxMetrics;
 import io.github.damiangrudzien.outbox.core.spi.OutboxEventPublisher;
 import io.github.damiangrudzien.outbox.core.spi.OutboxRepository;
+import io.github.damiangrudzien.outbox.core.spi.OutboxStatsProvider;
 import io.github.damiangrudzien.outbox.core.spi.StaleLockRecoverable;
 import io.github.damiangrudzien.outbox.core.spi.StaleLockRelease;
 import io.quarkus.runtime.Shutdown;
@@ -14,7 +15,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
-import jakarta.transaction.Transactional;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 
@@ -60,7 +60,9 @@ import java.util.concurrent.TimeoutException;
  * could exceed the JTA transaction timeout, rolling back every already-successful publish in the
  * batch and causing the whole batch to be redelivered on the next cycle. A separate
  * {@code @Scheduled} cron job, {@link #cleanupOldEvents()} ({@code outbox.cleanup.cron}), deletes
- * old PUBLISHED (and, opt-in, DEAD) rows in its own transaction. Both jobs no-op entirely while
+ * old PUBLISHED (and, opt-in, DEAD) rows in batches, each its own transaction. A third
+ * {@code @Scheduled} job, {@link #refreshBacklogStats()} ({@code outbox.metrics.stats-interval}),
+ * refreshes the {@code outbox.backlog.*} gauges. All three jobs no-op entirely while
  * {@code outbox.enabled=false}.
  *
  * <h2>Monitoring on DEAD events</h2>
@@ -89,28 +91,28 @@ public class OutboxProcessor {
     private static final String MDC_RETRY_COUNT = "outbox.retryCount";
     private static final String MDC_LAST_ERROR = "outbox.lastError";
 
-    private final OutboxRepository repository;
     private final OutboxEventPublisher publisher;
     private final OutboxConfig config;
     private final OutboxMetrics metrics;
     private final Event<OutboxDeadEvent> deadEventBus;
     private final Instance<StaleLockRelease> staleLockRelease;
+    private final Instance<OutboxStatsProvider> statsProvider;
     private final OutboxProcessingTransactions transactions;
 
     @Inject
-    public OutboxProcessor(OutboxRepository repository,
-                           OutboxEventPublisher publisher,
+    public OutboxProcessor(OutboxEventPublisher publisher,
                            OutboxConfig config,
                            OutboxMetrics metrics,
                            Event<OutboxDeadEvent> deadEventBus,
                            Instance<StaleLockRelease> staleLockRelease,
+                           Instance<OutboxStatsProvider> statsProvider,
                            OutboxProcessingTransactions transactions) {
-        this.repository = repository;
         this.publisher = publisher;
         this.config = config;
         this.metrics = metrics;
         this.deadEventBus = deadEventBus;
         this.staleLockRelease = staleLockRelease;
+        this.statsProvider = statsProvider;
         this.transactions = transactions;
     }
 
@@ -180,6 +182,8 @@ public class OutboxProcessor {
                 transactions.persist(event);
 
                 metrics.recordPublished(event.getEventType(), event.getAggregateType());
+                metrics.recordPublishLatency(event.getEventType(), event.getAggregateType(),
+                        Duration.between(event.getCreatedAt(), Instant.now()));
                 log.info("Outbox event published: id={}, type={}, aggregateId={}",
                         event.getId(), event.getEventType(), event.getAggregateId());
 
@@ -220,21 +224,56 @@ public class OutboxProcessor {
      * {@code outbox.cleanup.enabled=false}. DEAD cleanup stays opt-in because a DEAD event was
      * never delivered, so deleting it discards data unless the application already captured it
      * via {@link OutboxDeadEvent} or an equivalent dead-letter process.
+     * <p>
+     * Deletes in batches of {@code outbox.cleanup.batch-size}, each batch its own transaction via
+     * {@link OutboxProcessingTransactions#deletePublishedBatch}/{@link OutboxProcessingTransactions#deleteDeadBatch}
+     * — not one transaction for the whole run — so a large backlog is worked off incrementally
+     * instead of one unbounded {@code DELETE} holding locks and generating replication/WAL volume
+     * for the entire backlog at once.
      */
     @Scheduled(cron = "${outbox.cleanup.cron:0 0 0 * * ?}", identity = "outbox-cleanup")
-    @Transactional(Transactional.TxType.REQUIRED)
     public void cleanupOldEvents() {
         if (!config.enabled() || !config.cleanup().enabled()) return;
 
-        int deletedPublished = repository.deletePublishedOlderThan(config.cleanup().retentionDays());
+        int batchSize = config.cleanup().batchSize();
+
+        int totalPublished = 0;
+        int deletedInBatch;
+        do {
+            deletedInBatch = transactions.deletePublishedBatch(config.cleanup().retentionDays(), batchSize);
+            totalPublished += deletedInBatch;
+        } while (deletedInBatch == batchSize);
         log.info("Outbox cleanup: deleted {} published event(s) older than {} day(s).",
-                deletedPublished, config.cleanup().retentionDays());
+                totalPublished, config.cleanup().retentionDays());
 
         if (config.cleanup().deadEnabled()) {
-            int deletedDead = repository.deleteDeadOlderThan(config.cleanup().deadRetentionDays());
+            int totalDead = 0;
+            int deletedDeadInBatch;
+            do {
+                deletedDeadInBatch = transactions.deleteDeadBatch(config.cleanup().deadRetentionDays(), batchSize);
+                totalDead += deletedDeadInBatch;
+            } while (deletedDeadInBatch == batchSize);
             log.info("Outbox cleanup: deleted {} dead event(s) older than {} day(s).",
-                    deletedDead, config.cleanup().deadRetentionDays());
+                    totalDead, config.cleanup().deadRetentionDays());
         }
+    }
+
+    /**
+     * Refreshes the {@code outbox.backlog.*} gauges (PENDING/FAILED/DEAD counts, oldest-PENDING
+     * age) from the optional {@link OutboxStatsProvider} SPI, if the current repository
+     * implements it — a no-op otherwise.
+     * <p>
+     * Invoked by the Quarkus scheduler on its own {@code outbox.metrics.stats-interval} schedule
+     * (default 30s), deliberately independent of {@code outbox.polling.interval}: computing these
+     * stats is a {@code GROUP BY} scan of the table and doesn't need to run on every claim cycle.
+     * A no-op if {@code outbox.enabled=false}.
+     */
+    @Scheduled(every = "${outbox.metrics.stats-interval:PT30S}", identity = "outbox-stats",
+            concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
+    public void refreshBacklogStats() {
+        if (!config.enabled() || statsProvider.isUnsatisfied()) return;
+
+        metrics.recordBacklogStats(statsProvider.get().currentBacklogStats());
     }
 
     // -------------------------------------------------------------------------

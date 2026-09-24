@@ -5,6 +5,7 @@ import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
 import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
 import io.github.damiangrudzien.outbox.core.serialization.OutboxHeadersSerializer;
+import io.github.damiangrudzien.outbox.core.spi.OutboxBacklogStats;
 import io.smallrye.config.SmallRyeConfig;
 import io.smallrye.config.SmallRyeConfigBuilder;
 import io.quarkus.test.common.QuarkusTestResource;
@@ -336,6 +337,65 @@ class JdbcOutboxRepositoryTestIT {
         // successful requeue, since it's PENDING again by then.
         boolean requeuedAgain = jdbcOutboxRepository.requeueDeadEvent("DEAD1");
         Assertions.assertFalse(requeuedAgain);
+    }
+
+    /**
+     * Regression coverage for batched cleanup deletes (each {@code deletePublishedOlderThan}
+     * call must respect {@code batchSize} via {@code LIMIT}, not delete every eligible row in one
+     * statement — see {@code OutboxSql.DELETE_PUBLISHED_BATCH_SQL}). {@code OutboxProcessor}
+     * itself loops calling this until a call returns fewer than {@code batchSize}; this test
+     * exercises the repository method directly, one call at a time, to pin down exactly how many
+     * rows a single call deletes.
+     */
+    @Test
+    void givenMorePublishedRowsThanBatchSize_whenDeletingPublishedOlderThan_thenEachCallDeletesAtMostOneBatch()
+            throws SQLException {
+        for (int i = 0; i < 5; i++) {
+            OutboxEvent event = buildPendingEvent(UUID.randomUUID().toString(), UUID.randomUUID().toString(), Instant.now());
+            jdbcOutboxRepository.save(event);
+            event.markPublished();
+            jdbcOutboxRepository.update(event);
+        }
+
+        // olderThanDays = -1: cutoff is a day in the future, so every row published "just now"
+        // in this test is unambiguously older than it, regardless of clock resolution.
+        Assertions.assertEquals(2, jdbcOutboxRepository.deletePublishedOlderThan(-1, 2));
+        Assertions.assertEquals(2, jdbcOutboxRepository.deletePublishedOlderThan(-1, 2));
+        Assertions.assertEquals(1, jdbcOutboxRepository.deletePublishedOlderThan(-1, 2),
+                "5 rows over batches of 2 must leave exactly 1 for the third call");
+        Assertions.assertEquals(0, jdbcOutboxRepository.deletePublishedOlderThan(-1, 2),
+                "no eligible rows must remain after all batches");
+    }
+
+    @Test
+    void givenMixedStatusEvents_whenComputingBacklogStats_thenCountsExcludePublishedAndOldestPendingAgeIsNonNegative()
+            throws SQLException {
+        // beforeEach() already seeded EVENTS_COUNT PENDING events.
+
+        OutboxEvent failedEvent = buildPendingEvent(UUID.randomUUID().toString(), UUID.randomUUID().toString(), Instant.now());
+        jdbcOutboxRepository.save(failedEvent);
+        failedEvent.markFailed("boom", Duration.ZERO);
+        jdbcOutboxRepository.update(failedEvent);
+
+        OutboxEvent deadEvent = buildPendingEvent(UUID.randomUUID().toString(), UUID.randomUUID().toString(), Instant.now());
+        jdbcOutboxRepository.save(deadEvent);
+        deadEvent.markFailed("boom", Duration.ZERO);
+        jdbcOutboxRepository.update(deadEvent);
+        deadEvent.markDead();
+        jdbcOutboxRepository.update(deadEvent);
+
+        OutboxEvent publishedEvent = buildPendingEvent(UUID.randomUUID().toString(), UUID.randomUUID().toString(), Instant.now());
+        jdbcOutboxRepository.save(publishedEvent);
+        publishedEvent.markPublished();
+        jdbcOutboxRepository.update(publishedEvent);
+
+        OutboxBacklogStats stats = jdbcOutboxRepository.currentBacklogStats();
+
+        Assertions.assertEquals(EVENTS_COUNT, stats.pendingCount(),
+                "PUBLISHED must not be counted as backlog");
+        Assertions.assertEquals(1, stats.failedCount());
+        Assertions.assertEquals(1, stats.deadCount());
+        Assertions.assertTrue(stats.oldestPendingAgeSeconds() >= 0);
     }
 
     /**

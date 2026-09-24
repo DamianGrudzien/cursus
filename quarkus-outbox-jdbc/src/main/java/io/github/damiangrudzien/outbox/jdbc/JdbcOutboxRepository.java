@@ -5,8 +5,10 @@ import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
 import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
 import io.github.damiangrudzien.outbox.core.serialization.OutboxHeadersSerializer;
+import io.github.damiangrudzien.outbox.core.spi.OutboxBacklogStats;
 import io.github.damiangrudzien.outbox.core.spi.OutboxPersistenceException;
 import io.github.damiangrudzien.outbox.core.spi.OutboxRepository;
+import io.github.damiangrudzien.outbox.core.spi.OutboxStatsProvider;
 import io.github.damiangrudzien.outbox.core.spi.StaleLockRecoverable;
 import io.github.damiangrudzien.outbox.core.spi.StaleLockRelease;
 import io.quarkus.arc.properties.IfBuildProperty;
@@ -21,6 +23,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Calendar;
@@ -32,7 +35,8 @@ import java.util.UUID;
  * JDBC-based implementation of {@link OutboxRepository} safe for multi-instance deployments,
  * targeting PostgreSQL, MySQL and MariaDB through an injected {@link AgroalDataSource}. Also
  * implements the optional {@link StaleLockRecoverable} and {@link StaleLockRelease} SPIs, since
- * this repository's multi-instance safety is built on lease-based locking.
+ * this repository's multi-instance safety is built on lease-based locking, and the optional
+ * {@link OutboxStatsProvider} SPI, since a backlog snapshot here is one cheap grouped query.
  *
  * <h2>Multi-instance safety mechanisms</h2>
  * <ol>
@@ -94,7 +98,7 @@ import java.util.UUID;
 @Slf4j
 @ApplicationScoped
 @IfBuildProperty(name = "outbox.repository.type", stringValue = "jdbc", enableIfMissing = true)
-public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecoverable, StaleLockRelease {
+public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecoverable, StaleLockRelease, OutboxStatsProvider {
 
     // -------------------------------------------------------------------------
     // Fields
@@ -285,20 +289,23 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     }
 
     @Override
-    public int deletePublishedOlderThan(int olderThanDays) {
-        return deleteOlderThan(OutboxSql.DELETE_PUBLISHED_SQL, olderThanDays,
+    public int deletePublishedOlderThan(int olderThanDays, int batchSize) {
+        return deleteOlderThan(OutboxSql.DELETE_PUBLISHED_BATCH_SQL, olderThanDays, batchSize,
                 "Failed to delete published outbox events");
     }
 
     @Override
-    public int deleteDeadOlderThan(int olderThanDays) {
-        return deleteOlderThan(OutboxSql.DELETE_DEAD_SQL, olderThanDays,
+    public int deleteDeadOlderThan(int olderThanDays, int batchSize) {
+        return deleteOlderThan(OutboxSql.DELETE_DEAD_BATCH_SQL, olderThanDays, batchSize,
                 "Failed to delete dead outbox events");
     }
 
-    private int deleteOlderThan(String sql, int olderThanDays, String errorMessage) {
+    private int deleteOlderThan(String sql, int olderThanDays, int batchSize, String errorMessage) {
         Instant cutoff = Instant.now().minusSeconds((long) olderThanDays * 86400);
-        return executeUpdate(sql, errorMessage, ps -> ps.setTimestamp(1, Timestamp.from(cutoff), utcCalendar()));
+        return executeUpdate(sql, errorMessage, ps -> {
+            ps.setTimestamp(1, Timestamp.from(cutoff), utcCalendar());
+            ps.setInt(2, batchSize);
+        });
     }
 
     @Override
@@ -341,6 +348,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             stmt.execute(OutboxSql.CREATE_TABLE_SQL);
             createIndexIfMissing(conn, "idx_outbox_status_created", OutboxSql.CREATE_INDEX_SQL);
             createIndexIfMissing(conn, "idx_outbox_aggregate_status", OutboxSql.CREATE_AGGREGATE_INDEX_SQL);
+            createIndexIfMissing(conn, "idx_outbox_published_at", OutboxSql.CREATE_PUBLISHED_AT_INDEX_SQL);
             log.info("Outbox JDBC table initialized (instanceId={}).", instanceId);
 
         } catch (SQLException e) {
@@ -379,6 +387,41 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                     released, instanceId);
         }
         return released;
+    }
+
+    @Override
+    public OutboxBacklogStats currentBacklogStats() {
+        long pending = 0;
+        long failed = 0;
+        long dead = 0;
+        Instant oldestPendingCreatedAt = null;
+
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(OutboxSql.BACKLOG_STATS_SQL);
+             ResultSet rs = ps.executeQuery()) {
+
+            while (rs.next()) {
+                String status = rs.getString("status");
+                long count = rs.getLong("cnt");
+                switch (status) {
+                    case "PENDING" -> {
+                        pending = count;
+                        Timestamp oldest = rs.getTimestamp("oldest_created_at", utcCalendar());
+                        oldestPendingCreatedAt = oldest != null ? oldest.toInstant() : null;
+                    }
+                    case "FAILED" -> failed = count;
+                    case "DEAD" -> dead = count;
+                    default -> { }
+                }
+            }
+        } catch (SQLException e) {
+            throw new OutboxPersistenceException("Failed to compute outbox backlog stats", e);
+        }
+
+        long oldestPendingAgeSeconds = oldestPendingCreatedAt != null
+                ? Math.max(0, Duration.between(oldestPendingCreatedAt, Instant.now()).getSeconds())
+                : 0;
+        return new OutboxBacklogStats(pending, failed, dead, oldestPendingAgeSeconds);
     }
 
     // -------------------------------------------------------------------------

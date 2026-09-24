@@ -14,9 +14,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The two short, independently-committed JTA transactions {@link OutboxProcessor} uses per
- * polling cycle: claiming a batch, and persisting one event's final status. Kept as a separate
- * CDI bean rather than private methods on {@code OutboxProcessor} for a mechanical reason: a
+ * The short, independently-committed JTA transactions {@link OutboxProcessor} uses per polling
+ * cycle ({@link #claimBatch()}, {@link #persist}) and per cleanup batch ({@link #deletePublishedBatch},
+ * {@link #deleteDeadBatch}). Kept as a separate CDI bean rather than private methods on
+ * {@code OutboxProcessor} for a mechanical reason: a
  * normal-scoped bean's {@code @Transactional} interceptor only fires on calls that arrive through
  * its CDI client proxy, and a bean invoking its own methods directly (e.g. a private
  * {@code this.claimBatch()}) bypasses that proxy — the annotation would silently do nothing.
@@ -86,6 +87,23 @@ public class OutboxProcessingTransactions {
     @Transactional(Transactional.TxType.REQUIRED)
     void persist(OutboxEvent event) {
         repository.update(event);
+    }
+
+    /**
+     * Deletes one batch of old PUBLISHED events in its own transaction. Called repeatedly by
+     * {@link OutboxProcessor#cleanupOldEvents()} until a call returns fewer than {@code batchSize}
+     * — each batch committing separately is what keeps a large backlog from being deleted (and
+     * its locks held) in one unbounded statement.
+     */
+    @Transactional(Transactional.TxType.REQUIRED)
+    int deletePublishedBatch(int retentionDays, int batchSize) {
+        return repository.deletePublishedOlderThan(retentionDays, batchSize);
+    }
+
+    /** Same as {@link #deletePublishedBatch}, but for old DEAD events. */
+    @Transactional(Transactional.TxType.REQUIRED)
+    int deleteDeadBatch(int deadRetentionDays, int batchSize) {
+        return repository.deleteDeadOlderThan(deadRetentionDays, batchSize);
     }
 
     private void recoverStaleLocks() {

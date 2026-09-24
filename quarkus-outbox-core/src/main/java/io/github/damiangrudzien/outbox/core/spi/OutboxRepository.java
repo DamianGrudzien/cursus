@@ -17,11 +17,14 @@ import java.util.List;
  * or use {@code @Priority} to override it.
  * <p>
  * All methods except {@link #save(OutboxEvent)} are called exclusively by
- * {@code OutboxProcessor}'s two {@code @Scheduled} jobs, each wrapped in its own
- * {@code @Transactional(REQUIRED)} method — {@code findPendingEvents}/{@code findFailedEvents}/
- * {@code update} share the polling job's transaction (one claim-and-publish cycle),
- * while the two {@code deleteXOlderThan} methods share the cleanup job's transaction.
- * Implementations are free to use whatever locking strategy fits their storage engine, but
+ * {@code OutboxProcessor}'s two {@code @Scheduled} jobs, via the short-transaction collaborator
+ * {@code OutboxProcessingTransactions}: {@link #findPendingEvents}/{@link #findFailedEvents} run
+ * in one transaction (the claim), each {@link #update} call runs in its own separate transaction
+ * (one per event, so one event's persistence failure can't roll back another's), and each
+ * {@code deleteXOlderThan} call is one batch of the cleanup job, also in its own transaction —
+ * see {@code OutboxProcessor}'s class Javadoc for why the whole cycle deliberately isn't one
+ * shared transaction anymore. Implementations are free to use whatever locking strategy fits
+ * their storage engine, but
  * must guarantee that two events with the same {@code aggregateId} are never claimable at
  * the same time across concurrent instances/threads — this is what lets
  * {@code OutboxProcessor} preserve per-aggregate delivery order (see
@@ -102,19 +105,29 @@ public interface OutboxRepository {
     void update(OutboxEvent event);
 
     /**
-     * Deletes all events with {@code PUBLISHED} status older than the given number of days.
+     * Deletes up to {@code batchSize} events with {@code PUBLISHED} status older than the given
+     * number of days, and returns how many were actually deleted.
      * <p>
-     * Age is measured from {@code publishedAt}. Called once per run of the cleanup cron job
-     * ({@code outbox.cleanup.cron}) whenever {@code outbox.cleanup.enabled=true}.
+     * Age is measured from {@code publishedAt}. Called repeatedly, once per batch, by the cleanup
+     * cron job ({@code outbox.cleanup.cron}) whenever {@code outbox.cleanup.enabled=true} —
+     * {@code OutboxProcessor} keeps calling this in a loop until a call returns fewer than
+     * {@code batchSize} deletions, each call in its own short transaction. Implementations must
+     * honor {@code batchSize} (e.g. via {@code LIMIT}) rather than deleting every eligible row in
+     * one statement — an unbounded single-statement delete over a large backlog can hold locks
+     * and generate replication/WAL volume for far longer than a single batch would.
      *
      * @param olderThanDays retention period in days
-     * @return number of deleted records
+     * @param batchSize     maximum number of rows to delete in this call
+     * @return number of rows actually deleted in this call (less than {@code batchSize} means no
+     *         more eligible rows remain)
      * @throws OutboxPersistenceException if the deletion could not be performed
      */
-    int deletePublishedOlderThan(int olderThanDays);
+    int deletePublishedOlderThan(int olderThanDays, int batchSize);
 
     /**
-     * Deletes all events with {@code DEAD} status older than the given number of days.
+     * Deletes up to {@code batchSize} events with {@code DEAD} status older than the given
+     * number of days, and returns how many were actually deleted. Same batching contract as
+     * {@link #deletePublishedOlderThan(int, int)}.
      * <p>
      * Age is measured from {@code createdAt} — a DEAD event was never delivered, so it has
      * no {@code publishedAt} to key off. Called by the cleanup scheduler only when
@@ -123,8 +136,10 @@ public interface OutboxRepository {
      * (e.g. via {@code OutboxDeadEvent}).
      *
      * @param olderThanDays retention period in days
-     * @return number of deleted records
+     * @param batchSize     maximum number of rows to delete in this call
+     * @return number of rows actually deleted in this call (less than {@code batchSize} means no
+     *         more eligible rows remain)
      * @throws OutboxPersistenceException if the deletion could not be performed
      */
-    int deleteDeadOlderThan(int olderThanDays);
+    int deleteDeadOlderThan(int olderThanDays, int batchSize);
 }

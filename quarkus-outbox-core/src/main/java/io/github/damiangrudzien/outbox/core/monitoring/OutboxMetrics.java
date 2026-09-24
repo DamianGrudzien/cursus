@@ -1,27 +1,45 @@
 package io.github.damiangrudzien.outbox.core.monitoring;
 
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
+import io.github.damiangrudzien.outbox.core.spi.OutboxBacklogStats;
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
+import io.micrometer.core.instrument.Timer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
 
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicLong;
+
 /**
- * CDI bean wrapping the outbox library's Micrometer counters, injected and called by
- * {@code OutboxProcessor} at each publish outcome (published/failed/dead) and at each
- * stale-lock recovery/release. Requires a {@link MeterRegistry} bean to be available, as
- * provided by the {@code quarkus-micrometer} extension.
+ * CDI bean wrapping the outbox library's Micrometer meters, injected and called by
+ * {@code OutboxProcessor} at each publish outcome (published/failed/dead), at each stale-lock
+ * recovery/release, and on its own {@code outbox.metrics.stats-interval} schedule for the backlog
+ * gauges. Requires a {@link MeterRegistry} bean to be available, as provided by the
+ * {@code quarkus-micrometer} extension.
  *
  * <h2>Exposed metrics</h2>
  * <pre>
- * outbox.events.published        — counter, tags: eventType, aggregateType
- * outbox.events.failed           — counter, tags: eventType, aggregateType
- * outbox.events.dead             — counter, tags: eventType, aggregateType
- * outbox.events.recovered        — counter (stale lock recoveries per cycle)
- * outbox.publish.duration        — use @Timed on publisher if needed (future)
+ * outbox.events.published                       — counter, tags: eventType, aggregateType
+ * outbox.events.failed                          — counter, tags: eventType, aggregateType
+ * outbox.events.dead                            — counter, tags: eventType, aggregateType
+ * outbox.events.recovered                       — counter (stale lock recoveries per cycle)
+ * outbox.events.released                        — counter (leases released on shutdown)
+ * outbox.publish.latency                        — timer, tags: eventType, aggregateType
+ *                                                  (createdAt → confirmed publish)
+ * outbox.backlog.pending                        — gauge (current PENDING count)
+ * outbox.backlog.failed                         — gauge (current FAILED count)
+ * outbox.backlog.dead                           — gauge (current DEAD count)
+ * outbox.backlog.oldest-pending-age-seconds     — gauge (0 if no PENDING events)
  * </pre>
+ * The backlog gauges and the {@code eventType}/{@code aggregateType} tags on every event-scoped
+ * meter above are unbounded-cardinality by construction — both come directly from application
+ * input ({@link OutboxEvent#getEventType()}/{@link OutboxEvent#getAggregateType()}), not a fixed
+ * enum, so an application that puts high-cardinality values there (e.g. an id) will produce a
+ * high-cardinality series here. This library does not cap or allow-list tag values.
  *
  * <h2>Prometheus scrape example</h2>
  * <pre>
@@ -29,6 +47,8 @@ import lombok.extern.slf4j.Slf4j;
  * outbox_events_published_total{eventType="OrderCreated",aggregateType="Order"} 1042.0
  * outbox_events_failed_total{eventType="PaymentFailed",aggregateType="Payment"} 7.0
  * outbox_events_recovered_total 2.0
+ * outbox_backlog_pending 12.0
+ * outbox_backlog_oldest_pending_age_seconds 4.0
  * </pre>
  *
  * <h2>Alerting example (Prometheus alerting rule)</h2>
@@ -50,6 +70,15 @@ public class OutboxMetrics {
     public static final String METRIC_DEAD       = "outbox.events.dead";
     public static final String METRIC_RECOVERED  = "outbox.events.recovered";
     public static final String METRIC_RELEASED  = "outbox.events.released";
+    public static final String METRIC_PUBLISH_LATENCY = "outbox.publish.latency";
+
+    // Backlog gauges: a separate "outbox.backlog.*" namespace, not "outbox.events.*" — a Gauge
+    // can't share a name with the Counters above (Prometheus's exposition format requires one
+    // type per metric name).
+    public static final String METRIC_BACKLOG_PENDING = "outbox.backlog.pending";
+    public static final String METRIC_BACKLOG_FAILED  = "outbox.backlog.failed";
+    public static final String METRIC_BACKLOG_DEAD    = "outbox.backlog.dead";
+    public static final String METRIC_BACKLOG_OLDEST_PENDING_AGE_SECONDS = "outbox.backlog.oldest-pending-age-seconds";
 
     // Tag names
     public static final String TAG_EVENT_TYPE    = "eventType";
@@ -57,9 +86,33 @@ public class OutboxMetrics {
 
     private final MeterRegistry registry;
 
+    // Backing fields for the backlog gauges: Micrometer Gauges read a live value from a supplier
+    // on every scrape rather than being pushed to, so these are registered once (in the
+    // constructor) wrapping an AtomicLong, and recordBacklogStats() just updates the AtomicLong's
+    // value whenever OutboxProcessor's stats-refresh job runs.
+    private final AtomicLong backlogPending = new AtomicLong(0);
+    private final AtomicLong backlogFailed = new AtomicLong(0);
+    private final AtomicLong backlogDead = new AtomicLong(0);
+    private final AtomicLong oldestPendingAgeSeconds = new AtomicLong(0);
+
     @Inject
     public OutboxMetrics(MeterRegistry registry) {
         this.registry = registry;
+
+        Gauge.builder(METRIC_BACKLOG_PENDING, backlogPending, AtomicLong::get)
+                .description("Current number of PENDING outbox events awaiting a publish attempt")
+                .register(registry);
+        Gauge.builder(METRIC_BACKLOG_FAILED, backlogFailed, AtomicLong::get)
+                .description("Current number of FAILED outbox events awaiting a retry")
+                .register(registry);
+        Gauge.builder(METRIC_BACKLOG_DEAD, backlogDead, AtomicLong::get)
+                .description("Current number of DEAD outbox events requiring manual intervention")
+                .register(registry);
+        Gauge.builder(METRIC_BACKLOG_OLDEST_PENDING_AGE_SECONDS, oldestPendingAgeSeconds, AtomicLong::get)
+                .description("Age in seconds of the oldest PENDING outbox event, 0 if there are none — "
+                        + "the earliest signal that the outbox is falling behind, before anything is "
+                        + "actually failing")
+                .register(registry);
     }
 
     /**
@@ -72,6 +125,43 @@ public class OutboxMetrics {
     public void recordPublished(String eventType, String aggregateType) {
         counter(METRIC_PUBLISHED, "Successfully published outbox events",
                 eventType, aggregateType).increment();
+    }
+
+    /**
+     * Records {@code outbox.publish.latency}: the end-to-end time from
+     * {@link OutboxEvent#getCreatedAt()} to the moment {@code OutboxProcessor} confirmed a
+     * successful publish. Unlike the event counters, this survives a healthy-looking outbox that
+     * is nonetheless publishing everything late (e.g. a growing backlog from an undersized
+     * {@code batch-size}, or a slow-but-not-failing broker) — none of the counters above change
+     * shape in that scenario, since nothing is actually failing.
+     *
+     * @param eventType     {@link OutboxEvent#getEventType()} of the published event
+     * @param aggregateType {@link OutboxEvent#getAggregateType()} of the published event
+     * @param latency       time between event creation and confirmed publish
+     */
+    public void recordPublishLatency(String eventType, String aggregateType, Duration latency) {
+        Timer.builder(METRIC_PUBLISH_LATENCY)
+                .description("End-to-end time from OutboxEvent creation to confirmed publish")
+                .tags(Tags.of(
+                        TAG_EVENT_TYPE,     sanitize(eventType),
+                        TAG_AGGREGATE_TYPE, sanitize(aggregateType)
+                ))
+                .register(registry)
+                .record(latency);
+    }
+
+    /**
+     * Updates the {@code outbox.backlog.*} gauges from a fresh {@link OutboxBacklogStats}
+     * snapshot. Called by {@code OutboxProcessor} on its own {@code outbox.metrics.stats-interval}
+     * schedule, not on every publish — see {@code OutboxStatsProvider}'s Javadoc for why.
+     *
+     * @param stats the latest backlog snapshot
+     */
+    public void recordBacklogStats(OutboxBacklogStats stats) {
+        backlogPending.set(stats.pendingCount());
+        backlogFailed.set(stats.failedCount());
+        backlogDead.set(stats.deadCount());
+        oldestPendingAgeSeconds.set(stats.oldestPendingAgeSeconds());
     }
 
     /**

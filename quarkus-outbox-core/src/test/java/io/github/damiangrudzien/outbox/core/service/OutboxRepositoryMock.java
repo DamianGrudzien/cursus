@@ -74,12 +74,12 @@ public class OutboxRepositoryMock implements OutboxRepository {
     }
 
     @Override
-    public int deletePublishedOlderThan(int olderThanDays) {
+    public int deletePublishedOlderThan(int olderThanDays, int batchSize) {
         return 0;
     }
 
     @Override
-    public int deleteDeadOlderThan(int olderThanDays) {
+    public int deleteDeadOlderThan(int olderThanDays, int batchSize) {
         return 0;
     }
 }

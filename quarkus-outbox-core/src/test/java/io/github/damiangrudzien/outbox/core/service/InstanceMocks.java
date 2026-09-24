@@ -1,6 +1,7 @@
 package io.github.damiangrudzien.outbox.core.service;
 
 import io.github.damiangrudzien.outbox.core.monitoring.OutboxDeadEvent;
+import io.github.damiangrudzien.outbox.core.spi.OutboxStatsProvider;
 import io.github.damiangrudzien.outbox.core.spi.StaleLockRecoverable;
 import io.github.damiangrudzien.outbox.core.spi.StaleLockRelease;
 import jakarta.enterprise.event.Event;
@@ -121,6 +122,60 @@ public class InstanceMocks {
 
             @Override
             public @NotNull Iterator<StaleLockRelease> iterator() {
+                throw new UnsupportedOperationException();
+            }
+        };
+    }
+
+    public static Instance<OutboxStatsProvider> getStatsProviderUnsatisfied() {
+        return new Instance<OutboxStatsProvider>() {
+            @Override
+            public Instance<OutboxStatsProvider> select(Annotation... qualifiers) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public <U extends OutboxStatsProvider> Instance<U> select(Class<U> subtype, Annotation... qualifiers) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public <U extends OutboxStatsProvider> Instance<U> select(TypeLiteral<U> subtype, Annotation... qualifiers) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public boolean isUnsatisfied() {
+                return true;
+            }
+
+            @Override
+            public boolean isAmbiguous() {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public void destroy(OutboxStatsProvider instance) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public Handle<OutboxStatsProvider> getHandle() {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public Iterable<? extends Handle<OutboxStatsProvider>> handles() {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public OutboxStatsProvider get() {
+                return null;
+            }
+
+            @Override
+            public @NotNull Iterator<OutboxStatsProvider> iterator() {
                 throw new UnsupportedOperationException();
             }
         };
