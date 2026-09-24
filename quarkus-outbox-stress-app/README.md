@@ -73,7 +73,7 @@ until the outbox drains, prints the report and saves it to
 | `instance-crash` | app-2 hard-crashes (no lease release), app-3 shuts down gracefully, both restart | PASS; app-2's leases are recovered after `lease-duration-seconds` |
 | `poison` | 1% of events can never be published | PASS; those go `DEAD`, are dead-lettered and block their order's later events until requeued |
 | `slow-broker` | Every ack arrives after 12 s, beyond the 10 s publish timeout | PASS; duplicates expected |
-| `hot-aggregates` | 90% of traffic on 5 SKUs | PASS, but minutes of latency (see below) |
+| `hot-aggregates` | 90% of traffic on 5 SKUs | PASS; sub-second latency with draining on, minutes with `drain-max-duration=PT0S` (see below) |
 
 Every scenario ends like an operator would: if anything is `DEAD`, the script marks it as fixed
 on all replicas (poison events are let through from then on), requeues it through the library's
@@ -118,8 +118,11 @@ Prometheus runs on http://localhost:9090.
 ## Known behaviour the stress runs make visible
 
 - **Per-aggregate throughput cap.** The outbox claims at most one event per aggregate per
-  polling cycle, which is how it keeps ordering. A few very hot aggregates therefore drain at
-  only a few events per second, however large `batch-size` is. `hot-aggregates` shows this.
+  claim, which is how it keeps ordering. Without draining (`outbox.polling.drain-max-duration=PT0S`)
+  that means one event per aggregate per polling interval: `hot-aggregates` then shows
+  p50/p95 of ~134 s/287 s. With draining on (the default), one scheduled run keeps claiming
+  back to back while there is work, so the cap becomes one event per cycle round-trip and the
+  same scenario runs at p50/p95 of ~0.4 s/0.8 s.
 - **Sub-second polling is not supported.** For `outbox.polling.interval` values below 1 s,
   Quarkus Scheduler only logs a warning ("An every() value less than 1000 ms is not
   supported"), so use 1 s or more.

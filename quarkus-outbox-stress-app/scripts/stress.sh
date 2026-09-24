@@ -207,8 +207,9 @@ slow_broker() {
 hot_aggregates() {
   reset; no_chaos
   # Almost everything goes to 5 SKUs. The outbox claims at most one event per aggregate per
-  # polling cycle (the price of its ordering guarantee), so these ~1600 events drain at only a
-  # few per second per SKU - expect PASS, but with minutes of latency. Keep the rate low.
+  # claim (the price of its ordering guarantee), so these ~1600 events drain one cycle
+  # round-trip at a time per SKU. With outbox.polling.drain-max-duration=PT0S that is one per
+  # polling interval - expect PASS, but with minutes of latency. Keep the rate low.
   load 20 30 '"inventoryShare": 0.9, "hotSkus": 5'
   DRAIN_TIMEOUT=$((DRAIN_TIMEOUT > 900 ? DRAIN_TIMEOUT : 900)) finish hot-aggregates
 }
