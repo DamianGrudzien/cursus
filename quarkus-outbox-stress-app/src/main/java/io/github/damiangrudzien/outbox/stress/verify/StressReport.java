@@ -1,0 +1,38 @@
+package io.github.damiangrudzien.outbox.stress.verify;
+
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Snapshot of every guarantee the outbox is supposed to give, computed from the database
+ * (business tables, outbox table, verifier tables). {@code verdict} is {@code PASS} only if no
+ * hard invariant is broken; {@code drained} tells whether the numbers are final yet.
+ */
+public record StressReport(
+        String verdict,
+        List<String> failures,
+        List<String> warnings,
+        boolean drained,
+        Outbox outbox,
+        Atomicity atomicity,
+        Delivery delivery,
+        Latency latency) {
+
+    public record Outbox(Map<String, Long> rowsByStatus, double oldestUndeliveredAgeSeconds,
+                         double publishedPerSecondLastMinute, long deadRows, long deadLettersRecorded) {
+    }
+
+    /** Each business mutation writes exactly one outbox row, so the two sums must match. */
+    public record Atomicity(long orderMutations, long orderOutboxRows,
+                            long inventoryMutations, long inventoryOutboxRows) {
+    }
+
+    public record Delivery(boolean verifierRunningHere, long distinctEventsDelivered, long totalDeliveries,
+                           long duplicatedEvents, long publishedButNotDelivered,
+                           long publishedButNotDeliveredAfterGrace, long deliveredButUnknownToOutbox,
+                           long deliveredButDead, long orderingViolations) {
+    }
+
+    public record Latency(Double p50Ms, Double p95Ms, Double p99Ms, Long maxMs) {
+    }
+}

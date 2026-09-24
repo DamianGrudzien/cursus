@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# Drives the 3-replica stress cluster from docker-compose.yml through a set of scenarios and
+# prints the verifier's verdict after each one. Requires docker, curl and jq.
+#
+#   ./scripts/stress.sh up                 build the app and start the cluster
+#   ./scripts/stress.sh all                run every scenario below, one after another
+#   ./scripts/stress.sh <scenario>         steady | flaky-broker | kafka-outage | instance-crash
+#                                          | poison | slow-broker | hot-aggregates
+#   ./scripts/stress.sh load <rate/s per replica> <seconds> [extra JSON fields]
+#   ./scripts/stress.sh chaos <failureRate> <ackLossRate> <extraLatencyMs>
+#   ./scripts/stress.sh report | status | reset | down
+#
+# Tunables (env): RATE (default 300 tx/s per replica), DURATION (default 60 s),
+#                 DRAIN_TIMEOUT (default 600 s).
+set -euo pipefail
+
+MODULE_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+REPO_DIR="$(cd "$MODULE_DIR/.." && pwd)"
+COMPOSE=(docker compose -f "$MODULE_DIR/docker-compose.yml")
+APPS=(app-1 app-2 app-3)
+declare -A PORTS=([app-1]=8081 [app-2]=8082 [app-3]=8083)
+RATE="${RATE:-300}"
+DURATION="${DURATION:-60}"
+DRAIN_TIMEOUT="${DRAIN_TIMEOUT:-600}"
+REPORT_URL="http://localhost:8081/stress/report"
+
+log() { printf '\n\033[1;34m[%s] %s\033[0m\n' "$(date +%H:%M:%S)" "$*"; }
+
+up() {
+  log "Building quarkus-outbox-stress-app"
+  (cd "$REPO_DIR" && mvn -B -q -pl quarkus-outbox-stress-app -am package -Dmaven.test.skip=true)
+  stop_apps
+  log "Starting postgres, kafka, 3 app replicas, prometheus"
+  "${COMPOSE[@]}" up -d --build --wait
+}
+
+# Stops the app replicas from the inside (graceful shutdown endpoint), so recreating them
+# does not depend on docker being able to signal containers (snap-packaged docker with
+# AppArmor cannot: "cannot stop container: permission denied").
+stop_apps() {
+  local app
+  for app in $(running_apps); do
+    curl -fsS -X POST "http://localhost:${PORTS[$app]}/stress/shutdown" > /dev/null 2>&1 || true
+  done
+  while [ -n "$(running_apps)" ]; do sleep 1; done
+}
+
+down() { stop_apps; "${COMPOSE[@]}" down -v; }
+
+running_apps() {
+  local app
+  for app in "${APPS[@]}"; do
+    if [ -n "$("${COMPOSE[@]}" ps -q --status running "$app" 2>/dev/null)" ]; then echo "$app"; fi
+  done
+}
+
+each_app() { # each_app METHOD PATH [BODY]
+  local app
+  for app in $(running_apps); do
+    curl -fsS -X "$1" -H 'Content-Type: application/json' ${3:+-d "$3"} \
+      "http://localhost:${PORTS[$app]}$2" > /dev/null || echo "  ! $app did not accept $1 $2"
+  done
+}
+
+load() { # load RATE SECONDS [EXTRA_JSON_FIELDS]
+  local extra="${3:-}"
+  log "Load: $1 tx/s per replica for $2 s ${extra:+($extra)}"
+  each_app POST /stress/load "{\"ratePerSecond\": $1, \"durationSeconds\": $2${extra:+, $extra}}"
+}
+
+chaos() { # chaos FAILURE_RATE ACK_LOSS_RATE EXTRA_LATENCY_MS
+  log "Chaos: failureRate=$1 ackLossRate=$2 extraLatencyMs=$3"
+  each_app PUT /stress/chaos "{\"failureRate\": $1, \"ackLossRate\": $2, \"extraLatencyMs\": $3}"
+}
+
+no_chaos() { chaos 0 0 0; }
+
+reset() {
+  log "Resetting data"
+  each_app DELETE /stress/load
+  sleep 2
+  curl -fsS -X POST http://localhost:8081/stress/reset
+}
+
+status() {
+  local app
+  for app in $(running_apps); do
+    echo "$app: $(curl -fsS "http://localhost:${PORTS[$app]}/stress/load" | jq -c '{running, committed, intentionalRollbacks, errors, lastError}')"
+  done
+}
+
+wait_for_load() {
+  local app busy
+  while true; do
+    busy=0
+    for app in $(running_apps); do
+      if curl -fsS "http://localhost:${PORTS[$app]}/stress/load" | jq -e '.running' > /dev/null; then busy=1; fi
+    done
+    [ "$busy" = 0 ] && return
+    sleep 5
+  done
+}
+
+# Drained outbox + nothing left for the verifier to catch up on.
+wait_for_drain() {
+  log "Waiting for the outbox to drain (timeout ${DRAIN_TIMEOUT}s)"
+  local deadline=$((SECONDS + DRAIN_TIMEOUT)) r
+  while [ $SECONDS -lt $deadline ]; do
+    r="$(curl -fsS "$REPORT_URL")"
+    echo "  backlog $(echo "$r" | jq -c '.outbox.rowsByStatus') notYetOnKafka=$(echo "$r" | jq '.delivery.publishedButNotDelivered')"
+    if echo "$r" | jq -e '.drained and .delivery.publishedButNotDelivered == 0' > /dev/null; then return; fi
+    sleep 5
+  done
+  echo "  ! outbox did not drain in time"
+}
+
+report() {
+  curl -fsS "$REPORT_URL" | jq '{verdict, failures, warnings, drained, outbox, atomicity, delivery, latency}'
+}
+
+finish() { # finish SCENARIO_NAME
+  wait_for_load
+  no_chaos
+  wait_for_drain
+  log "Report after scenario: $1"
+  report | tee "$MODULE_DIR/target/stress-report-$1.json"
+  jq -e '.verdict == "PASS"' "$MODULE_DIR/target/stress-report-$1.json" > /dev/null
+}
+
+# --- scenarios ---------------------------------------------------------------------------
+
+steady() {
+  reset; no_chaos
+  load "$RATE" "$DURATION" '"rollbackRate": 0.05'
+  finish steady
+}
+
+flaky_broker() {
+  reset
+  chaos 0.2 0.05 0
+  load "$RATE" "$DURATION" '"rollbackRate": 0.05'
+  finish flaky-broker
+}
+
+kafka_outage() {
+  reset; no_chaos
+  load "$RATE" "$DURATION"
+  sleep $((DURATION / 3))
+  log "Pausing Kafka for 30 s"
+  "${COMPOSE[@]}" pause kafka
+  sleep 30
+  log "Resuming Kafka"
+  "${COMPOSE[@]}" unpause kafka
+  finish kafka-outage
+}
+
+instance_crash() {
+  reset; no_chaos
+  load "$RATE" "$DURATION"
+  sleep $((DURATION / 3))
+  log "Hard-crashing app-2 (no graceful lease release - leases must expire and be recovered)"
+  curl -fsS -X POST http://localhost:8082/stress/crash > /dev/null
+  sleep 20
+  log "Gracefully stopping app-3 (leases released immediately)"
+  curl -fsS -X POST http://localhost:8083/stress/shutdown > /dev/null
+  sleep 20
+  log "Restarting app-2 and app-3"
+  "${COMPOSE[@]}" up -d --wait app-2 app-3
+  finish instance-crash
+}
+
+poison() {
+  reset; no_chaos
+  load "$RATE" "$DURATION" '"poisonRate": 0.01'
+  finish poison
+  curl -fsS "$REPORT_URL" | jq -e '.outbox.deadRows > 0' > /dev/null || { echo "  ! expected DEAD events"; return 1; }
+}
+
+slow_broker() {
+  reset
+  # Publish outcome reported after 12 s > outbox.publish.timeout-seconds (10 s) for every event:
+  # sent, then timed out, then retried - duplicates are expected, loss/reordering are not.
+  chaos 0 0 12000
+  load 50 20
+  finish slow-broker
+}
+
+hot_aggregates() {
+  reset; no_chaos
+  # Almost everything goes to 5 SKUs. The outbox claims at most one event per aggregate per
+  # polling cycle (the price of its ordering guarantee), so these ~1600 events drain at only a
+  # few per second per SKU - expect PASS, but with minutes of latency. Keep the rate low.
+  load 20 30 '"inventoryShare": 0.9, "hotSkus": 5'
+  DRAIN_TIMEOUT=$((DRAIN_TIMEOUT > 900 ? DRAIN_TIMEOUT : 900)) finish hot-aggregates
+}
+
+all() {
+  local failed=() s
+  for s in steady flaky_broker kafka_outage instance_crash poison slow_broker hot_aggregates; do
+    if ! "$s"; then failed+=("$s"); fi
+  done
+  log "Scenarios failed: ${failed[*]:-none}"
+  [ ${#failed[@]} -eq 0 ]
+}
+
+mkdir -p "$MODULE_DIR/target"
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  up|down|report|status|reset|all|load|chaos|steady|poison) "$cmd" "$@" ;;
+  flaky-broker) flaky_broker ;;
+  kafka-outage) kafka_outage ;;
+  instance-crash) instance_crash ;;
+  slow-broker) slow_broker ;;
+  hot-aggregates) hot_aggregates ;;
+  *) sed -n '2,15p' "$0" ;;
+esac

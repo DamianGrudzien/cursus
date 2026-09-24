@@ -20,6 +20,7 @@
         <module>quarkus-outbox-jdbc-deployment</module>
         <module>quarkus-outbox-kafka-deployment</module>
         <module>quarkus-outbox-integration-tests</module>
+        <module>quarkus-outbox-stress-app</module>
     </modules>
     <!--
         quarkus-outbox-core has two proper Quarkus extensions on top of it - quarkus-outbox-jdbc
