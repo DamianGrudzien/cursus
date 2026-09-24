@@ -139,7 +139,10 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
     }
     // ---- Topic resolution ----
 
-    private String resolveTopic(OutboxEvent event) {
+    // Package-private, not private: lets KafkaOutboxEventPublisherTest exercise this pure
+    // resolution logic directly with a plain OutboxConfig, without needing a real KafkaProducer
+    // or broker connection at all.
+    String resolveTopic(OutboxEvent event) {
         if (config.kafka().allowTopicOverrideHeader()) {
             String headerTopic = event.getHeaders().get(HEADER_TOPIC_OVERRIDE);
             if (headerTopic != null && !headerTopic.isBlank()) {

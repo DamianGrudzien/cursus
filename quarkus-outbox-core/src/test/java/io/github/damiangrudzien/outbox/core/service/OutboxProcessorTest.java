@@ -42,13 +42,19 @@ class OutboxProcessorTest {
     }
 
     private OutboxProcessor newProcessor() {
-        return new OutboxProcessor(repository,
+        return newProcessor(repository);
+    }
+
+    private OutboxProcessor newProcessor(OutboxRepositoryMock activeRepository) {
+        OutboxProcessingTransactions transactions = new OutboxProcessingTransactions(
+                activeRepository, config, metrics, InstanceMocks.getLockRecoverable());
+        return new OutboxProcessor(activeRepository,
                 publisher,
                 config,
                 metrics,
                 InstanceMocks.getRecordingOutboxDeadEvent(deadEvents),
-                InstanceMocks.getLockRecoverable(),
-                InstanceMocks.getStaleLockRelease());
+                InstanceMocks.getStaleLockRelease(),
+                transactions);
     }
 
     @Test
@@ -143,13 +149,7 @@ class OutboxProcessorTest {
         poisonedRepository.save(event);
         publisher.setMode(OutboxEventPublisherMock.Mode.FAIL_SYNC);
 
-        OutboxProcessor processor = new OutboxProcessor(poisonedRepository,
-                publisher,
-                config,
-                metrics,
-                InstanceMocks.getRecordingOutboxDeadEvent(deadEvents),
-                InstanceMocks.getLockRecoverable(),
-                InstanceMocks.getStaleLockRelease());
+        OutboxProcessor processor = newProcessor(poisonedRepository);
 
         processor.processOutbox();
 
@@ -159,10 +159,12 @@ class OutboxProcessorTest {
 
     /**
      * Regression test for the bug where an unexpected RuntimeException while finalizing one
-     * event in the batch propagated out of the (shared, @Transactional) processOutbox() loop,
-     * which would have rolled back already-applied updates for every other event processed
-     * earlier in the same batch. Here, "B" throws from repository.update() on its first
-     * (successful) write; "A" must still end up PUBLISHED.
+     * event in the batch could propagate out of the whole processOutbox() loop instead of being
+     * contained to that one event. Now that each event's outcome is persisted in its own
+     * transaction via {@link OutboxProcessingTransactions#persist}, this also confirms that
+     * isolation holds at the orchestration level even outside a real JTA container. Here, "B"
+     * throws from repository.update() on its first (successful) write; "A" must still end up
+     * PUBLISHED.
      */
     @Test
     void givenOneEventFailsUnexpectedlyDuringFinalization_thenOtherEventsInTheBatchAreStillCommitted() {
@@ -178,13 +180,7 @@ class OutboxProcessorTest {
         poisonedRepository.save(OutboxRepositoryMock.pendingEvent("A"));
         poisonedRepository.save(OutboxRepositoryMock.pendingEvent("B"));
 
-        OutboxProcessor processor = new OutboxProcessor(poisonedRepository,
-                publisher,
-                config,
-                metrics,
-                InstanceMocks.getRecordingOutboxDeadEvent(deadEvents),
-                InstanceMocks.getLockRecoverable(),
-                InstanceMocks.getStaleLockRelease());
+        OutboxProcessor processor = newProcessor(poisonedRepository);
 
         processor.processOutbox();
 

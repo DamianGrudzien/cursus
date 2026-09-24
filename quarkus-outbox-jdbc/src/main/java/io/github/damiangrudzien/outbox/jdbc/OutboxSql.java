@@ -1,0 +1,222 @@
+package io.github.damiangrudzien.outbox.jdbc;
+
+/**
+ * SQL and DDL used by {@link JdbcOutboxRepository}, kept in one place so the repository class
+ * itself only holds JDBC execution/transaction logic. Package-private — these strings are an
+ * implementation detail of the JDBC storage module, never part of the public SPI.
+ */
+final class OutboxSql {
+
+    private OutboxSql() {
+    }
+
+    // -------------------------------------------------------------------------
+    // SQL
+    // -------------------------------------------------------------------------
+
+    static final String INSERT_SQL = """
+            INSERT INTO outbox_events
+                (id, event_type, aggregate_type, aggregate_id, payload, headers,
+                 status, retry_count, last_error, created_at, published_at,
+                 locked_until, locked_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """;
+
+    // The NOT EXISTS / earliest-per-aggregate predicates below guarantee that at most one
+    // event per aggregate_id is ever claimable cluster-wide at a time: NOT EXISTS blocks an
+    // aggregate that already has an event PROCESSING (possibly on another instance) or FAILED
+    // (still waiting for its retry — otherwise a newer PENDING event of the same aggregate
+    // could jump ahead of it, reordering delivery), and the "o.id = earliest eligible id"
+    // check stops a single instance from claiming more than one PENDING/FAILED row of the same
+    // aggregate in the very same batch. This matches on the earliest row's id (via
+    // ORDER BY created_at, id LIMIT 1), not on created_at's value directly: two events for the
+    // same aggregate can legitimately share the same created_at (e.g. inserted within the same
+    // millisecond, or coarser — MySQL's plain TIMESTAMP/DATETIME truncate to whole seconds
+    // without an explicit fractional-seconds precision), and matching by value would let both
+    // satisfy the predicate and be claimed together, violating the one-per-aggregate guarantee.
+    // "id ASC" as the tie-breaker doesn't need to reflect true insertion order — ties are, by
+    // definition, indistinguishable at the clock's resolution — it only needs to pick exactly
+    // one row deterministically. Window functions (ROW_NUMBER() OVER ...) would express this
+    // more naturally but PostgreSQL rejects them combined with FOR UPDATE in the same query, so
+    // this uses correlated subqueries instead.
+    static final String LOCK_PENDING_SQL = """
+            SELECT id FROM outbox_events o
+            WHERE status = 'PENDING'
+              AND NOT EXISTS (
+                  SELECT 1 FROM outbox_events e2
+                  WHERE e2.aggregate_id = o.aggregate_id
+                    AND e2.status IN ('PROCESSING', 'FAILED')
+              )
+              AND o.id = (
+                  SELECT e3.id FROM outbox_events e3
+                  WHERE e3.aggregate_id = o.aggregate_id
+                    AND e3.status = 'PENDING'
+                  ORDER BY e3.created_at ASC, e3.id ASC
+                  LIMIT 1
+              )
+            ORDER BY created_at ASC
+            LIMIT ?
+            FOR UPDATE SKIP LOCKED
+            """;
+
+    static final String LOCK_FAILED_SQL = """
+            SELECT id FROM outbox_events o
+            WHERE status = 'FAILED'
+              AND retry_count < ?
+              AND next_retry_at <= ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM outbox_events e2
+                  WHERE e2.aggregate_id = o.aggregate_id
+                    AND e2.status = 'PROCESSING'
+              )
+              AND o.id = (
+                  SELECT e3.id FROM outbox_events e3
+                  WHERE e3.aggregate_id = o.aggregate_id
+                    AND e3.status = 'FAILED'
+                    AND e3.retry_count < ?
+                    AND e3.next_retry_at <= ?
+                  ORDER BY e3.created_at ASC, e3.id ASC
+                  LIMIT 1
+              )
+            ORDER BY created_at ASC
+            LIMIT ?
+            FOR UPDATE SKIP LOCKED
+            """;
+
+    // Claiming binds the same lease/instanceId (and, for FAILED, maxRetryCount) to every row of
+    // the batch, so all claimed ids are set to PROCESSING in a single UPDATE ... WHERE id IN (...)
+    // rather than one round trip per row — completed dynamically by JdbcOutboxRepository since the
+    // number of ids varies per cycle (see SELECT_BY_IDS_PREFIX for the same pattern). The
+    // "AND status = '...'" guard is defense in depth, not load-bearing: these ids were already
+    // locked by this same transaction's FOR UPDATE SKIP LOCKED, so no other transaction could
+    // have changed their status in between.
+    static final String CLAIM_PENDING_SQL_PREFIX = """
+            UPDATE outbox_events
+            SET status       = 'PROCESSING',
+                locked_until = ?,
+                locked_by    = ?
+            WHERE status = 'PENDING'
+              AND id IN (
+            """;
+
+    static final String CLAIM_FAILED_SQL_PREFIX = """
+            UPDATE outbox_events
+            SET status       = 'PROCESSING',
+                locked_until = ?,
+                locked_by    = ?
+            WHERE status = 'FAILED'
+              AND retry_count < ?
+              AND id IN (
+            """;
+
+    static final String SELECT_BY_IDS_PREFIX = "SELECT * FROM outbox_events WHERE id IN (";
+
+    static final String ORDER_BY_CREATED_AT_SUFFIX = " ORDER BY created_at ASC";
+
+    // The "locked_by" guard is load-bearing: without it, an instance whose lease expired
+    // mid-publish (slow broker, GC pause) could finish AFTER recoverStaleLocks() already
+    // reset the row to PENDING and a DIFFERENT instance re-claimed and published it — and
+    // this UPDATE would then silently clobber that other instance's result (e.g. stomp a
+    // fresh PUBLISHED/PROCESSING back to FAILED). "locked_by = ?" blocks exactly that: once
+    // another instance has re-claimed the row, locked_by is its id, not ours, so our stale
+    // update becomes a no-op instead of a lost update. "OR locked_by IS NULL" is kept
+    // permissive for rows nobody currently holds a lease on — e.g. a row whose lease was
+    // recovered but not yet re-claimed by anyone, or one updated without ever going through
+    // the claim flow (as some tests do) — since there is no other instance's result to
+    // protect in that case.
+    static final String UPDATE_SQL = """
+            UPDATE outbox_events
+            SET status       = ?,
+                retry_count  = ?,
+                last_error   = ?,
+                published_at = ?,
+                locked_until = NULL,
+                locked_by    = NULL,
+                next_retry_at = ?
+            WHERE id = ?
+              AND (locked_by = ? OR locked_by IS NULL)
+            """;
+
+    static final String DELETE_PUBLISHED_SQL = """
+            DELETE FROM outbox_events
+            WHERE status = 'PUBLISHED'
+              AND published_at < ?
+            """;
+
+    static final String DELETE_DEAD_SQL = """
+            DELETE FROM outbox_events
+            WHERE status = 'DEAD'
+              AND created_at < ?
+            """;
+
+    static final String RECOVER_STALE_LOCKS_SQL = """
+            UPDATE outbox_events
+            SET status       = 'PENDING',
+                locked_until = NULL,
+                locked_by    = NULL
+            WHERE status = 'PROCESSING'
+              AND locked_until < ?
+            """;
+
+    static final String RELEASE_STALE_LOCKS_SQL = """
+            UPDATE outbox_events
+            SET status       = 'PENDING',
+                locked_until = NULL,
+                locked_by    = NULL
+            WHERE status = 'PROCESSING'
+              AND locked_by = ?
+            """;
+
+    // -------------------------------------------------------------------------
+    // DDL
+    // -------------------------------------------------------------------------
+
+    // Keep this in sync with the Flyway/Liquibase scripts under
+    // quarkus-outbox-jdbc/src/main/resources/db (both PostgreSQL and MySQL) — those are the
+    // schema definition for consumers who disable outbox.jdbc.auto-create-table, and must not
+    // drift from what this auto-create path produces.
+    //
+    // TIMESTAMP(3), not a bare TIMESTAMP: PostgreSQL's plain TIMESTAMP already defaults to
+    // microsecond precision, but MySQL/MariaDB's TIMESTAMP/DATETIME truncate to whole seconds
+    // without an explicit fractional-seconds precision (the MySQL Flyway migration under
+    // db/flyway/mysql already uses DATETIME(3) for exactly this reason). Losing sub-second
+    // precision on created_at lets two same-aggregate events inserted within the same second
+    // collide, which LOCK_PENDING_SQL/LOCK_FAILED_SQL's id-based tie-break tolerates for
+    // correctness (never claims both), but coarser timestamps still mean more frequent, needless
+    // ties. TIMESTAMP(p) is valid, portable syntax on both PostgreSQL and MySQL 8.0+/MariaDB
+    // 10.6+ (the minimum versions this repository already requires for FOR UPDATE SKIP LOCKED).
+    static final String CREATE_TABLE_SQL = """
+            CREATE TABLE IF NOT EXISTS outbox_events (
+                id             VARCHAR(36)     PRIMARY KEY,
+                event_type     VARCHAR(255)    NOT NULL,
+                aggregate_type VARCHAR(255)    NOT NULL,
+                aggregate_id   VARCHAR(255)    NOT NULL,
+                payload        TEXT            NOT NULL,
+                headers        TEXT,
+                status         VARCHAR(20)     NOT NULL DEFAULT 'PENDING',
+                retry_count    INT             NOT NULL DEFAULT 0,
+                last_error     TEXT,
+                created_at     TIMESTAMP(3)    NOT NULL,
+                published_at   TIMESTAMP(3),
+                locked_until   TIMESTAMP(3),
+                locked_by      VARCHAR(255),
+                next_retry_at  TIMESTAMP(3)
+            )
+            """;
+
+    // No "IF NOT EXISTS": MySQL 8.x doesn't support it on CREATE INDEX (MariaDB-only extension;
+    // see the MySQL Flyway V4 migration for the same issue). JdbcOutboxRepository.createTableIfNotExists()
+    // checks for the index's existence via DatabaseMetaData before running this, instead of
+    // relying on dialect-specific SQL syntax to make it idempotent.
+    static final String CREATE_INDEX_SQL = """
+            CREATE INDEX idx_outbox_status_created
+            ON outbox_events(status, created_at)
+            """;
+
+    // Supports the NOT EXISTS / earliest-per-aggregate correlated subqueries in
+    // LOCK_PENDING_SQL / LOCK_FAILED_SQL. Same "IF NOT EXISTS" caveat as CREATE_INDEX_SQL above.
+    static final String CREATE_AGGREGATE_INDEX_SQL = """
+            CREATE INDEX idx_outbox_aggregate_status
+            ON outbox_events(aggregate_id, status)
+            """;
+}

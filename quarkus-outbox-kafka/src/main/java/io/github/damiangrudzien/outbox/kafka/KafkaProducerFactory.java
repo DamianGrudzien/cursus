@@ -13,6 +13,7 @@ import org.apache.kafka.common.serialization.StringSerializer;
 
 import java.time.Duration;
 import java.util.Properties;
+import java.util.concurrent.TimeUnit;
 
 /**
  * CDI factory that creates the {@link KafkaProducer} used by {@link KafkaOutboxEventPublisher}.
@@ -25,16 +26,21 @@ import java.util.Properties;
  * outbox.kafka.producer.linger-ms=5
  * outbox.kafka.producer.enable-idempotence=true
  * </pre>
+ * The producer's {@code max.block.ms} is not independently configurable here — it is always
+ * derived from {@code outbox.publish.timeout-seconds}, so the whole cycle's publish budget stays
+ * governed by one property (see that property's Javadoc on {@code OutboxConfig.Publish}).
  */
 @Slf4j
 @ApplicationScoped
 public class KafkaProducerFactory {
 
     private final OutboxConfig.Kafka.Producer config;
+    private final long publishTimeoutSeconds;
 
     @Inject
     public KafkaProducerFactory(OutboxConfig config) {
         this.config = config.kafka().producer();
+        this.publishTimeoutSeconds = config.publish().timeoutSeconds();
     }
 
     /**
@@ -57,8 +63,17 @@ public class KafkaProducerFactory {
         props.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, config.enableIdempotence());
         config.clientId().ifPresent(id -> props.put(ProducerConfig.CLIENT_ID_CONFIG, id));
 
-        log.info("Creating Kafka producer for outbox: bootstrapServers={}, acks={}, idempotence={}",
-                config.bootstrapServers(), config.acks(), config.enableIdempotence());
+        // Bounds how long a single producer.send() call can block this thread (e.g. waiting on
+        // cluster metadata for a not-yet-seen topic) to outbox.publish.timeout-seconds — the same
+        // budget OutboxProcessor uses for the whole batch. Left at the client default (60s) this
+        // blocking call could by itself stall a polling cycle far longer than the configured
+        // publish timeout, since it happens before any of OutboxProcessor's own future-based
+        // timeout handling even starts.
+        long maxBlockMillis = TimeUnit.SECONDS.toMillis(publishTimeoutSeconds);
+        props.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, maxBlockMillis);
+
+        log.info("Creating Kafka producer for outbox: bootstrapServers={}, acks={}, idempotence={}, maxBlockMs={}",
+                config.bootstrapServers(), config.acks(), config.enableIdempotence(), maxBlockMillis);
 
         return new KafkaProducer<>(props);
     }

@@ -2,6 +2,7 @@ package io.github.damiangrudzien.outbox.core.deployment;
 
 import io.github.damiangrudzien.outbox.core.monitoring.OutboxMetrics;
 import io.github.damiangrudzien.outbox.core.serialization.OutboxHeadersSerializer;
+import io.github.damiangrudzien.outbox.core.service.OutboxProcessingTransactions;
 import io.github.damiangrudzien.outbox.core.service.OutboxProcessor;
 import io.github.damiangrudzien.outbox.core.service.OutboxService;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
@@ -37,19 +38,26 @@ public class QuarkusCoreBuildSteps {
     }
 
     /**
-     * Registers {@code OutboxService}, {@code OutboxMetrics}, {@code OutboxProcessor}, and
-     * {@code OutboxHeadersSerializer} as CDI beans via {@link AdditionalBeanBuildItem}. All four
-     * are already {@code @ApplicationScoped} in the runtime jar, but that annotation alone isn't
-     * discoverable by ArC here: {@code quarkus-outbox-core} ships without its own Jandex index
-     * (no {@code jandex-maven-plugin}), so nothing would otherwise scan this jar for
-     * bean-defining annotations. {@link AdditionalBeanBuildItem} tells ArC to register these
-     * classes directly, independent of any index — see {@link #indexOutboxCore()} for the one
-     * case where an index is still needed for a different consumer.
+     * Registers {@code OutboxService}, {@code OutboxMetrics}, {@code OutboxProcessor},
+     * {@code OutboxProcessingTransactions}, and {@code OutboxHeadersSerializer} as CDI beans via
+     * {@link AdditionalBeanBuildItem}. All five are already {@code @ApplicationScoped} in the
+     * runtime jar, but that annotation alone isn't discoverable by ArC here:
+     * {@code quarkus-outbox-core} ships without its own Jandex index (no
+     * {@code jandex-maven-plugin}), so nothing would otherwise scan this jar for bean-defining
+     * annotations. {@link AdditionalBeanBuildItem} tells ArC to register these classes directly,
+     * independent of any index — see {@link #indexOutboxCore()} for the one case where an index
+     * is still needed for a different consumer.
+     * <p>
+     * {@code OutboxProcessingTransactions} specifically needs to be a real, separately injected
+     * CDI bean (not folded into {@code OutboxProcessor} as private methods): its
+     * {@code @Transactional} methods only run in their own transaction when invoked through its
+     * CDI client proxy, which requires it to be injected and called from another bean rather than
+     * self-invoked.
      */
     @BuildStep
     public AdditionalBeanBuildItem additionalBuildStep() {
         return new AdditionalBeanBuildItem(OutboxService.class, OutboxMetrics.class, OutboxProcessor.class,
-                OutboxHeadersSerializer.class);
+                OutboxProcessingTransactions.class, OutboxHeadersSerializer.class);
     }
 
     /**

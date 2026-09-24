@@ -18,7 +18,8 @@ import jakarta.transaction.Transactional;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 
-import java.util.ArrayList;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,21 +38,30 @@ import java.util.concurrent.TimeoutException;
  *
  * <h2>Processing flow per cycle ({@link #processOutbox()})</h2>
  * <ol>
- *   <li><b>Crash recovery</b> — reset PROCESSING rows with expired leases → PENDING, via the
- *       optional {@link StaleLockRecoverable} SPI</li>
- *   <li>Claim PENDING events (up to {@code outbox.polling.batch-size})</li>
- *   <li>If {@code outbox.retry.enabled}, claim FAILED events within
- *       {@code outbox.retry.max-attempts} to fill the rest of the batch</li>
- *   <li>For each event: publish → on success PUBLISHED, on failure FAILED</li>
- *   <li>If retryCount >= {@code outbox.retry.max-attempts} → DEAD + log ERROR + Micrometer +
- *       CDI event</li>
+ *   <li><b>Claim</b> (one short transaction, {@link OutboxProcessingTransactions#claimBatch()}) —
+ *       recover PROCESSING rows with expired leases → PENDING via the optional
+ *       {@link StaleLockRecoverable} SPI, then claim PENDING events (up to
+ *       {@code outbox.polling.batch-size}) and, if {@code outbox.retry.enabled}, FAILED events
+ *       within {@code outbox.retry.max-attempts} to fill the rest of the batch</li>
+ *   <li><b>Publish</b> (no transaction, every event concurrently) — each claimed event is handed
+ *       to {@link OutboxEventPublisher#publishAsync}, and every future in the batch is awaited
+ *       against one shared deadline (see {@link #finalizeEvent})</li>
+ *   <li><b>Finalize</b> (one short transaction per event,
+ *       {@link OutboxProcessingTransactions#persist}) — on success PUBLISHED, on failure FAILED,
+ *       or DEAD once retryCount reaches {@code outbox.retry.max-attempts} (+ log ERROR +
+ *       Micrometer + CDI event, fired only after that transaction commits)</li>
  * </ol>
- * This job runs on the {@code @Scheduled} interval configured by
- * {@code outbox.polling.interval} (default 5s), each run wrapped in its own single
- * {@code @Transactional(REQUIRED)} transaction shared by every claim/update in that cycle. A
- * separate {@code @Scheduled} cron job, {@link #cleanupOldEvents()}
- * ({@code outbox.cleanup.cron}), deletes old PUBLISHED (and, opt-in, DEAD) rows in its own
- * transaction. Both jobs no-op entirely while {@code outbox.enabled=false}.
+ * This job runs on the {@code @Scheduled} interval configured by {@code outbox.polling.interval}
+ * (default 5s), with {@code concurrentExecution = SKIP} so a slow cycle is never joined by an
+ * overlapping one competing for the same connection pool. Claiming and persisting each run in
+ * their own short transaction via {@link OutboxProcessingTransactions} — deliberately not one
+ * transaction spanning the whole cycle, since that used to hold row locks and a pooled connection
+ * for as long as the slowest broker round-trip in the batch took: a single slow/hanging publish
+ * could exceed the JTA transaction timeout, rolling back every already-successful publish in the
+ * batch and causing the whole batch to be redelivered on the next cycle. A separate
+ * {@code @Scheduled} cron job, {@link #cleanupOldEvents()} ({@code outbox.cleanup.cron}), deletes
+ * old PUBLISHED (and, opt-in, DEAD) rows in its own transaction. Both jobs no-op entirely while
+ * {@code outbox.enabled=false}.
  *
  * <h2>Monitoring on DEAD events</h2>
  * Three layers fire simultaneously (see {@link #notifyDead(OutboxEvent)}):
@@ -84,8 +94,8 @@ public class OutboxProcessor {
     private final OutboxConfig config;
     private final OutboxMetrics metrics;
     private final Event<OutboxDeadEvent> deadEventBus;
-    private final Instance<StaleLockRecoverable> staleLockRecoverable;
     private final Instance<StaleLockRelease> staleLockRelease;
+    private final OutboxProcessingTransactions transactions;
 
     @Inject
     public OutboxProcessor(OutboxRepository repository,
@@ -93,15 +103,15 @@ public class OutboxProcessor {
                            OutboxConfig config,
                            OutboxMetrics metrics,
                            Event<OutboxDeadEvent> deadEventBus,
-                           Instance<StaleLockRecoverable> staleLockRecoverable,
-                           Instance<StaleLockRelease> staleLockRelease) {
+                           Instance<StaleLockRelease> staleLockRelease,
+                           OutboxProcessingTransactions transactions) {
         this.repository = repository;
         this.publisher = publisher;
         this.config = config;
         this.metrics = metrics;
         this.deadEventBus = deadEventBus;
-        this.staleLockRecoverable = staleLockRecoverable;
         this.staleLockRelease = staleLockRelease;
+        this.transactions = transactions;
     }
 
     // -------------------------------------------------------------------------
@@ -109,34 +119,23 @@ public class OutboxProcessor {
     // -------------------------------------------------------------------------
 
     /**
-     * Runs one polling cycle: recovers stale locks, claims a batch of PENDING (and, if retry is
-     * enabled, FAILED) events, and publishes each of them, persisting the outcome of every
-     * attempt before the transaction commits.
+     * Runs one polling cycle: claims a batch of PENDING (and, if retry is enabled, FAILED)
+     * events, publishes each of them concurrently, and persists the outcome of every attempt.
      * <p>
      * Invoked by the Quarkus scheduler every {@code outbox.polling.interval}; not intended to be
-     * called directly. The whole cycle — every claim and every {@link OutboxRepository#update}
-     * for events in the batch — runs inside a single {@code @Transactional(REQUIRED)}
-     * transaction, so a claimed-but-unfinalized event is never left half-updated: it either
-     * commits with its final status or the whole batch rolls back and the events revert to
-     * claimable on the next cycle. A no-op if {@code outbox.enabled=false}.
+     * called directly. Claiming happens in one short transaction
+     * ({@link OutboxProcessingTransactions#claimBatch()}); publishing then happens with no
+     * transaction open at all, every event concurrently, bounded by one deadline shared across
+     * the whole batch (see {@link #finalizeEvent}); each event's outcome is then persisted in its
+     * own short transaction ({@link OutboxProcessingTransactions#persist}), isolated from every
+     * other event in the batch. A no-op if {@code outbox.enabled=false}.
      */
-    @Scheduled(every = "${outbox.polling.interval:PT5S}", identity = "outbox-processor")
-    @Transactional(Transactional.TxType.REQUIRED)
+    @Scheduled(every = "${outbox.polling.interval:PT5S}", identity = "outbox-processor",
+            concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     public void processOutbox() {
         if (!config.enabled()) return;
 
-        recoverStaleLocks();
-
-        int batchSize = config.polling().batchSize();
-
-        List<OutboxEvent> events = new ArrayList<>(repository.findPendingEvents(batchSize));
-
-        if (config.retry().enabled()) {
-            int remaining = batchSize - events.size();
-            if (remaining > 0) {
-                events.addAll(repository.findFailedEvents(remaining, config.retry().maxAttempts()));
-            }
-        }
+        List<OutboxEvent> events = transactions.claimBatch();
 
         if (events.isEmpty()) {
             log.trace("No pending outbox events found.");
@@ -151,29 +150,34 @@ public class OutboxProcessor {
             CompletableFuture<Void> asyncEvent = this.processAsyncEvent(event);
             mapEvents.putIfAbsent(event, asyncEvent);
         });
-        mapEvents.forEach(this::finalizeEvent);
+
+        // One deadline shared by every future in the batch, not restarted per event: every
+        // publishAsync() call above already dispatched concurrently, so the underlying sends
+        // race each other, not queue up — an independent per-event timeout on top of that would
+        // let sequential future.get() calls stack into up to batch-size * timeout of worst-case
+        // wall-clock wait even though the sends themselves finish concurrently.
+        Instant batchDeadline = Instant.now().plusSeconds(config.publish().timeoutSeconds());
+        mapEvents.forEach((event, future) -> finalizeEvent(event, future, batchDeadline));
     }
 
     /**
-     * Awaits the outcome of one event's publish attempt and persists it, inside the same JTA
-     * transaction as the rest of {@link #processOutbox()}'s batch.
+     * Awaits the outcome of one event's publish attempt against the batch's shared deadline and
+     * persists it in its own transaction, via {@link OutboxProcessingTransactions#persist}.
      * <p>
      * Any {@link RuntimeException} escaping this method (e.g. an overflow in
      * {@code markFailed}'s backoff math, a broken {@code MeterRegistry}, a bug in a custom
-     * publisher/repository) is deliberately caught and logged rather than left to propagate: it
-     * would otherwise roll back the whole batch transaction, including {@link OutboxRepository#update}
-     * calls already committed-in-flight for events earlier in this batch that were genuinely
-     * published to the real broker — reverting their rows to {@code PROCESSING} and causing a
-     * duplicate delivery for the entire batch, not just the event that misbehaved. An
-     * {@link Error} is intentionally left to propagate, since a JVM-level failure should still
-     * abort the transaction.
+     * publisher/repository, or {@code persist} itself failing) is deliberately caught and logged
+     * rather than left to propagate: it can only roll back this one event's own short
+     * transaction, never another event's already-committed status, so there is nothing left here
+     * for the exception to protect by propagating further. An {@link Error} is intentionally left
+     * to propagate, since a JVM-level failure should still abort in-flight work.
      */
-    private void finalizeEvent(OutboxEvent event, CompletableFuture<Void> future) {
+    private void finalizeEvent(OutboxEvent event, CompletableFuture<Void> future, Instant batchDeadline) {
         try {
             try {
-                future.get(config.publish().timeoutSeconds(), TimeUnit.SECONDS);
+                awaitDeadline(future, batchDeadline);
                 event.markPublished();
-                repository.update(event);
+                transactions.persist(event);
 
                 metrics.recordPublished(event.getEventType(), event.getAggregateType());
                 log.info("Outbox event published: id={}, type={}, aggregateId={}",
@@ -187,9 +191,23 @@ public class OutboxProcessor {
             }
         } catch (RuntimeException unexpected) {
             log.error("Unexpected error while finalizing outbox event; skipping it for this " +
-                            "cycle without rolling back the rest of the batch: id={}, type={}, aggregateId={}",
+                            "cycle: id={}, type={}, aggregateId={}",
                     event.getId(), event.getEventType(), event.getAggregateId(), unexpected);
         }
+    }
+
+    /**
+     * Waits for {@code future} to complete, but never past {@code batchDeadline} — unlike
+     * {@code future.get(timeout, unit)} called fresh per event, the remaining budget shrinks as
+     * later events in the batch are awaited, instead of every event getting its own full timeout.
+     */
+    private void awaitDeadline(CompletableFuture<Void> future, Instant batchDeadline)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        long remainingMillis = Duration.between(Instant.now(), batchDeadline).toMillis();
+        if (remainingMillis <= 0) {
+            throw new TimeoutException("Outbox publish batch deadline exceeded");
+        }
+        future.get(remainingMillis, TimeUnit.MILLISECONDS);
     }
 
     /**
@@ -262,7 +280,12 @@ public class OutboxProcessor {
         // Persist DEAD before notifying: notifyDead()'s log/metric/CDI-event layers claim the
         // event is "durably DEAD in the database" (see OutboxDeadEvent's javadoc) — that must
         // already be true by the time any observer sees it, not merely about to become true.
-        repository.update(event);
+        // transactions.persist() runs in its own transaction and only returns after that
+        // transaction has committed (or throws, propagating out of this method, if it rolled
+        // back instead) — so reaching the notifyDead() call below is itself the proof that DEAD
+        // is durably persisted, not merely applied to an in-memory object that might still roll
+        // back later.
+        transactions.persist(event);
 
         if (dead) {
             notifyDead(event);
@@ -314,32 +337,15 @@ public class OutboxProcessor {
     }
 
     // -------------------------------------------------------------------------
-    // Internal — stale lock recovery
-    // -------------------------------------------------------------------------
-
-    /**
-     * Delegates to {@link StaleLockRecoverable#recoverStaleLocks()} if the current repository
-     * implements it; a plain no-op otherwise, since not every storage backend uses lease-based
-     * locking.
-     */
-    private void recoverStaleLocks() {
-        if (staleLockRecoverable.isUnsatisfied()) return;
-
-        long recovered = staleLockRecoverable.get().recoverStaleLocks();
-        if (recovered > 0) {
-            metrics.recordRecovered(recovered);
-        }
-    }
-
-    // -------------------------------------------------------------------------
     // Release all locks on shutdown
     // -------------------------------------------------------------------------
 
     /**
      * Releases this instance's own PROCESSING leases back to PENDING on graceful shutdown, via
      * {@link StaleLockRelease#releaseStaleLocks()} if the current repository implements it (a
-     * no-op otherwise). Unlike {@link #recoverStaleLocks()} — which reclaims leases that have
-     * already expired, regardless of which instance held them — this runs once, immediately,
+     * no-op otherwise). Unlike stale-lock recovery (see {@link OutboxProcessingTransactions#claimBatch()})
+     * — which reclaims leases that have already expired, regardless of which instance held them
+     * — this runs once, immediately,
      * scoped to this instance's own in-flight leases, so another instance doesn't have to wait
      * out the full {@code outbox.jdbc.lease-duration-seconds} before it can pick up work this
      * instance was still holding when it shut down.

@@ -6,9 +6,24 @@
             http://www.liquibase.org/xml/ns/dbchangelog
             http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
 
-    <changeSet id="0003-add-next-retry-at" author="quarkus-outbox">
+    <!--
+    Split by dbms, like 0001-create-outbox-events.xml: a bare "TIMESTAMP" type would give
+    next_retry_at different semantics than the table's other timestamp columns per dialect — a
+    naive (non-tz) column on PostgreSQL where the rest are TIMESTAMPTZ, and MySQL's
+    auto-converting TIMESTAMP type (session-time_zone-relative) instead of the plain, literal
+    DATETIME(3) every other column on this table uses there.
+    -->
+    <changeSet id="0003-add-next-retry-at" author="quarkus-outbox" dbms="postgresql">
         <addColumn tableName="outbox_events">
-            <column name="next_retry_at" type="TIMESTAMP">
+            <column name="next_retry_at" type="TIMESTAMPTZ">
+                <constraints nullable="true" unique="false"/>
+            </column>
+        </addColumn>
+    </changeSet>
+
+    <changeSet id="0003-add-next-retry-at" author="quarkus-outbox" dbms="mysql,mariadb">
+        <addColumn tableName="outbox_events">
+            <column name="next_retry_at" type="DATETIME(3)">
                 <constraints nullable="true" unique="false"/>
             </column>
         </addColumn>

@@ -1,8 +1,10 @@
 package io.github.damiangrudzien.outbox.jdbc;
 
 import io.agroal.api.AgroalDataSource;
+import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
 import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
+import io.github.damiangrudzien.outbox.core.serialization.OutboxHeadersSerializer;
 import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -15,8 +17,10 @@ import java.sql.*;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.List;
 import java.util.Map;
+import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.*;
 
@@ -36,6 +40,12 @@ class JdbcOutboxRepositoryTestIT {
 
     @Inject
     private ClaimEventTestHelper claimEventTestHelper;
+
+    @Inject
+    private OutboxConfig outboxConfig;
+
+    @Inject
+    private OutboxHeadersSerializer headersSerializer;
 
     @BeforeEach
     void beforeEach() {
@@ -109,7 +119,12 @@ class JdbcOutboxRepositoryTestIT {
         try (Connection connection = dataSource.getConnection()) {
 
             try (PreparedStatement preparedStatement1 = connection.prepareStatement("UPDATE outbox_events SET locked_until = ? WHERE id = ?")) {
-                preparedStatement1.setObject(1, Timestamp.from(Instant.now().minusSeconds(secondsToSubtract)));
+                // UTC calendar, not plain setObject(): JdbcOutboxRepository reads/writes this
+                // naive (non-tz) column exclusively through a UTC Calendar (see JdbcOutboxRepository.utcCalendar()),
+                // so this direct write needs to follow the same convention, or the comparison in
+                // recoverStaleLocks() below would be off by the JVM's default-timezone offset.
+                preparedStatement1.setTimestamp(1, Timestamp.from(Instant.now().minusSeconds(secondsToSubtract)),
+                        Calendar.getInstance(TimeZone.getTimeZone("UTC")));
                 preparedStatement1.setString(2, id1);
                 preparedStatement1.executeUpdate();
             }
@@ -138,6 +153,82 @@ class JdbcOutboxRepositoryTestIT {
             Assertions.assertEquals(1L, recovered);
             Assertions.assertEquals("PENDING", list2.get(0));
             Assertions.assertEquals("PROCESSING", list3.get(0));
+        }
+    }
+
+    /**
+     * Regression coverage for the {@code locked_by} guard in {@code OutboxSql.UPDATE_SQL}
+     * ({@code WHERE id = ? AND (locked_by = ? OR locked_by IS NULL)}), which the audited findings
+     * flagged as untested: every existing test used a single repository instance/{@code instanceId},
+     * so a stale update from an instance that no longer holds the lease was never exercised.
+     * Simulates two application instances (two {@code JdbcOutboxRepository} objects, each with
+     * its own generated {@code instanceId}, sharing the same real datasource) racing on one
+     * event's lease after a stale-lock recovery hands it to the second instance.
+     */
+    @Test
+    void givenTwoInstancesRaceOnALease_whenStaleInstanceUpdatesAfterAnotherInstanceReclaimedTheRow_thenTheStaleUpdateIsRejected()
+            throws SQLException {
+        JdbcOutboxRepository repoA = new JdbcOutboxRepository(dataSource, headersSerializer, outboxConfig);
+        JdbcOutboxRepository repoB = new JdbcOutboxRepository(dataSource, headersSerializer, outboxConfig);
+
+        OutboxEvent seed = buildPendingEvent("RACE", UUID.randomUUID().toString(), Instant.now());
+        repoA.save(seed);
+
+        // beforeEach() already seeded EVENTS_COUNT other PENDING events with an earlier
+        // created_at, so a batch of 1 would claim one of those instead of "RACE" — claim a batch
+        // big enough to cover all of them and pick "RACE" out specifically. The other claimed
+        // events are harmless: they stay PROCESSING under repoA's lease, untouched by the rest
+        // of this test.
+        OutboxEvent claimedByA = claimEventTestHelper.claimPendingBatch(repoA, EVENTS_COUNT + 1).stream()
+                .filter(event -> "RACE".equals(event.getId()))
+                .findFirst()
+                .orElse(null);
+        Assertions.assertNotNull(claimedByA);
+
+        // Simulate A's lease expiring while A is still "working" on it (e.g. a long GC pause or
+        // a slow broker) — recovery on another instance resets the row and lets B claim it fresh,
+        // exactly as JdbcOutboxRepository.recoverStaleLocks() would do for a genuinely crashed
+        // instance. Same UTC-calendar convention as JdbcOutboxRepository itself (see its
+        // utcCalendar() javadoc) — otherwise this raw write would disagree with recoverStaleLocks()'s
+        // own comparison under a non-UTC JVM default timezone.
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement ps = connection.prepareStatement(
+                     "UPDATE outbox_events SET locked_until = ? WHERE id = ?")) {
+            ps.setTimestamp(1, Timestamp.from(Instant.now().minusSeconds(60)),
+                    Calendar.getInstance(TimeZone.getTimeZone("UTC")));
+            ps.setString(2, "RACE");
+            ps.executeUpdate();
+        }
+
+        long recovered = repoB.recoverStaleLocks();
+        Assertions.assertEquals(1L, recovered);
+
+        OutboxEvent claimedByB = claimEventTestHelper.claimOnePending(repoB);
+        Assertions.assertNotNull(claimedByB);
+        Assertions.assertEquals("RACE", claimedByB.getId());
+
+        // A doesn't know its lease was stolen — it still tries to persist its own outcome.
+        claimedByA.markPublished();
+        repoA.update(claimedByA);
+
+        // The locked_by guard must have rejected A's stale write: the row must still be exactly
+        // what B's claim set it to (PROCESSING), not PUBLISHED — otherwise A would have silently
+        // clobbered B's in-flight claim.
+        Assertions.assertEquals("PROCESSING", currentStatus("RACE"));
+
+        // B's own update, using its own locked_by, must succeed normally.
+        claimedByB.markPublished();
+        repoB.update(claimedByB);
+        Assertions.assertEquals("PUBLISHED", currentStatus("RACE"));
+    }
+
+    private String currentStatus(String id) throws SQLException {
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement ps = connection.prepareStatement("SELECT status FROM outbox_events WHERE id = ?")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
         }
     }
 

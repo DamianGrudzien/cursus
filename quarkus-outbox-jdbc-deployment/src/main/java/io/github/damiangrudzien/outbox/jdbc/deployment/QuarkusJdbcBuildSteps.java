@@ -13,9 +13,6 @@ import io.quarkus.deployment.builditem.ServiceStartBuildItem;
 import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
 
-import java.time.Duration;
-import java.time.format.DateTimeParseException;
-
 /**
  * Build-time steps for the {@code quarkus-outbox-jdbc} extension: registering the
  * {@link FeatureBuildItem}, exposing {@code JdbcOutboxRepository} to ArC, guaranteeing table
@@ -93,22 +90,21 @@ public class QuarkusJdbcBuildSteps {
 
         long leaseDurationSeconds = config.getOptionalValue("outbox.jdbc.lease-duration-seconds", Long.class)
                 .orElse(30L);
-        String pollingIntervalRaw = config.getOptionalValue("outbox.polling.interval", String.class).orElse("PT5S");
+        long publishTimeoutSeconds = config.getOptionalValue("outbox.publish.timeout-seconds", Long.class)
+                .orElse(10L);
 
-        Duration pollingInterval;
-        try {
-            pollingInterval = Duration.parse(pollingIntervalRaw);
-        } catch (DateTimeParseException e) {
-            // Already reported by quarkus-outbox-core-deployment's own validation.
-            return;
-        }
-
-        if (leaseDurationSeconds <= pollingInterval.getSeconds()) {
+        // A claimed row is committed PROCESSING for as long as this cycle's publish/await phase
+        // legitimately runs, which is bounded by outbox.publish.timeout-seconds (see
+        // OutboxProcessor's batch deadline). The lease must comfortably outlive that, otherwise
+        // stale-lock recovery on another instance could reclaim (and re-publish) an event while
+        // the instance that actually claimed it is still within its normal publish timeout —
+        // causing a duplicate delivery, not just a delay.
+        if (leaseDurationSeconds <= publishTimeoutSeconds) {
             throw new IllegalStateException(
                     "outbox.jdbc.lease-duration-seconds (" + leaseDurationSeconds + "s) must be greater than "
-                            + "outbox.polling.interval (" + pollingInterval.getSeconds() + "s) — otherwise "
-                            + "stale-lock recovery could release an event's lease while this very instance "
-                            + "is still actively processing it.");
+                            + "outbox.publish.timeout-seconds (" + publishTimeoutSeconds + "s) — otherwise "
+                            + "stale-lock recovery could reclaim an event's lease while another instance is "
+                            + "still within its normal publish timeout for it, causing a duplicate delivery.");
         }
     }
 }

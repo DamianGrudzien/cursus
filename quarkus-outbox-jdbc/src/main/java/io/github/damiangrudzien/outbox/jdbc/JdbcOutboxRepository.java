@@ -15,6 +15,7 @@ import jakarta.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
 
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -22,7 +23,9 @@ import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.List;
+import java.util.TimeZone;
 import java.util.UUID;
 
 /**
@@ -101,6 +104,23 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
 
     private final int leaseDurationSeconds;
 
+    // Every timestamp column in this schema is either naive (PostgreSQL's auto-create/Flyway
+    // TIMESTAMP(3) without a timezone) or auto-converting relative to a session timezone (MySQL's
+    // DATETIME has neither issue, but earlier schema drift briefly gave next_retry_at MySQL's
+    // TIMESTAMP type instead — see the V3 migrations). Binding every setTimestamp/getTimestamp
+    // call through this UTC Calendar makes the JDBC driver always read/write those columns as
+    // "wall-clock value == UTC representation of the Instant", regardless of the JVM's or
+    // session's default timezone — otherwise two instances running with different TZ (or one
+    // instance during a DST transition) could disagree on ordering/expiry comparisons by hours.
+    // A fresh Calendar per call, not a shared field: Calendar is mutable and JDBC drivers are not
+    // guaranteed to treat a caller-supplied one as read-only, so sharing one instance across the
+    // concurrent callers of this @ApplicationScoped bean would be a data race.
+    private static final TimeZone UTC = TimeZone.getTimeZone("UTC");
+
+    private static Calendar utcCalendar() {
+        return Calendar.getInstance(UTC);
+    }
+
     private final AgroalDataSource dataSource;
     private final OutboxHeadersSerializer headersSerializer;
 
@@ -156,9 +176,9 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             ps.setString(7, event.getStatus().name());
             ps.setInt(8, event.getRetryCount());
             ps.setString(9, event.getLastError());
-            ps.setTimestamp(10, Timestamp.from(event.getCreatedAt()));
-            ps.setTimestamp(11, null);
-            ps.setTimestamp(12, null);
+            ps.setTimestamp(10, Timestamp.from(event.getCreatedAt()), utcCalendar());
+            ps.setTimestamp(11, null, utcCalendar());
+            ps.setTimestamp(12, null, utcCalendar());
             ps.setString(13, null);
         });
     }
@@ -174,7 +194,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                 },
                 (conn, ids, lease) -> {
                     PreparedStatement ps = conn.prepareStatement(claimSql(OutboxSql.CLAIM_PENDING_SQL_PREFIX, ids.size()));
-                    ps.setTimestamp(1, lease);
+                    ps.setTimestamp(1, lease, utcCalendar());
                     ps.setString(2, instanceId);
                     bindIds(ps, 3, ids);
                     return ps;
@@ -190,15 +210,15 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                     PreparedStatement ps = conn.prepareStatement(OutboxSql.LOCK_FAILED_SQL);
                     Timestamp now = Timestamp.from(Instant.now());
                     ps.setInt(1, maxRetryCount);
-                    ps.setTimestamp(2, now);
+                    ps.setTimestamp(2, now, utcCalendar());
                     ps.setInt(3, maxRetryCount);
-                    ps.setTimestamp(4, now);
+                    ps.setTimestamp(4, now, utcCalendar());
                     ps.setInt(5, batchSize);
                     return ps;
                 },
                 (conn, ids, lease) -> {
                     PreparedStatement ps = conn.prepareStatement(claimSql(OutboxSql.CLAIM_FAILED_SQL_PREFIX, ids.size()));
-                    ps.setTimestamp(1, lease);
+                    ps.setTimestamp(1, lease, utcCalendar());
                     ps.setString(2, instanceId);
                     ps.setInt(3, maxRetryCount);
                     bindIds(ps, 4, ids);
@@ -214,9 +234,9 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             ps.setInt(2, event.getRetryCount());
             ps.setString(3, event.getLastError());
             ps.setTimestamp(4, event.getPublishedAt() != null
-                    ? Timestamp.from(event.getPublishedAt()) : null);
+                    ? Timestamp.from(event.getPublishedAt()) : null, utcCalendar());
             ps.setTimestamp(5, event.getNextRetryAt() != null
-                    ? Timestamp.from(event.getNextRetryAt()) : null);
+                    ? Timestamp.from(event.getNextRetryAt()) : null, utcCalendar());
             ps.setString(6, event.getId());
             ps.setString(7, instanceId);
         });
@@ -243,13 +263,13 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
 
     private int deleteOlderThan(String sql, int olderThanDays, String errorMessage) {
         Instant cutoff = Instant.now().minusSeconds((long) olderThanDays * 86400);
-        return executeUpdate(sql, errorMessage, ps -> ps.setTimestamp(1, Timestamp.from(cutoff)));
+        return executeUpdate(sql, errorMessage, ps -> ps.setTimestamp(1, Timestamp.from(cutoff), utcCalendar()));
     }
 
     @Override
     public long recoverStaleLocks() {
         int recovered = executeUpdate(OutboxSql.RECOVER_STALE_LOCKS_SQL, "Failed to recover stale outbox locks",
-                ps -> ps.setTimestamp(1, Timestamp.from(Instant.now())));
+                ps -> ps.setTimestamp(1, Timestamp.from(Instant.now()), utcCalendar()));
 
         if (recovered > 0) {
             log.warn("Recovered {} stale-locked outbox event(s) back to PENDING (instanceId={}).",
@@ -269,11 +289,13 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
      * transaction, by {@code JdbcOutboxRecorder} at {@code @Record(RUNTIME_INIT)} for real
      * consumers (guaranteed to complete before {@code StartupEvent} fires), and by
      * {@code TestOutboxTableInitializer} for this module's own {@code @QuarkusTest}s, which
-     * never load the {@code -deployment} module and so don't go through the recorder. A failure
-     * to create either index is logged at debug level and otherwise swallowed rather than
-     * propagated — the indexes are a performance optimization, not required for correctness, so
-     * a pre-existing index (e.g. from a previous run, or a Flyway/Liquibase-managed schema)
-     * should never fail startup.
+     * never load the {@code -deployment} module and so don't go through the recorder. Index
+     * creation is made idempotent by checking {@link DatabaseMetaData} first (see
+     * {@link #createIndexIfMissing}) rather than {@code CREATE INDEX IF NOT EXISTS}, which MySQL
+     * 8.x doesn't support — a failure on the index-creation statement itself (e.g. two instances
+     * racing to create it on first startup) is logged at WARN and otherwise swallowed, since the
+     * indexes are a performance optimization, not required for correctness, so a losing statement
+     * in a genuine race should never fail startup.
      *
      * @throws OutboxPersistenceException if the table itself could not be created
      */
@@ -282,20 +304,33 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
              Statement stmt = conn.createStatement()) {
 
             stmt.execute(OutboxSql.CREATE_TABLE_SQL);
-            try {
-                stmt.execute(OutboxSql.CREATE_INDEX_SQL);
-            } catch (SQLException ex) {
-                log.debug("Index may already exist: {}", ex.getMessage());
-            }
-            try {
-                stmt.execute(OutboxSql.CREATE_AGGREGATE_INDEX_SQL);
-            } catch (SQLException ex) {
-                log.debug("Index may already exist: {}", ex.getMessage());
-            }
+            createIndexIfMissing(conn, "idx_outbox_status_created", OutboxSql.CREATE_INDEX_SQL);
+            createIndexIfMissing(conn, "idx_outbox_aggregate_status", OutboxSql.CREATE_AGGREGATE_INDEX_SQL);
             log.info("Outbox JDBC table initialized (instanceId={}).", instanceId);
 
         } catch (SQLException e) {
             throw new OutboxPersistenceException("Failed to create outbox table", e);
+        }
+    }
+
+    // DatabaseMetaData.getIndexInfo(), not "CREATE INDEX IF NOT EXISTS": that syntax is a
+    // PostgreSQL/MariaDB extension MySQL 8.x rejects (see OutboxSql.CREATE_INDEX_SQL), so
+    // CREATE_INDEX_SQL/CREATE_AGGREGATE_INDEX_SQL are plain, portable "CREATE INDEX" statements
+    // and existence is checked here instead, uniformly across every supported dialect.
+    private void createIndexIfMissing(Connection conn, String indexName, String createIndexSql) throws SQLException {
+        try (ResultSet rs = conn.getMetaData().getIndexInfo(conn.getCatalog(), null, "outbox_events", false, false)) {
+            while (rs.next()) {
+                if (indexName.equalsIgnoreCase(rs.getString("INDEX_NAME"))) {
+                    return;
+                }
+            }
+        }
+        try (Statement stmt = conn.createStatement()) {
+            stmt.execute(createIndexSql);
+        } catch (SQLException ex) {
+            log.warn("Failed to create index {} on outbox_events (may already exist from a " +
+                    "concurrent startup, or the schema is Flyway/Liquibase-managed): {}",
+                    indexName, ex.getMessage());
         }
     }
 
@@ -327,10 +362,11 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
 
     /**
      * IMPORTANT: this method deliberately does NOT call {@code setAutoCommit}/{@code commit}/
-     * {@code rollback}. It is always invoked from {@code OutboxProcessor.processOutbox()},
-     * which is annotated {@code @Transactional}. The connection returned by the Agroal
-     * datasource is therefore already enlisted in the ambient JTA transaction managed by
-     * Narayana — calling {@code setAutoCommit(false)} on an enlisted connection throws
+     * {@code rollback}. It is always invoked (via {@code findPendingEvents}/{@code findFailedEvents})
+     * from {@code OutboxProcessingTransactions.claimBatch()}, which is annotated
+     * {@code @Transactional}. The connection returned by the Agroal datasource is therefore
+     * already enlisted in the ambient JTA transaction managed by Narayana — calling
+     * {@code setAutoCommit(false)} on an enlisted connection throws
      * {@code SQLException: Can't change autocommit inside a managed transaction}.
      * <p>
      * The {@code FOR UPDATE} row locks taken by the lock statement are held until the
@@ -422,7 +458,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     // -------------------------------------------------------------------------
 
     private OutboxEvent mapRow(ResultSet rs) throws SQLException {
-        Timestamp publishedAt = rs.getTimestamp("published_at");
+        Timestamp publishedAt = rs.getTimestamp("published_at", utcCalendar());
         return OutboxEvent.builder()
                 .id(rs.getString("id"))
                 .eventType(rs.getString("event_type"))
@@ -433,7 +469,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                 .status(OutboxEventStatus.valueOf(rs.getString("status")))
                 .retryCount(rs.getInt("retry_count"))
                 .lastError(rs.getString("last_error"))
-                .createdAt(rs.getTimestamp("created_at").toInstant())
+                .createdAt(rs.getTimestamp("created_at", utcCalendar()).toInstant())
                 .publishedAt(publishedAt != null ? publishedAt.toInstant() : null)
                 .build();
     }

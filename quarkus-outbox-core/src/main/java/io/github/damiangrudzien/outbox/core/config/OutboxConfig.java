@@ -132,11 +132,18 @@ public interface OutboxConfig {
 
     interface Publish {
         /**
-         * How long to wait for a single event to be acknowledged by the publisher (e.g. a
-         * Kafka broker ack) before treating the attempt as a timeout/failure. Shared by
-         * {@code OutboxProcessor} (bounding {@code publishAsync()}'s future) and the built-in
-         * Kafka publisher's synchronous {@code publish()} method, so it only needs to be
-         * tuned in one place.
+         * How long {@code OutboxProcessor} is willing to wait, in total, for every event in one
+         * polling-cycle batch to be acknowledged by the publisher (e.g. Kafka broker acks) before
+         * treating whichever attempts are still outstanding as timed out. This is a single
+         * deadline shared by the whole batch, computed once when the batch starts waiting, not a
+         * per-event timeout restarted for each one — every event is already published
+         * concurrently, so a shared deadline bounds total wall-clock wait at this value
+         * regardless of {@code outbox.polling.batch-size}, instead of letting per-event timeouts
+         * stack up to {@code batch-size * timeoutSeconds} in the worst case. Also used as-is by
+         * the built-in Kafka publisher's synchronous {@code publish()} method (a single-event
+         * call, so there the whole value applies to that one event) and by
+         * {@code KafkaProducerFactory} to bound the producer's {@code max.block.ms}, so it only
+         * needs to be tuned in one place.
          * Default: {@code 10}
          */
         @WithDefault("10")
