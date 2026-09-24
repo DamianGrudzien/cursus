@@ -130,13 +130,14 @@ public class OutboxProcessor {
      * transaction open at all, every event concurrently, bounded by one deadline shared across
      * the whole batch (see {@link #finalizeEvent}); each event's outcome is then persisted in its
      * own short transaction ({@link OutboxProcessingTransactions#persist}), isolated from every
-     * other event in the batch. A no-op if {@code outbox.enabled=false}.
+     * other event in the batch. Skipped entirely if {@code outbox.enabled=false} — see
+     * {@link OutboxDisabledSkipPredicate} — so a disabled outbox produces zero scheduler
+     * executions instead of a steady stream of empty ones.
      */
     @Scheduled(every = "${outbox.polling.interval:PT5S}", identity = "outbox-processor",
-            concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
+            concurrentExecution = Scheduled.ConcurrentExecution.SKIP,
+            skipExecutionIf = OutboxDisabledSkipPredicate.class)
     public void processOutbox() {
-        if (!config.enabled()) return;
-
         List<OutboxEvent> events = transactions.claimBatch();
 
         if (events.isEmpty()) {
@@ -220,10 +221,11 @@ public class OutboxProcessor {
      * {@code outbox.cleanup.dead-retention-days}.
      * <p>
      * Invoked by the Quarkus scheduler on the {@code outbox.cleanup.cron} schedule; not
-     * intended to be called directly. A no-op if {@code outbox.enabled=false} or
-     * {@code outbox.cleanup.enabled=false}. DEAD cleanup stays opt-in because a DEAD event was
-     * never delivered, so deleting it discards data unless the application already captured it
-     * via {@link OutboxDeadEvent} or an equivalent dead-letter process.
+     * intended to be called directly. Skipped entirely if {@code outbox.enabled=false} (see
+     * {@link OutboxDisabledSkipPredicate}); a no-op if {@code outbox.cleanup.enabled=false}.
+     * DEAD cleanup stays opt-in because a DEAD event was never delivered, so deleting it discards
+     * data unless the application already captured it via {@link OutboxDeadEvent} or an
+     * equivalent dead-letter process.
      * <p>
      * Deletes in batches of {@code outbox.cleanup.batch-size}, each batch its own transaction via
      * {@link OutboxProcessingTransactions#deletePublishedBatch}/{@link OutboxProcessingTransactions#deleteDeadBatch}
@@ -231,9 +233,10 @@ public class OutboxProcessor {
      * instead of one unbounded {@code DELETE} holding locks and generating replication/WAL volume
      * for the entire backlog at once.
      */
-    @Scheduled(cron = "${outbox.cleanup.cron:0 0 0 * * ?}", identity = "outbox-cleanup")
+    @Scheduled(cron = "${outbox.cleanup.cron:0 0 0 * * ?}", identity = "outbox-cleanup",
+            skipExecutionIf = OutboxDisabledSkipPredicate.class)
     public void cleanupOldEvents() {
-        if (!config.enabled() || !config.cleanup().enabled()) return;
+        if (!config.cleanup().enabled()) return;
 
         int batchSize = config.cleanup().batchSize();
 
@@ -266,12 +269,13 @@ public class OutboxProcessor {
      * Invoked by the Quarkus scheduler on its own {@code outbox.metrics.stats-interval} schedule
      * (default 30s), deliberately independent of {@code outbox.polling.interval}: computing these
      * stats is a {@code GROUP BY} scan of the table and doesn't need to run on every claim cycle.
-     * A no-op if {@code outbox.enabled=false}.
+     * Skipped entirely if {@code outbox.enabled=false} — see {@link OutboxDisabledSkipPredicate}.
      */
     @Scheduled(every = "${outbox.metrics.stats-interval:PT30S}", identity = "outbox-stats",
-            concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
+            concurrentExecution = Scheduled.ConcurrentExecution.SKIP,
+            skipExecutionIf = OutboxDisabledSkipPredicate.class)
     public void refreshBacklogStats() {
-        if (!config.enabled() || statsProvider.isUnsatisfied()) return;
+        if (statsProvider.isUnsatisfied()) return;
 
         metrics.recordBacklogStats(statsProvider.get().currentBacklogStats());
     }

@@ -317,6 +317,29 @@ class JdbcOutboxRepositoryTestIT {
         Assertions.assertTrue(failedBatch.contains("OLD"));
     }
 
+    /**
+     * Regression coverage for {@code mapRow} not mapping {@code next_retry_at} back into the
+     * domain object on read — {@code nextRetryAt} was set correctly in the database (used
+     * correctly by {@code LOCK_FAILED_SQL}'s own {@code WHERE} clause, as proven by the test
+     * above) but silently came back {@code null} on every {@code OutboxEvent} loaded from a
+     * query, a trap for any future code reading it off a freshly-claimed event.
+     */
+    @Test
+    void givenFailedEventWithNextRetryAt_whenClaimed_thenNextRetryAtIsPopulatedOnTheLoadedEvent() {
+        OutboxEvent event = buildPendingEvent("RETRY-AT", UUID.randomUUID().toString(), Instant.now().minusSeconds(60));
+        jdbcOutboxRepository.save(event);
+        event.markFailed("boom", Duration.ZERO); // nextRetryAt = now (Duration.ZERO base delay)
+        jdbcOutboxRepository.update(event);
+
+        List<OutboxEvent> reclaimed = claimEventTestHelper.getFailedEventsInBatch(15, 5);
+
+        OutboxEvent reloaded = reclaimed.stream()
+                .filter(e -> "RETRY-AT".equals(e.getId()))
+                .findFirst()
+                .orElseThrow();
+        Assertions.assertNotNull(reloaded.getNextRetryAt());
+    }
+
     @Test
     void givenDeadEvent_whenRequeued_thenBecomesPendingWithClearedFieldsAndIsIdempotent() throws SQLException {
         OutboxEvent event = buildPendingEvent("DEAD1", UUID.randomUUID().toString(), Instant.now());

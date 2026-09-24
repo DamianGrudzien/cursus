@@ -23,6 +23,12 @@ public class ClaimEventTestHelper {
         return jdbcOutboxRepository.findFailedEvents(batch, maxRetryCount).stream().map(OutboxEvent::getId).toList();
     }
 
+    /** Like {@link #getFailedIdsInBatch}, but returning the full claimed events, not just ids. */
+    @Transactional
+    public List<OutboxEvent> getFailedEventsInBatch(int batch, int maxRetryCount) {
+        return jdbcOutboxRepository.findFailedEvents(batch, maxRetryCount);
+    }
+
     /**
      * Like {@link #getIdsInBatch}, but against a caller-supplied repository instance instead of
      * the CDI-managed singleton — lets a test construct a second {@code JdbcOutboxRepository}

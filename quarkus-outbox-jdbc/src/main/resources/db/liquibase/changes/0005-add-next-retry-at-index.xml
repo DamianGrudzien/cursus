@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="
+            http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+
+    <!--
+    Supports LOCK_FAILED_SQL's WHERE status = 'FAILED' AND next_retry_at <= ? (and its
+    earliest-per-aggregate correlated subquery). Split by dbms, like
+    0001-create-outbox-events.xml: PostgreSQL gets a partial index (next_retry_at is only
+    meaningful for FAILED rows), MySQL/MariaDB get a full (status, next_retry_at) index since
+    partial indexes aren't available there.
+    -->
+    <changeSet id="0005-add-next-retry-at-index" author="quarkus-outbox" dbms="postgresql">
+        <sql>
+            CREATE INDEX IF NOT EXISTS idx_outbox_failed_next_retry_at
+            ON outbox_events (next_retry_at)
+            WHERE status = 'FAILED';
+        </sql>
+    </changeSet>
+
+    <changeSet id="0005-add-next-retry-at-index" author="quarkus-outbox" dbms="mysql,mariadb">
+        <createIndex indexName="idx_outbox_status_next_retry_at"
+                     tableName="outbox_events">
+            <column name="status"/>
+            <column name="next_retry_at"/>
+        </createIndex>
+    </changeSet>
+</databaseChangeLog>

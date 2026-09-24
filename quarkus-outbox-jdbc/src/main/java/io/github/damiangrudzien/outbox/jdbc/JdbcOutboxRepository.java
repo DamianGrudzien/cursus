@@ -404,6 +404,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             createIndexIfMissing(conn, "idx_outbox_status_created", OutboxSql.CREATE_INDEX_SQL);
             createIndexIfMissing(conn, "idx_outbox_aggregate_status", OutboxSql.CREATE_AGGREGATE_INDEX_SQL);
             createIndexIfMissing(conn, "idx_outbox_published_at", OutboxSql.CREATE_PUBLISHED_AT_INDEX_SQL);
+            createIndexIfMissing(conn, "idx_outbox_status_next_retry_at", OutboxSql.CREATE_NEXT_RETRY_AT_INDEX_SQL);
             log.info("Outbox JDBC table initialized (instanceId={}).", instanceId);
 
         } catch (SQLException e) {
@@ -592,6 +593,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
 
     private OutboxEvent mapRow(ResultSet rs) throws SQLException {
         Timestamp publishedAt = rs.getTimestamp("published_at", utcCalendar());
+        Timestamp nextRetryAt = rs.getTimestamp("next_retry_at", utcCalendar());
         return OutboxEvent.builder()
                 .id(rs.getString("id"))
                 .eventType(rs.getString("event_type"))
@@ -604,6 +606,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                 .lastError(rs.getString("last_error"))
                 .createdAt(rs.getTimestamp("created_at", utcCalendar()).toInstant())
                 .publishedAt(publishedAt != null ? publishedAt.toInstant() : null)
+                .nextRetryAt(nextRetryAt != null ? nextRetryAt.toInstant() : null)
                 .build();
     }
 }

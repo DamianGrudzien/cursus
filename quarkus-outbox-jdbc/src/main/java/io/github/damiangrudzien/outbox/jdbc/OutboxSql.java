@@ -348,4 +348,16 @@ final class OutboxSql {
             CREATE INDEX idx_outbox_published_at
             ON outbox_events(status, published_at)
             """;
+
+    // Supports LOCK_FAILED_SQL_*'s WHERE status = 'FAILED' AND next_retry_at <= ? (and its
+    // earliest-per-aggregate correlated subquery) — without this, that query is a sequential
+    // scan whenever FAILED rows exist. A full (status, next_retry_at) index, not a partial one:
+    // auto-create's DDL is deliberately dialect-agnostic (see CREATE_TABLE_SQL's own comment),
+    // and MySQL has no partial indexes at all; the Flyway/Liquibase migrations give PostgreSQL
+    // consumers the more targeted partial version instead. Same "IF NOT EXISTS" caveat as
+    // CREATE_INDEX_SQL above.
+    static final String CREATE_NEXT_RETRY_AT_INDEX_SQL = """
+            CREATE INDEX idx_outbox_status_next_retry_at
+            ON outbox_events(status, next_retry_at)
+            """;
 }

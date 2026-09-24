@@ -126,19 +126,28 @@ public class OutboxEvent {
 
     private static final int MAX_BACKOFF_EXPONENT = 20;
 
+    // A publish failure's message can be an entire exception chain's worth of text (e.g. Kafka's
+    // ExecutionException often wraps several causes' messages together) — capped so a single
+    // pathological failure doesn't bloat every retry's UPDATE, and so an admin UI/log rendering
+    // lastError has a predictable upper bound.
+    private static final int MAX_LAST_ERROR_LENGTH = 2000;
+
     /**
      * Transitions this event to {@code FAILED} after an unsuccessful publish attempt: records
-     * {@code errorMessage} as {@link #getLastError()}, increments {@link #getRetryCount()}, and
-     * computes {@link #getNextRetryAt()} as {@code now + baseDelay * 2^retryCount} (exponential
-     * backoff, exponent capped at 20 to avoid overflowing {@link Duration#multipliedBy(long)}
-     * for a very large {@code outbox.retry.max-attempts}).
+     * {@code errorMessage} as {@link #getLastError()} (truncated to
+     * {@value #MAX_LAST_ERROR_LENGTH} characters if longer), increments {@link #getRetryCount()},
+     * and computes {@link #getNextRetryAt()} as {@code now + baseDelay * 2^retryCount}
+     * (exponential backoff, exponent capped at 20 to avoid overflowing
+     * {@link Duration#multipliedBy(long)} for a very large {@code outbox.retry.max-attempts}).
      * <p>
      * Called by {@code OutboxProcessor} for every failed attempt, including the one that pushes
      * {@link #getRetryCount()} to {@code outbox.retry.max-attempts} — the caller is responsible
      * for calling {@link #markDead()} afterwards in that case; this method never transitions
      * straight to {@code DEAD} itself.
      *
-     * @param errorMessage description of the failure, stored verbatim as {@link #getLastError()}
+     * @param errorMessage description of the failure; truncated before being stored as
+     *                     {@link #getLastError()} if longer than {@value #MAX_LAST_ERROR_LENGTH}
+     *                     characters
      * @param baseDelay    base backoff delay ({@code outbox.retry.base-delay}) before exponential
      *                     scaling
      */
@@ -146,7 +155,9 @@ public class OutboxEvent {
         int exponent = Math.min(retryCount, MAX_BACKOFF_EXPONENT);
         this.nextRetryAt = Instant.now().plus(baseDelay.multipliedBy((long) Math.pow(2, exponent)));
         this.retryCount++;
-        this.lastError = errorMessage;
+        this.lastError = errorMessage != null && errorMessage.length() > MAX_LAST_ERROR_LENGTH
+                ? errorMessage.substring(0, MAX_LAST_ERROR_LENGTH)
+                : errorMessage;
         this.status = OutboxEventStatus.FAILED;
     }
 

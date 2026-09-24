@@ -1,6 +1,7 @@
 package io.github.damiangrudzien.outbox.core.service;
 
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
+import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
 import io.github.damiangrudzien.outbox.core.spi.OutboxRepository;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -60,7 +61,13 @@ public class OutboxService {
      * @throws jakarta.transaction.TransactionalException if called without an active
      *         transaction (wrapping a {@link jakarta.transaction.TransactionRequiredException}
      *         as its cause) — annotate your calling method with {@code @Transactional}
-     * @throws IllegalArgumentException if any required field on {@code event} is null or blank
+     * @throws IllegalArgumentException if any required field on {@code event} is null or blank,
+     *         or if {@code event} was built with a {@code status} other than {@code PENDING} or
+     *         a non-zero {@code retryCount}/non-null {@code publishedAt} — {@code OutboxEvent}'s
+     *         generated builder exposes every field, including ones only {@code OutboxProcessor}
+     *         is supposed to set as an event moves through its lifecycle; publishing an event
+     *         built with, say, {@code status(PUBLISHED)} would persist a row that claims to have
+     *         been delivered without ever actually reaching the broker
      * @throws io.github.damiangrudzien.outbox.core.spi.OutboxPersistenceException if the underlying
      *         {@link io.github.damiangrudzien.outbox.core.spi.OutboxRepository} fails to persist the event
      */
@@ -76,13 +83,31 @@ public class OutboxService {
     /**
      * Fails fast on a required-but-blank field, rather than letting an incomplete event reach
      * the storage layer and surface as an opaque {@code SQLException} from a {@code NOT NULL}
-     * column violation, far from where the mistake was actually made.
+     * column violation, far from where the mistake was actually made. Also fails fast on a
+     * caller-supplied {@code status}/{@code retryCount}/{@code publishedAt} that isn't the
+     * builder's own default: {@link OutboxEvent}'s generated builder exposes every field, but
+     * only {@code OutboxProcessor}'s {@code markPublished}/{@code markFailed}/{@code markDead}
+     * are supposed to ever set these — a caller passing e.g. {@code status(PUBLISHED)} would
+     * silently persist a row claiming delivery that never happened.
      */
     private void validate(OutboxEvent event) {
         requireNonBlank(event.getEventType(), "eventType");
         requireNonBlank(event.getAggregateType(), "aggregateType");
         requireNonBlank(event.getAggregateId(), "aggregateId");
         requireNonBlank(event.getPayload(), "payload");
+
+        if (event.getStatus() != OutboxEventStatus.PENDING) {
+            throw new IllegalArgumentException(
+                    "OutboxEvent.status must be PENDING when published, but was: " + event.getStatus()
+                            + " — only OutboxProcessor's mark*() methods are meant to change it");
+        }
+        if (event.getRetryCount() != 0) {
+            throw new IllegalArgumentException(
+                    "OutboxEvent.retryCount must be 0 when published, but was: " + event.getRetryCount());
+        }
+        if (event.getPublishedAt() != null) {
+            throw new IllegalArgumentException("OutboxEvent.publishedAt must be null when published");
+        }
     }
 
     private void requireNonBlank(String value, String fieldName) {
