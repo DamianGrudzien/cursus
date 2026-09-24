@@ -192,6 +192,115 @@ final class OutboxSql {
             LIMIT ?
             """;
 
+    // -------------------------------------------------------------------------
+    // PostgreSQL claim queries: no correlated subqueries
+    // -------------------------------------------------------------------------
+    //
+    // Why a separate set for PostgreSQL: every portable claim query above is a set of correlated
+    // per-row checks (NOT EXISTS / earliest-per-aggregate), and how fast those run depends
+    // entirely on the planner picking a per-aggregate index probe for them. It only does that
+    // when its statistics roughly match reality. An outbox table's statistics are routinely far
+    // off exactly when it matters: normally almost every row is PUBLISHED, so the planner believes
+    // PENDING/FAILED rows are rare; when a broker outage or load spike suddenly creates tens of
+    // thousands of them, and before autovacuum re-analyzes the table, it plans those checks as
+    // scans of the whole (status, created_at) range per candidate row — quadratic. Measured on
+    // 24k PENDING + 5.6k FAILED with stale statistics: 7.5 s (anti-join form) to 54 s (the
+    // original "o.id = (SELECT ... LIMIT 1)" form) per claim, versus ~50 ms with fresh statistics.
+    // In the stress app that stalled every instance for 30+ s during flaky-broker.
+    //
+    // These queries instead compute everything per aggregate in single passes that no statistics
+    // can turn quadratic: one MATERIALIZED CTE of blocked aggregates (hashed NOT IN), one of the
+    // PENDING/FAILED rows numbered per aggregate by seq (one sort), and a join back to
+    // outbox_events by primary key to lock the chosen rows. ~60 ms for the same data with stale
+    // or fresh statistics alike, and at 1M rows with 10k rows blocked behind a DEAD event.
+    //
+    // The recheck on the locked row is written "o.status || '' = '...'" on purpose: a plain
+    // "o.status = '...'" is indexable, and with the same stale statistics the planner joins via
+    // the (status, created_at) index instead of the primary key — quadratic again. The recheck
+    // itself is load-bearing: after SKIP LOCKED locks a row that another transaction changed and
+    // committed after this statement's snapshot, PostgreSQL re-evaluates the locked table's quals
+    // against the new row version, which is what stops a claim from taking a row another instance
+    // has just claimed. The CTEs' rows come from the snapshot and are not rechecked, which is
+    // fine: a head that became PROCESSING elsewhere fails the recheck, and an aggregate that got
+    // blocked after the snapshot got blocked by claiming exactly that head.
+    //
+    // "%s" is the blocking status list (depends on outbox.ordering.dead-blocks-aggregate).
+    private static final String PG_LOCK_PENDING_HEADS_TEMPLATE = """
+            WITH blocked AS MATERIALIZED (
+                SELECT DISTINCT aggregate_id FROM outbox_events WHERE status IN (%s)
+            ),
+            pending AS MATERIALIZED (
+                SELECT id, aggregate_id, created_at,
+                       COUNT(*) OVER (PARTITION BY aggregate_id) AS pending_count,
+                       ROW_NUMBER() OVER (PARTITION BY aggregate_id ORDER BY seq) AS rn
+                FROM outbox_events
+                WHERE status = 'PENDING'
+            )
+            SELECT o.id, o.aggregate_id, o.seq, p.pending_count > 1 AS has_tail
+            FROM pending p
+            JOIN outbox_events o ON o.id = p.id
+            WHERE p.rn = 1
+              AND p.aggregate_id NOT IN (SELECT aggregate_id FROM blocked)
+              AND o.status || '' = 'PENDING'
+            ORDER BY p.created_at ASC
+            LIMIT ?
+            FOR UPDATE OF o SKIP LOCKED
+            """;
+
+    static final String PG_LOCK_PENDING_HEADS_SQL_DEAD_BLOCKS =
+            PG_LOCK_PENDING_HEADS_TEMPLATE.formatted("'PROCESSING', 'FAILED', 'DEAD'");
+    static final String PG_LOCK_PENDING_HEADS_SQL_DEAD_ALLOWS =
+            PG_LOCK_PENDING_HEADS_TEMPLATE.formatted("'PROCESSING', 'FAILED'");
+
+    // All chain tails of one claim in one statement: rows numbered 2..K within their aggregate's
+    // PENDING rows (the locked head is number 1). A row skipped by SKIP LOCKED shows up as a
+    // missing number, so JdbcOutboxRepository keeps, per aggregate, only the run 2, 3, ... up to
+    // the first gap — the same no-gap rule as the portable path's double read. Bound to the heads'
+    // aggregate ids (a text[] parameter), so it's a single pass over those aggregates' PENDING
+    // rows whatever the statistics say.
+    static final String PG_LOCK_PENDING_TAILS_SQL = """
+            WITH pending AS MATERIALIZED (
+                SELECT id, aggregate_id,
+                       ROW_NUMBER() OVER (PARTITION BY aggregate_id ORDER BY seq) AS rn
+                FROM outbox_events
+                WHERE status = 'PENDING'
+                  AND aggregate_id = ANY (?)
+            )
+            SELECT o.id, p.aggregate_id, p.rn
+            FROM pending p
+            JOIN outbox_events o ON o.id = p.id
+            WHERE p.rn BETWEEN 2 AND ?
+              AND o.status || '' = 'PENDING'
+            ORDER BY p.aggregate_id, p.rn
+            FOR UPDATE OF o SKIP LOCKED
+            """;
+
+    private static final String PG_LOCK_FAILED_TEMPLATE = """
+            WITH blocked AS MATERIALIZED (
+                SELECT DISTINCT aggregate_id FROM outbox_events WHERE status IN (%s)
+            ),
+            failed AS MATERIALIZED (
+                SELECT id, aggregate_id, created_at,
+                       ROW_NUMBER() OVER (PARTITION BY aggregate_id ORDER BY seq) AS rn
+                FROM outbox_events
+                WHERE status = 'FAILED'
+                  AND retry_count < ?
+                  AND next_retry_at <= ?
+            )
+            SELECT o.id
+            FROM failed f
+            JOIN outbox_events o ON o.id = f.id
+            WHERE f.rn = 1
+              AND f.aggregate_id NOT IN (SELECT aggregate_id FROM blocked)
+              AND o.status || '' = 'FAILED'
+            ORDER BY f.created_at ASC
+            LIMIT ?
+            FOR UPDATE OF o SKIP LOCKED
+            """;
+
+    static final String PG_LOCK_FAILED_SQL_DEAD_BLOCKS = PG_LOCK_FAILED_TEMPLATE.formatted("'PROCESSING', 'DEAD'");
+    static final String PG_LOCK_FAILED_SQL_DEAD_ALLOWS = PG_LOCK_FAILED_TEMPLATE.formatted("'PROCESSING'");
+
     // Claiming binds the same lease/instanceId (and, for FAILED, maxRetryCount) to every row of
     // the batch, so all claimed ids are set to PROCESSING in a single UPDATE ... WHERE id IN (...)
     // rather than one round trip per row — completed dynamically by JdbcOutboxRepository since the

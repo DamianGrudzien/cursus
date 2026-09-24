@@ -27,7 +27,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
 
@@ -136,6 +141,14 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     private final String lockPendingSql;
     private final String lockPendingHeadsSql;
     private final String lockFailedSql;
+    private final String pgLockPendingHeadsSql;
+    private final String pgLockFailedSql;
+
+    // Whether the datasource is PostgreSQL, which gets its own claim queries (see the
+    // "PostgreSQL claim queries" section of OutboxSql for why). Resolved lazily from the first
+    // connection's metadata rather than in the constructor, so creating this bean never needs a
+    // live database.
+    private volatile Boolean postgres;
 
     @Inject
     public JdbcOutboxRepository(AgroalDataSource dataSource,
@@ -150,6 +163,10 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                 ? OutboxSql.LOCK_PENDING_SQL_DEAD_BLOCKS : OutboxSql.LOCK_PENDING_SQL_DEAD_ALLOWS;
         this.lockPendingHeadsSql = deadBlocksAggregate
                 ? OutboxSql.LOCK_PENDING_HEADS_SQL_DEAD_BLOCKS : OutboxSql.LOCK_PENDING_HEADS_SQL_DEAD_ALLOWS;
+        this.pgLockPendingHeadsSql = deadBlocksAggregate
+                ? OutboxSql.PG_LOCK_PENDING_HEADS_SQL_DEAD_BLOCKS : OutboxSql.PG_LOCK_PENDING_HEADS_SQL_DEAD_ALLOWS;
+        this.pgLockFailedSql = deadBlocksAggregate
+                ? OutboxSql.PG_LOCK_FAILED_SQL_DEAD_BLOCKS : OutboxSql.PG_LOCK_FAILED_SQL_DEAD_ALLOWS;
         this.lockFailedSql = deadBlocksAggregate
                 ? OutboxSql.LOCK_FAILED_SQL_DEAD_BLOCKS : OutboxSql.LOCK_FAILED_SQL_DEAD_ALLOWS;
     }
@@ -209,7 +226,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         return claimEvents(
                 batchSize,
                 conn -> {
-                    PreparedStatement ps = conn.prepareStatement(lockPendingSql);
+                    PreparedStatement ps = conn.prepareStatement(isPostgres(conn) ? pgLockPendingHeadsSql : lockPendingSql);
                     ps.setInt(1, batchSize);
                     return ps;
                 },
@@ -252,8 +269,9 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         Timestamp leaseExpiry = Timestamp.from(Instant.now().plusSeconds(leaseDurationSeconds));
 
         try (Connection conn = dataSource.getConnection()) {
+            boolean pg = isPostgres(conn);
             List<ChainHead> heads = new ArrayList<>();
-            try (PreparedStatement ps = conn.prepareStatement(lockPendingHeadsSql)) {
+            try (PreparedStatement ps = conn.prepareStatement(pg ? pgLockPendingHeadsSql : lockPendingHeadsSql)) {
                 ps.setInt(1, batchSize);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
@@ -268,13 +286,17 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
 
             heads.forEach(head -> claimedIds.add(head.id()));
             int remaining = batchSize - heads.size();
-            for (ChainHead head : heads) {
-                if (remaining <= 0) break;
-                if (!head.hasTail()) continue;
+            if (pg) {
+                claimedIds.addAll(lockChainTailsPostgres(conn, heads, maxEventsPerAggregate, remaining));
+            } else {
+                for (ChainHead head : heads) {
+                    if (remaining <= 0) break;
+                    if (!head.hasTail()) continue;
 
-                List<String> tail = lockChainTail(conn, head, Math.min(maxEventsPerAggregate - 1, remaining));
-                claimedIds.addAll(tail);
-                remaining -= tail.size();
+                    List<String> tail = lockChainTail(conn, head, Math.min(maxEventsPerAggregate - 1, remaining));
+                    claimedIds.addAll(tail);
+                    remaining -= tail.size();
+                }
             }
 
             try (PreparedStatement claimPs = conn.prepareStatement(
@@ -298,6 +320,48 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     }
 
     private record ChainHead(String id, String aggregateId, long seq, boolean hasTail) {
+    }
+
+    // PostgreSQL: every tail in one statement (OutboxSql.PG_LOCK_PENDING_TAILS_SQL). Rows come back
+    // numbered within their aggregate (the head is 1); a row skipped by SKIP LOCKED leaves a hole
+    // in the numbering, so each tail is cut at the first number that isn't the next expected one.
+    // Capacity is then handed out in head order, like the portable path, so the first heads' chains
+    // are filled first. Rows locked here but not kept stay PENDING; their locks end with the claim.
+    private List<String> lockChainTailsPostgres(Connection conn, List<ChainHead> heads,
+                                                int maxEventsPerAggregate, int remaining) throws SQLException {
+        if (remaining <= 0) return List.of();
+        List<String> aggregateIds = heads.stream().filter(ChainHead::hasTail).map(ChainHead::aggregateId).toList();
+        if (aggregateIds.isEmpty()) return List.of();
+
+        Map<String, List<String>> tails = new HashMap<>();
+        Set<String> gapped = new HashSet<>();
+        try (PreparedStatement ps = conn.prepareStatement(OutboxSql.PG_LOCK_PENDING_TAILS_SQL)) {
+            ps.setArray(1, conn.createArrayOf("varchar", aggregateIds.toArray()));
+            ps.setInt(2, maxEventsPerAggregate);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String aggregateId = rs.getString("aggregate_id");
+                    if (gapped.contains(aggregateId)) continue;
+
+                    List<String> tail = tails.computeIfAbsent(aggregateId, id -> new ArrayList<>());
+                    if (rs.getLong("rn") == tail.size() + 2) {
+                        tail.add(rs.getString("id"));
+                    } else {
+                        gapped.add(aggregateId);
+                    }
+                }
+            }
+        }
+
+        List<String> claimed = new ArrayList<>();
+        for (ChainHead head : heads) {
+            if (remaining <= 0) break;
+            List<String> tail = tails.getOrDefault(head.aggregateId(), List.of());
+            List<String> taken = tail.subList(0, Math.min(tail.size(), remaining));
+            claimed.addAll(taken);
+            remaining -= taken.size();
+        }
+        return claimed;
     }
 
     // Longest common prefix of the locked and the plainly-visible tail: the locked list can only
@@ -341,8 +405,15 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         return claimEvents(
                 batchSize,
                 conn -> {
-                    PreparedStatement ps = conn.prepareStatement(lockFailedSql);
                     Timestamp now = Timestamp.from(Instant.now());
+                    if (isPostgres(conn)) {
+                        PreparedStatement ps = conn.prepareStatement(pgLockFailedSql);
+                        ps.setInt(1, maxRetryCount);
+                        ps.setTimestamp(2, now, utcCalendar());
+                        ps.setInt(3, batchSize);
+                        return ps;
+                    }
+                    PreparedStatement ps = conn.prepareStatement(lockFailedSql);
                     ps.setInt(1, maxRetryCount);
                     ps.setTimestamp(2, now, utcCalendar());
                     ps.setInt(3, maxRetryCount);
@@ -575,8 +646,17 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     // PostgreSQL/MariaDB extension MySQL 8.x rejects (see OutboxSql.CREATE_INDEX_SQL), so
     // CREATE_INDEX_SQL/CREATE_AGGREGATE_INDEX_SQL are plain, portable "CREATE INDEX" statements
     // and existence is checked here instead, uniformly across every supported dialect.
+    private boolean isPostgres(Connection conn) throws SQLException {
+        Boolean known = postgres;
+        if (known == null) {
+            known = conn.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT).contains("postgresql");
+            postgres = known;
+        }
+        return known;
+    }
+
     private static boolean isMySql(Connection conn) throws SQLException {
-        String product = conn.getMetaData().getDatabaseProductName().toLowerCase(java.util.Locale.ROOT);
+        String product = conn.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT);
         return product.contains("mysql") || product.contains("mariadb");
     }
 

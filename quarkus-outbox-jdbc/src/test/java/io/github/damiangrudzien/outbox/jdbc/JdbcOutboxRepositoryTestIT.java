@@ -381,6 +381,43 @@ class JdbcOutboxRepositoryTestIT {
         Assertions.assertTrue(claimed.stream().noneMatch(event -> aggregateId.equals(event.getAggregateId())));
     }
 
+    /**
+     * Regression test for the claim query going quadratic under stale planner statistics (see
+     * the "PostgreSQL claim queries" section of OutboxSql): statistics taken while the table held
+     * no PENDING/FAILED rows at all, then a sudden backlog of 30k rows — what a broker outage
+     * looks like before autovacuum catches up. The correlated-subquery form needed 7.5–54 s per
+     * claim on this data; the CTE form ~60 ms. The bound is deliberately generous so this only
+     * catches a plan regression, not a slow CI machine.
+     */
+    @Test
+    void givenStaleStatisticsAndSuddenBacklog_whenClaiming_thenClaimStaysFast() throws SQLException {
+        try (Connection connection = dataSource.getConnection();
+             Statement stmt = connection.createStatement()) {
+            stmt.execute("TRUNCATE TABLE outbox_events");
+            stmt.execute("INSERT INTO outbox_events (id, event_type, aggregate_type, aggregate_id, payload, status, created_at) "
+                    + "SELECT 'hist-' || g, 'E', 'A', 'hist-' || g, '{}', 'PUBLISHED', now() FROM generate_series(1, 100) g");
+            stmt.execute("ANALYZE outbox_events");
+            stmt.execute("INSERT INTO outbox_events (id, event_type, aggregate_type, aggregate_id, payload, status, retry_count, created_at, next_retry_at) "
+                    + "SELECT 'o-' || a || '-' || e, 'E', 'A', 'ord-' || a, '{}', "
+                    + "CASE WHEN e = 1 AND a <= 5600 THEN 'FAILED' ELSE 'PENDING' END, "
+                    + "CASE WHEN e = 1 AND a <= 5600 THEN 1 ELSE 0 END, "
+                    + "now() - interval '2 minutes' + ((a * 3 + e) || ' milliseconds')::interval, "
+                    // A fixed past value, not now(): next_retry_at is a timestamp without time zone,
+                    // and now() would be rendered in the session's (JVM default) time zone.
+                    + "CASE WHEN e = 1 AND a <= 5600 THEN TIMESTAMP '2000-01-01 00:00:00' END "
+                    + "FROM generate_series(1, 10000) a, generate_series(1, 3) e");
+        }
+
+        long start = System.nanoTime();
+        List<OutboxEvent> pending = claimEventTestHelper.claimChains(500, 10);
+        List<String> failed = claimEventTestHelper.getFailedIdsInBatch(500, 5);
+        Duration elapsed = Duration.ofNanos(System.nanoTime() - start);
+
+        Assertions.assertEquals(500, pending.size());
+        Assertions.assertEquals(500, failed.size());
+        Assertions.assertTrue(elapsed.compareTo(Duration.ofSeconds(5)) < 0, "claims took " + elapsed);
+    }
+
     private void seedAggregate(String aggregateId, String idPrefix, int count, Instant firstCreatedAt) {
         for (int i = 1; i <= count; i++) {
             jdbcOutboxRepository.save(buildPendingEvent(idPrefix + i, aggregateId, firstCreatedAt.plusMillis(i)));
