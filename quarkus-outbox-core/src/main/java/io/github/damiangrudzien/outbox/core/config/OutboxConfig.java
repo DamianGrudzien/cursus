@@ -51,6 +51,11 @@ public interface OutboxConfig {
     Retry retry();
 
     /**
+     * Per-aggregate delivery ordering configuration.
+     */
+    Ordering ordering();
+
+    /**
      * Publish timeout configuration.
      */
     Publish publish();
@@ -111,9 +116,16 @@ public interface OutboxConfig {
         /**
          * Whether {@code OutboxProcessor} also claims {@code FAILED} events (whose backoff delay
          * has elapsed) to fill the remainder of each batch, alongside newly-claimed
-         * {@code PENDING} events. When {@code false}, {@code FAILED} events are left untouched
-         * forever — they will never reach {@code DEAD}, since nothing claims them for another
-         * attempt.
+         * {@code PENDING} events.
+         * <p>
+         * When {@code false}, a failed publish attempt goes straight to {@code DEAD} instead of
+         * {@code FAILED} — {@code OutboxProcessor} never claims {@code FAILED} events for another
+         * attempt with this setting off, so leaving the event in {@code FAILED} would mean it's
+         * silently stuck forever: no automatic retry, no {@code DEAD} monitoring (log/metric/CDI
+         * event), and (unless {@link Ordering#deadBlocksAggregate()} is set to {@code false}) its
+         * aggregate blocked indefinitely with no visible signal of why. Going straight to
+         * {@code DEAD} instead surfaces the failure through the normal DEAD-monitoring channels
+         * right away.
          * Default: {@code true}
          */
         @WithDefault("true")
@@ -128,6 +140,34 @@ public interface OutboxConfig {
          */
         @WithDefault("PT1M")
         Duration baseDelay();
+    }
+
+    interface Ordering {
+        /**
+         * Whether a {@code DEAD} event keeps blocking further delivery for its
+         * {@code aggregateId}, the same way a {@code PROCESSING} or {@code FAILED} event already
+         * does (see the {@code NOT EXISTS} predicate in {@code JdbcOutboxRepository}'s claim
+         * queries).
+         * <p>
+         * {@code true} (the default) preserves this library's per-aggregate ordering guarantee
+         * all the way through a permanent failure: once an event of a given aggregate goes
+         * {@code DEAD}, every later PENDING event of that same aggregate stays unclaimed until an
+         * operator resolves it (e.g. via a requeue — see {@code JdbcOutboxRepository.requeueDeadEvent}).
+         * This also means a requeued event can never be reordered behind newer same-aggregate
+         * events that already published, since those were blocked the whole time it was DEAD.
+         * <p>
+         * Setting this to {@code false} restores the pre-1.0 behavior: a {@code DEAD} event no
+         * longer blocks its aggregate, so later events of the same aggregate keep flowing —
+         * trading the ordering guarantee for throughput when a single permanently-failed event
+         * shouldn't be allowed to stall everything else for that aggregate. Do not requeue a DEAD
+         * event by hand with this set to {@code false} without checking whether newer events of
+         * the same aggregate already published — a manual requeue at that point delivers the
+         * requeued event out of order.
+         * Default: {@code true}
+         */
+        @WithDefault("true")
+        @WithName("dead-blocks-aggregate")
+        boolean deadBlocksAggregate();
     }
 
     interface Publish {

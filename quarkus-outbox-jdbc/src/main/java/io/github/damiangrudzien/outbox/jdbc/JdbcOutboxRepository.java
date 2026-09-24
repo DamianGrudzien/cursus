@@ -124,6 +124,12 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     private final AgroalDataSource dataSource;
     private final OutboxHeadersSerializer headersSerializer;
 
+    // Chosen once at construction from outbox.ordering.dead-blocks-aggregate rather than branched
+    // per query: the config value can't change at runtime, so there's no reason to re-decide it
+    // on every claim. See OutboxSql.LOCK_PENDING_SQL_DEAD_BLOCKS/DEAD_ALLOWS for what these pick between.
+    private final String lockPendingSql;
+    private final String lockFailedSql;
+
     @Inject
     public JdbcOutboxRepository(AgroalDataSource dataSource,
                                 OutboxHeadersSerializer headersSerializer,
@@ -131,6 +137,12 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         this.dataSource = dataSource;
         this.headersSerializer = headersSerializer;
         this.leaseDurationSeconds = config.jdbc().leaseDurationSeconds();
+
+        boolean deadBlocksAggregate = config.ordering().deadBlocksAggregate();
+        this.lockPendingSql = deadBlocksAggregate
+                ? OutboxSql.LOCK_PENDING_SQL_DEAD_BLOCKS : OutboxSql.LOCK_PENDING_SQL_DEAD_ALLOWS;
+        this.lockFailedSql = deadBlocksAggregate
+                ? OutboxSql.LOCK_FAILED_SQL_DEAD_BLOCKS : OutboxSql.LOCK_FAILED_SQL_DEAD_ALLOWS;
     }
 
     // -------------------------------------------------------------------------
@@ -188,7 +200,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         return claimEvents(
                 batchSize,
                 conn -> {
-                    PreparedStatement ps = conn.prepareStatement(OutboxSql.LOCK_PENDING_SQL);
+                    PreparedStatement ps = conn.prepareStatement(lockPendingSql);
                     ps.setInt(1, batchSize);
                     return ps;
                 },
@@ -207,7 +219,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         return claimEvents(
                 batchSize,
                 conn -> {
-                    PreparedStatement ps = conn.prepareStatement(OutboxSql.LOCK_FAILED_SQL);
+                    PreparedStatement ps = conn.prepareStatement(lockFailedSql);
                     Timestamp now = Timestamp.from(Instant.now());
                     ps.setInt(1, maxRetryCount);
                     ps.setTimestamp(2, now, utcCalendar());
@@ -247,6 +259,29 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                             "reclaimed by another instance after a stale-lock recovery.",
                     event.getId(), event.getStatus(), instanceId);
         }
+    }
+
+    /**
+     * Resets a {@code DEAD} event back to {@code PENDING} for a fresh publish attempt: clears
+     * {@code retryCount}, {@code lastError}, {@code nextRetryAt}, and any lingering lease fields.
+     * A no-op (returns {@code false}) for any id that isn't currently {@code DEAD} — including
+     * one that was already requeued and moved on since the caller last checked.
+     * <p>
+     * Not part of {@link OutboxRepository} — this is an operator-recovery affordance specific to
+     * this JDBC implementation, meant to replace hand-written SQL (see the README's "Manually
+     * retrying a DEAD event" section). With {@code outbox.ordering.dead-blocks-aggregate=true}
+     * (the default), the DEAD row was already blocking every later PENDING event of the same
+     * aggregate, so requeuing it here can never reorder it behind them the way a raw
+     * {@code UPDATE ... SET status='PENDING'} that skips clearing {@code retry_count}/
+     * {@code next_retry_at} does not guarantee.
+     *
+     * @param id the {@code OutboxEvent} id to requeue
+     * @return {@code true} if a DEAD row was found and reset, {@code false} otherwise
+     */
+    public boolean requeueDeadEvent(String id) {
+        int updated = executeUpdate(OutboxSql.REQUEUE_DEAD_SQL, "Failed to requeue dead outbox event: " + id,
+                ps -> ps.setString(1, id));
+        return updated > 0;
     }
 
     @Override

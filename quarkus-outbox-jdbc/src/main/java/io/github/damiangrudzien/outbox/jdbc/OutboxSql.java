@@ -39,7 +39,33 @@ final class OutboxSql {
     // one row deterministically. Window functions (ROW_NUMBER() OVER ...) would express this
     // more naturally but PostgreSQL rejects them combined with FOR UPDATE in the same query, so
     // this uses correlated subqueries instead.
-    static final String LOCK_PENDING_SQL = """
+    // Two variants, selected once at construction time by JdbcOutboxRepository based on
+    // outbox.ordering.dead-blocks-aggregate: the DEAD-blocking one adds 'DEAD' to the NOT EXISTS
+    // status list so a permanently-failed event keeps blocking its aggregate (preserving ordering
+    // through a DEAD transition) until an operator resolves it; the non-blocking one is the
+    // pre-1.0 behavior, trading that guarantee for throughput. See OutboxConfig.Ordering's
+    // Javadoc for the full trade-off.
+    static final String LOCK_PENDING_SQL_DEAD_BLOCKS = """
+            SELECT id FROM outbox_events o
+            WHERE status = 'PENDING'
+              AND NOT EXISTS (
+                  SELECT 1 FROM outbox_events e2
+                  WHERE e2.aggregate_id = o.aggregate_id
+                    AND e2.status IN ('PROCESSING', 'FAILED', 'DEAD')
+              )
+              AND o.id = (
+                  SELECT e3.id FROM outbox_events e3
+                  WHERE e3.aggregate_id = o.aggregate_id
+                    AND e3.status = 'PENDING'
+                  ORDER BY e3.created_at ASC, e3.id ASC
+                  LIMIT 1
+              )
+            ORDER BY created_at ASC
+            LIMIT ?
+            FOR UPDATE SKIP LOCKED
+            """;
+
+    static final String LOCK_PENDING_SQL_DEAD_ALLOWS = """
             SELECT id FROM outbox_events o
             WHERE status = 'PENDING'
               AND NOT EXISTS (
@@ -59,7 +85,31 @@ final class OutboxSql {
             FOR UPDATE SKIP LOCKED
             """;
 
-    static final String LOCK_FAILED_SQL = """
+    static final String LOCK_FAILED_SQL_DEAD_BLOCKS = """
+            SELECT id FROM outbox_events o
+            WHERE status = 'FAILED'
+              AND retry_count < ?
+              AND next_retry_at <= ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM outbox_events e2
+                  WHERE e2.aggregate_id = o.aggregate_id
+                    AND e2.status IN ('PROCESSING', 'DEAD')
+              )
+              AND o.id = (
+                  SELECT e3.id FROM outbox_events e3
+                  WHERE e3.aggregate_id = o.aggregate_id
+                    AND e3.status = 'FAILED'
+                    AND e3.retry_count < ?
+                    AND e3.next_retry_at <= ?
+                  ORDER BY e3.created_at ASC, e3.id ASC
+                  LIMIT 1
+              )
+            ORDER BY created_at ASC
+            LIMIT ?
+            FOR UPDATE SKIP LOCKED
+            """;
+
+    static final String LOCK_FAILED_SQL_DEAD_ALLOWS = """
             SELECT id FROM outbox_events o
             WHERE status = 'FAILED'
               AND retry_count < ?
@@ -135,6 +185,22 @@ final class OutboxSql {
                 next_retry_at = ?
             WHERE id = ?
               AND (locked_by = ? OR locked_by IS NULL)
+            """;
+
+    // Only touches a currently-DEAD row (defense in depth: a stale caller retrying this on an
+    // id that has since moved on, e.g. requeued and republished already, must not stomp it back
+    // to PENDING). Clears retry_count/last_error/next_retry_at/lock fields so the requeued event
+    // gets a genuinely fresh set of attempts, not a continuation of the ones that killed it.
+    static final String REQUEUE_DEAD_SQL = """
+            UPDATE outbox_events
+            SET status        = 'PENDING',
+                retry_count   = 0,
+                last_error    = NULL,
+                next_retry_at = NULL,
+                locked_until  = NULL,
+                locked_by     = NULL
+            WHERE id = ?
+              AND status = 'DEAD'
             """;
 
     static final String DELETE_PUBLISHED_SQL = """

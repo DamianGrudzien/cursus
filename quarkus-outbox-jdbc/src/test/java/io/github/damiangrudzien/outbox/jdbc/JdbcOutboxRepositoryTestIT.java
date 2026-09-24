@@ -5,6 +5,8 @@ import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
 import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
 import io.github.damiangrudzien.outbox.core.serialization.OutboxHeadersSerializer;
+import io.smallrye.config.SmallRyeConfig;
+import io.smallrye.config.SmallRyeConfigBuilder;
 import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -312,6 +314,102 @@ class JdbcOutboxRepositoryTestIT {
 
         List<String> failedBatch = claimEventTestHelper.getFailedIdsInBatch(15, 5);
         Assertions.assertTrue(failedBatch.contains("OLD"));
+    }
+
+    @Test
+    void givenDeadEvent_whenRequeued_thenBecomesPendingWithClearedFieldsAndIsIdempotent() throws SQLException {
+        OutboxEvent event = buildPendingEvent("DEAD1", UUID.randomUUID().toString(), Instant.now());
+        jdbcOutboxRepository.save(event);
+        event.markFailed("boom", Duration.ZERO);
+        jdbcOutboxRepository.update(event);
+        event.markDead();
+        jdbcOutboxRepository.update(event);
+        Assertions.assertEquals("DEAD", currentStatus("DEAD1"));
+
+        boolean requeued = jdbcOutboxRepository.requeueDeadEvent("DEAD1");
+
+        Assertions.assertTrue(requeued);
+        Assertions.assertEquals("PENDING", currentStatus("DEAD1"));
+        Assertions.assertEquals(0, currentRetryCount("DEAD1"));
+
+        // A no-op on anything that isn't currently DEAD — including the same id right after a
+        // successful requeue, since it's PENDING again by then.
+        boolean requeuedAgain = jdbcOutboxRepository.requeueDeadEvent("DEAD1");
+        Assertions.assertFalse(requeuedAgain);
+    }
+
+    /**
+     * Core regression coverage for the fixed default: before this fix, DEAD never appeared in the
+     * claim queries' {@code NOT EXISTS} status list, so a later PENDING event of the same
+     * aggregate as a DEAD sibling would be claimed and published — silently skipping the DEAD
+     * event's place in the aggregate's history. With {@code outbox.ordering.dead-blocks-aggregate}
+     * defaulting to {@code true}, that gap can no longer happen: the aggregate stays blocked until
+     * an operator resolves the DEAD event (here, via {@link JdbcOutboxRepository#requeueDeadEvent}).
+     */
+    @Test
+    void givenDefaultDeadBlocksAggregate_whenAggregateHasDeadEvent_thenLaterPendingEventOfSameAggregateStaysBlockedUntilRequeued()
+            throws SQLException {
+        String aggregateId = UUID.randomUUID().toString();
+
+        OutboxEvent oldEvent = buildPendingEvent("OLD-DEAD", aggregateId, Instant.now().minusSeconds(60));
+        jdbcOutboxRepository.save(oldEvent);
+        oldEvent.markFailed("boom", Duration.ZERO);
+        jdbcOutboxRepository.update(oldEvent);
+        oldEvent.markDead();
+        jdbcOutboxRepository.update(oldEvent);
+
+        jdbcOutboxRepository.save(buildPendingEvent("NEW-PENDING", aggregateId, Instant.now()));
+
+        List<String> pendingBatch = claimEventTestHelper.getIdsInBatch(15);
+        Assertions.assertFalse(pendingBatch.contains("NEW-PENDING"),
+                "a DEAD sibling must keep blocking later PENDING events of the same aggregate by default");
+
+        Assertions.assertTrue(jdbcOutboxRepository.requeueDeadEvent("OLD-DEAD"));
+
+        List<String> nextBatch = claimEventTestHelper.getIdsInBatch(15);
+        Assertions.assertTrue(nextBatch.contains("OLD-DEAD"), "the requeued event must be claimable again");
+        Assertions.assertFalse(nextBatch.contains("NEW-PENDING"),
+                "OLD-DEAD is PROCESSING again after being reclaimed, so it must still block NEW-PENDING");
+    }
+
+    /**
+     * Exercises the opt-out path ({@code OutboxSql.LOCK_PENDING_SQL_DEAD_ALLOWS}) explicitly,
+     * since the CDI-managed repository in every other test in this class always uses the default
+     * (blocking) configuration.
+     */
+    @Test
+    void givenDeadBlocksAggregateDisabled_whenAggregateHasDeadEvent_thenLaterPendingEventOfSameAggregateIsStillClaimable()
+            throws SQLException {
+        SmallRyeConfig nonBlockingSmallRyeConfig = new SmallRyeConfigBuilder()
+                .withMapping(OutboxConfig.class)
+                .withDefaultValue("outbox.ordering.dead-blocks-aggregate", "false")
+                .build();
+        OutboxConfig nonBlockingConfig = nonBlockingSmallRyeConfig.getConfigMapping(OutboxConfig.class);
+        JdbcOutboxRepository nonBlockingRepo = new JdbcOutboxRepository(dataSource, headersSerializer, nonBlockingConfig);
+
+        String aggregateId = UUID.randomUUID().toString();
+        OutboxEvent oldEvent = buildPendingEvent("OLD-DEAD-2", aggregateId, Instant.now().minusSeconds(60));
+        nonBlockingRepo.save(oldEvent);
+        oldEvent.markFailed("boom", Duration.ZERO);
+        nonBlockingRepo.update(oldEvent);
+        oldEvent.markDead();
+        nonBlockingRepo.update(oldEvent);
+
+        nonBlockingRepo.save(buildPendingEvent("NEW-PENDING-2", aggregateId, Instant.now()));
+
+        List<OutboxEvent> claimed = claimEventTestHelper.claimPendingBatch(nonBlockingRepo, 15);
+        Assertions.assertTrue(claimed.stream().anyMatch(e -> "NEW-PENDING-2".equals(e.getId())),
+                "with dead-blocks-aggregate=false, a later PENDING event of the same aggregate must remain claimable");
+    }
+
+    private int currentRetryCount(String id) throws SQLException {
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement ps = connection.prepareStatement("SELECT retry_count FROM outbox_events WHERE id = ?")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getInt(1) : -1;
+            }
+        }
     }
 
     private OutboxEvent buildPendingEvent(String id, String aggregateId, Instant createdAt) {

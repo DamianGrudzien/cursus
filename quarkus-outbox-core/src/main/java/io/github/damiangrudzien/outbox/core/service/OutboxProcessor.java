@@ -272,7 +272,12 @@ public class OutboxProcessor {
 
         metrics.recordFailed(event.getEventType(), event.getAggregateType());
 
-        boolean dead = attempts >= config.retry().maxAttempts();
+        // !config.retry().enabled(): if FAILED events are never reclaimed for another attempt
+        // (see Retry.enabled()'s Javadoc), leaving this one FAILED would mean it's silently stuck
+        // forever — no automatic retry, no DEAD monitoring, and (with the default
+        // dead-blocks-aggregate ordering) no way to even notice its aggregate is blocked. Going
+        // straight to DEAD instead surfaces it through the normal DEAD-monitoring channels below.
+        boolean dead = attempts >= config.retry().maxAttempts() || !config.retry().enabled();
         if (dead) {
             event.markDead();
         }
