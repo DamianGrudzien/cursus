@@ -15,7 +15,16 @@ export class QwcOutboxDead extends LitElement {
     static styles = css`
         :host { display: flex; flex-direction: column; gap: 1em; padding: 1em; height: 100%; }
         vaadin-grid { flex: 1; }
-        .error { color: var(--lumo-error-text-color); white-space: pre-wrap; }
+        /* Two lines at most; the full text is in the tooltip. */
+        .error {
+            color: var(--lumo-error-text-color);
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+            white-space: normal;
+            word-break: break-word;
+        }
     `;
 
     static properties = {
@@ -51,14 +60,19 @@ export class QwcOutboxDead extends LitElement {
             <div>${this._events.length} DEAD event(s)${this._events.length === 200 ? ' (first 200)' : ''}.
                 ${this._message ?? ''}</div>
             <vaadin-grid .items=${this._events} theme="row-stripes" column-reordering-allowed>
-                <vaadin-grid-column path="createdAt" header="Created" auto-width></vaadin-grid-column>
-                <vaadin-grid-column path="eventType" header="Type" auto-width></vaadin-grid-column>
-                <vaadin-grid-column path="aggregateType" header="Aggregate type" auto-width></vaadin-grid-column>
-                <vaadin-grid-column path="aggregateId" header="Aggregate id" auto-width></vaadin-grid-column>
-                <vaadin-grid-column path="retryCount" header="Attempts" auto-width></vaadin-grid-column>
-                <vaadin-grid-column header="Last error"
-                    ${columnBodyRenderer(e => html`<span class="error">${e.lastError ?? ''}</span>`, [])}></vaadin-grid-column>
-                <vaadin-grid-column header="" auto-width frozen-to-end
+                <!-- Fixed widths for the identifiers, the rest of the row for the error: with
+                     auto-width everywhere the identifiers took the whole grid and the error
+                     column ended up a few characters wide under the frozen action column.
+                     rem, not em: the grid applies the width to every cell, and em would resolve
+                     against each cell's font size, misaligning the (smaller) header row. -->
+                <vaadin-grid-column path="createdAt" header="Created" width="13rem" flex-grow="0"></vaadin-grid-column>
+                <vaadin-grid-column path="eventType" header="Type" width="9rem" flex-grow="0"></vaadin-grid-column>
+                <vaadin-grid-column path="aggregateType" header="Aggregate type" width="8rem" flex-grow="0"></vaadin-grid-column>
+                <vaadin-grid-column path="aggregateId" header="Aggregate id" width="12rem" flex-grow="0"></vaadin-grid-column>
+                <vaadin-grid-column path="retryCount" header="Attempts" width="5rem" flex-grow="0"></vaadin-grid-column>
+                <vaadin-grid-column header="Last error" width="14rem" flex-grow="1"
+                    ${columnBodyRenderer(e => html`<span class="error" title=${e.lastError ?? ''}>${e.lastError ?? ''}</span>`, [])}></vaadin-grid-column>
+                <vaadin-grid-column header="" width="8rem" flex-grow="0" frozen-to-end
                     ${columnBodyRenderer(e => html`<vaadin-button theme="small" @click=${() => this._requeue(e.id)}>Requeue</vaadin-button>`, [])}>
                 </vaadin-grid-column>
             </vaadin-grid>
