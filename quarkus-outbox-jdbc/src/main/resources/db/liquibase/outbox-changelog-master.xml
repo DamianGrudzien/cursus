@@ -46,4 +46,7 @@
     <include file="db/liquibase/changes/0007-add-seq-ordering-key.xml"
              relativeToChangelogFile="false"/>
 
+    <include file="db/liquibase/changes/0008-drop-aggregate-status-index.xml"
+             relativeToChangelogFile="false"/>
+
 </databaseChangeLog>

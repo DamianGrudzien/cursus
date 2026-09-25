@@ -424,6 +424,53 @@ class JdbcOutboxRepositoryTestIT {
         }
     }
 
+    /**
+     * Auto-create must produce the same timezone-aware timestamp columns as the Flyway
+     * scripts (TIMESTAMPTZ on PostgreSQL), and a table auto-created by an older version with
+     * naive TIMESTAMP columns must be converted in place without shifting any stored instant.
+     */
+    @Test
+    void givenNaiveTimestampColumns_whenAutoCreateRuns_thenTheyBecomeTimestamptzAndKeepTheirInstants()
+            throws SQLException {
+        Instant nextRetryAt = Instant.parse("2031-05-06T07:08:09.123Z");
+        OutboxEvent event = buildPendingEvent("TZ-1", UUID.randomUUID().toString(), Instant.parse("2026-01-02T03:04:05.678Z"));
+        try (Connection connection = dataSource.getConnection();
+             Statement stmt = connection.createStatement()) {
+            stmt.execute("TRUNCATE TABLE outbox_events");
+            for (String column : List.of("created_at", "published_at", "locked_until", "next_retry_at")) {
+                stmt.execute("ALTER TABLE outbox_events ALTER COLUMN " + column
+                        + " TYPE TIMESTAMP(3) USING " + column + " AT TIME ZONE 'UTC'");
+            }
+        }
+        jdbcOutboxRepository.save(event);
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement ps = connection.prepareStatement("UPDATE outbox_events SET next_retry_at = ? WHERE id = 'TZ-1'")) {
+            ps.setTimestamp(1, Timestamp.from(nextRetryAt), Calendar.getInstance(TimeZone.getTimeZone("UTC")));
+            ps.executeUpdate();
+        }
+
+        jdbcOutboxRepository.createTableIfNotExists();
+
+        try (Connection connection = dataSource.getConnection();
+             Statement stmt = connection.createStatement()) {
+            try (ResultSet rs = stmt.executeQuery("SELECT column_name, data_type FROM information_schema.columns "
+                    + "WHERE table_name = 'outbox_events' AND column_name IN "
+                    + "('created_at', 'published_at', 'locked_until', 'next_retry_at')")) {
+                int columns = 0;
+                while (rs.next()) {
+                    columns++;
+                    Assertions.assertEquals("timestamp with time zone", rs.getString(2), rs.getString(1));
+                }
+                Assertions.assertEquals(4, columns);
+            }
+            try (ResultSet rs = stmt.executeQuery("SELECT created_at, next_retry_at FROM outbox_events WHERE id = 'TZ-1'")) {
+                Assertions.assertTrue(rs.next());
+                Assertions.assertEquals(event.getCreatedAt(), rs.getObject(1, java.time.OffsetDateTime.class).toInstant());
+                Assertions.assertEquals(nextRetryAt, rs.getObject(2, java.time.OffsetDateTime.class).toInstant());
+            }
+        }
+    }
+
     /** Auto-create must produce the same aggregate-seq index the V7 migration adds. */
     @Test
     void givenAutoCreatedTable_thenAggregateSeqIndexExists() throws SQLException {
