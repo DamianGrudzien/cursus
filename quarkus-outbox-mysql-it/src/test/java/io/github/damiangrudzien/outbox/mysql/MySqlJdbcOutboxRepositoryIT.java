@@ -29,7 +29,8 @@ import java.util.TimeZone;
 import java.util.UUID;
 
 /**
- * {@code JdbcOutboxRepository} on MySQL 8.4, which takes the portable claim queries (PostgreSQL
+ * {@code JdbcOutboxRepository} on MySQL 8.4 — or MariaDB 11.4 when run from
+ * {@code quarkus-outbox-mariadb-it} (see {@link QuarkusTestResMySQL}) — which takes the portable claim queries (PostgreSQL
  * has its own, see {@code OutboxSql}) and the MySQL branches of auto-create. Mirrors the
  * PostgreSQL {@code JdbcOutboxRepositoryTestIT} where the behaviour must be identical.
  */
@@ -63,7 +64,8 @@ class MySqlJdbcOutboxRepositoryIT {
         for (String column : List.of("created_at", "published_at", "locked_until", "next_retry_at")) {
             Assertions.assertEquals("datetime(3)", types.get(column), column);
         }
-        Assertions.assertEquals("bigint", types.get("seq"));
+        // "bigint" on MySQL 8, "bigint(20)" on MariaDB (display width still reported there).
+        Assertions.assertTrue(types.get("seq").startsWith("bigint"), types.get("seq"));
         Assertions.assertEquals("auto_increment", scalar(
                 "SELECT extra FROM information_schema.columns WHERE table_schema = DATABASE() "
                         + "AND table_name = 'outbox_events' AND column_name = 'seq'"));
@@ -242,7 +244,9 @@ class MySqlJdbcOutboxRepositoryIT {
         execute("ANALYZE TABLE outbox_events");
         try (Connection connection = dataSource.getConnection();
              Statement stmt = connection.createStatement()) {
-            stmt.execute("SET SESSION cte_max_recursion_depth = 100000");
+            stmt.execute(QuarkusTestResMySQL.mariaDb()
+                    ? "SET SESSION max_recursive_iterations = 100000"
+                    : "SET SESSION cte_max_recursion_depth = 100000");
             stmt.execute("INSERT INTO outbox_events (id, event_type, aggregate_type, aggregate_id, payload, status, "
                     + "retry_count, created_at, next_retry_at) "
                     + "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30000) "

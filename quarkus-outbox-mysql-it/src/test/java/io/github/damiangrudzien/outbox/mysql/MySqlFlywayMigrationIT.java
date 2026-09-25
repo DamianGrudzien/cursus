@@ -5,7 +5,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.testcontainers.containers.MySQLContainer;
+import org.testcontainers.containers.JdbcDatabaseContainer;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -17,7 +17,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Runs the library's MySQL Flyway scripts ({@code db/flyway/mysql}) against a real MySQL 8.4 —
+ * Runs the library's MySQL Flyway scripts ({@code db/flyway/mysql}) against a real MySQL 8.4 (or
+ * MariaDB 11.4, see {@link QuarkusTestResMySQL}) —
  * the path consumers with {@code outbox.jdbc.auto-create-table=false} take, which the Quarkus-based
  * tests (auto-create) never touch. Migrates to V6, inserts a backlog, then applies the rest, so
  * V7's seq backfill is checked on real data, not an empty table. Plain JUnit, no Quarkus: Flyway
@@ -25,11 +26,11 @@ import java.util.List;
  */
 class MySqlFlywayMigrationIT {
 
-    private static MySQLContainer<?> mysql;
+    private static JdbcDatabaseContainer<?> mysql;
 
     @BeforeAll
     static void start() {
-        mysql = new MySQLContainer<>("mysql:8.4");
+        mysql = QuarkusTestResMySQL.newContainer();
         mysql.start();
     }
 

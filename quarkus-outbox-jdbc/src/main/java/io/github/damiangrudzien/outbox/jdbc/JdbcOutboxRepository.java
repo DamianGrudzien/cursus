@@ -23,6 +23,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -117,10 +118,9 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
 
     private final int leaseDurationSeconds;
 
-    // Every timestamp column in this schema is either naive (PostgreSQL's auto-create/Flyway
-    // TIMESTAMP(3) without a timezone) or auto-converting relative to a session timezone (MySQL's
-    // DATETIME has neither issue, but earlier schema drift briefly gave next_retry_at MySQL's
-    // TIMESTAMP type instead — see the V3 migrations). Binding every setTimestamp/getTimestamp
+    // Timestamp columns are TIMESTAMPTZ on PostgreSQL but timezone-naive DATETIME(3) on MySQL/
+    // MariaDB (and naive TIMESTAMP(3) in tables auto-created by older versions until they're
+    // upgraded, see createTableIfNotExists()). Binding every setTimestamp/getTimestamp
     // call through this UTC Calendar makes the JDBC driver always read/write those columns as
     // "wall-clock value == UTC representation of the Instant", regardless of the JVM's or
     // session's default timezone — otherwise two instances running with different TZ (or one
@@ -132,6 +132,18 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
 
     private static Calendar utcCalendar() {
         return Calendar.getInstance(UTC);
+    }
+
+    // Binds an optional timestamp through the UTC Calendar above. A null goes through setNull(),
+    // never setTimestamp(i, null, calendar): the MariaDB JDBC driver throws a
+    // NullPointerException ("date must not be null") for a null value with a Calendar, which made
+    // every save() fail on MariaDB (found by quarkus-outbox-mariadb-it).
+    private static void setUtcTimestamp(PreparedStatement ps, int index, Instant value) throws SQLException {
+        if (value == null) {
+            ps.setNull(index, Types.TIMESTAMP);
+        } else {
+            ps.setTimestamp(index, Timestamp.from(value), utcCalendar());
+        }
     }
 
     private final AgroalDataSource dataSource;
@@ -219,9 +231,9 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
             ps.setString(7, event.getStatus().name());
             ps.setInt(8, event.getRetryCount());
             ps.setString(9, event.getLastError());
-            ps.setTimestamp(10, Timestamp.from(event.getCreatedAt()), utcCalendar());
-            ps.setTimestamp(11, null, utcCalendar());
-            ps.setTimestamp(12, null, utcCalendar());
+            setUtcTimestamp(ps, 10, event.getCreatedAt());
+            setUtcTimestamp(ps, 11, null);
+            setUtcTimestamp(ps, 12, null);
             ps.setString(13, null);
         });
     }
@@ -484,10 +496,8 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         ps.setString(1, event.getStatus().name());
         ps.setInt(2, event.getRetryCount());
         ps.setString(3, event.getLastError());
-        ps.setTimestamp(4, event.getPublishedAt() != null
-                ? Timestamp.from(event.getPublishedAt()) : null, utcCalendar());
-        ps.setTimestamp(5, event.getNextRetryAt() != null
-                ? Timestamp.from(event.getNextRetryAt()) : null, utcCalendar());
+        setUtcTimestamp(ps, 4, event.getPublishedAt());
+        setUtcTimestamp(ps, 5, event.getNextRetryAt());
         ps.setString(6, event.getId());
         ps.setString(7, instanceId);
     }

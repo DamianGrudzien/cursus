@@ -42,6 +42,14 @@
             <version>1.21.4</version>
             <scope>test</scope>
         </dependency>
+        <!-- The shared test sources can also start MariaDB (see QuarkusTestResMySQL); that path is
+             only used by quarkus-outbox-mariadb-it, but the class has to compile here too. -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>mariadb</artifactId>
+            <version>1.21.4</version>
+            <scope>test</scope>
+        </dependency>
         <!-- Plain Flyway (not the Quarkus extension): MySqlFlywayMigrationIT drives the library's
              MySQL scripts step by step against a separate database. -->
         <dependency>
