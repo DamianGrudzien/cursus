@@ -190,6 +190,9 @@ class MySqlJdbcOutboxRepositoryIT {
         repository.update(first);
 
         Assertions.assertTrue(claims.claimChains(10, 10).isEmpty());
+        var stats = repository.currentBacklogStats();
+        Assertions.assertEquals(1, stats.blockedAggregates());
+        Assertions.assertEquals(1, stats.blockedPendingCount());
         Assertions.assertEquals(List.of("F1"), ids(claims.claimFailed(10, 5)));
     }
 

@@ -145,6 +145,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     private final String lockFailedSql;
     private final String pgLockPendingHeadsSql;
     private final String pgLockFailedSql;
+    private final String blockedBacklogSql;
 
     // Whether the datasource is PostgreSQL, which gets its own claim queries (see the
     // "PostgreSQL claim queries" section of OutboxSql for why). Resolved lazily from the first
@@ -167,6 +168,8 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                 ? OutboxSql.LOCK_PENDING_HEADS_SQL_DEAD_BLOCKS : OutboxSql.LOCK_PENDING_HEADS_SQL_DEAD_ALLOWS;
         this.pgLockPendingHeadsSql = deadBlocksAggregate
                 ? OutboxSql.PG_LOCK_PENDING_HEADS_SQL_DEAD_BLOCKS : OutboxSql.PG_LOCK_PENDING_HEADS_SQL_DEAD_ALLOWS;
+        this.blockedBacklogSql = deadBlocksAggregate
+                ? OutboxSql.BLOCKED_BACKLOG_SQL_DEAD_BLOCKS : OutboxSql.BLOCKED_BACKLOG_SQL_DEAD_ALLOWS;
         this.pgLockFailedSql = deadBlocksAggregate
                 ? OutboxSql.PG_LOCK_FAILED_SQL_DEAD_BLOCKS : OutboxSql.PG_LOCK_FAILED_SQL_DEAD_ALLOWS;
         this.lockFailedSql = deadBlocksAggregate
@@ -749,12 +752,20 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         long pending = 0;
         long failed = 0;
         long dead = 0;
+        long blockedAggregates = 0;
+        long blockedPending = 0;
         Instant oldestPendingCreatedAt = null;
 
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(OutboxSql.BACKLOG_STATS_SQL);
-             ResultSet rs = ps.executeQuery()) {
+             ResultSet rs = ps.executeQuery();
+             PreparedStatement blockedPs = conn.prepareStatement(blockedBacklogSql);
+             ResultSet blockedRs = blockedPs.executeQuery()) {
 
+            if (blockedRs.next()) {
+                blockedAggregates = blockedRs.getLong("blocked_aggregates");
+                blockedPending = blockedRs.getLong("blocked_pending");
+            }
             while (rs.next()) {
                 String status = rs.getString("status");
                 long count = rs.getLong("cnt");
@@ -776,7 +787,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         long oldestPendingAgeSeconds = oldestPendingCreatedAt != null
                 ? Math.max(0, Duration.between(oldestPendingCreatedAt, Instant.now()).getSeconds())
                 : 0;
-        return new OutboxBacklogStats(pending, failed, dead, oldestPendingAgeSeconds);
+        return new OutboxBacklogStats(pending, failed, dead, oldestPendingAgeSeconds, blockedAggregates, blockedPending);
     }
 
     // -------------------------------------------------------------------------

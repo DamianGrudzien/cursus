@@ -781,13 +781,21 @@ class JdbcOutboxRepositoryTestIT {
         publishedEvent.markPublished();
         jdbcOutboxRepository.update(publishedEvent);
 
+        // PENDING events queued behind the FAILED (2) and the DEAD (1) event of their aggregates.
+        jdbcOutboxRepository.save(buildPendingEvent("BEHIND-F1", failedEvent.getAggregateId(), Instant.now()));
+        jdbcOutboxRepository.save(buildPendingEvent("BEHIND-F2", failedEvent.getAggregateId(), Instant.now()));
+        jdbcOutboxRepository.save(buildPendingEvent("BEHIND-D1", deadEvent.getAggregateId(), Instant.now()));
+
         OutboxBacklogStats stats = jdbcOutboxRepository.currentBacklogStats();
 
-        Assertions.assertEquals(EVENTS_COUNT, stats.pendingCount(),
+        Assertions.assertEquals(EVENTS_COUNT + 3, stats.pendingCount(),
                 "PUBLISHED must not be counted as backlog");
         Assertions.assertEquals(1, stats.failedCount());
         Assertions.assertEquals(1, stats.deadCount());
         Assertions.assertTrue(stats.oldestPendingAgeSeconds() >= 0);
+        // dead-blocks-aggregate=true (the default): the DEAD event blocks its aggregate too.
+        Assertions.assertEquals(2, stats.blockedAggregates());
+        Assertions.assertEquals(3, stats.blockedPendingCount());
     }
 
     /**

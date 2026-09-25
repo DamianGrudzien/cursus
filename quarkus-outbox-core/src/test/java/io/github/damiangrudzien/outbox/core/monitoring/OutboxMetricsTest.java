@@ -26,6 +26,38 @@ class OutboxMetricsTest {
     }
 
     @Nested
+    @DisplayName("recordBacklogStats()")
+    class RecordBacklogStats {
+
+        @Test
+        @DisplayName("sets every outbox.backlog.* gauge, including the blocked-aggregate ones")
+        void setsAllGauges() {
+            metrics.recordBacklogStats(new io.github.damiangrudzien.outbox.core.spi.OutboxBacklogStats(
+                    10, 2, 1, 42, 3, 7));
+
+            assertThat(gauge(OutboxMetrics.METRIC_BACKLOG_PENDING)).isEqualTo(10.0);
+            assertThat(gauge(OutboxMetrics.METRIC_BACKLOG_FAILED)).isEqualTo(2.0);
+            assertThat(gauge(OutboxMetrics.METRIC_BACKLOG_DEAD)).isEqualTo(1.0);
+            assertThat(gauge(OutboxMetrics.METRIC_BACKLOG_OLDEST_PENDING_AGE_SECONDS)).isEqualTo(42.0);
+            assertThat(gauge(OutboxMetrics.METRIC_BACKLOG_BLOCKED_AGGREGATES)).isEqualTo(3.0);
+            assertThat(gauge(OutboxMetrics.METRIC_BACKLOG_BLOCKED_PENDING)).isEqualTo(7.0);
+        }
+
+        @Test
+        @DisplayName("the 4-argument stats constructor reports zero blocked aggregates")
+        void legacyConstructorReportsZeroBlocked() {
+            metrics.recordBacklogStats(new io.github.damiangrudzien.outbox.core.spi.OutboxBacklogStats(10, 2, 1, 42));
+
+            assertThat(gauge(OutboxMetrics.METRIC_BACKLOG_BLOCKED_AGGREGATES)).isZero();
+            assertThat(gauge(OutboxMetrics.METRIC_BACKLOG_BLOCKED_PENDING)).isZero();
+        }
+
+        private double gauge(String name) {
+            return registry.get(name).gauge().value();
+        }
+    }
+
+    @Nested
     @DisplayName("recordPublished()")
     class RecordPublished {
 

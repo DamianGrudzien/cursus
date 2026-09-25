@@ -445,6 +445,19 @@ final class OutboxSql {
             GROUP BY status
             """;
 
+    // Backs the blocked-aggregate numbers of OutboxBacklogStats: PENDING events whose aggregate
+    // has a FAILED (or, with dead-blocks-aggregate, DEAD) event — the ones the claim queries skip.
+    // Driven from the small set of blocking aggregates (a join, not a correlated EXISTS per
+    // PENDING row), so it stays cheap on a large backlog. "%s" is the blocking status list.
+    private static final String BLOCKED_BACKLOG_TEMPLATE = """
+            SELECT COUNT(DISTINCT p.aggregate_id) AS blocked_aggregates, COUNT(*) AS blocked_pending
+            FROM (SELECT DISTINCT aggregate_id FROM outbox_events WHERE status IN (%s)) b
+            JOIN outbox_events p ON p.aggregate_id = b.aggregate_id
+            WHERE p.status = 'PENDING'
+            """;
+    static final String BLOCKED_BACKLOG_SQL_DEAD_BLOCKS = BLOCKED_BACKLOG_TEMPLATE.formatted("'FAILED', 'DEAD'");
+    static final String BLOCKED_BACKLOG_SQL_DEAD_ALLOWS = BLOCKED_BACKLOG_TEMPLATE.formatted("'FAILED'");
+
     static final String RECOVER_STALE_LOCKS_SQL = """
             UPDATE outbox_events
             SET status       = 'PENDING',

@@ -84,6 +84,8 @@ public class OutboxMetrics {
     public static final String METRIC_BACKLOG_FAILED  = "outbox.backlog.failed";
     public static final String METRIC_BACKLOG_DEAD    = "outbox.backlog.dead";
     public static final String METRIC_BACKLOG_OLDEST_PENDING_AGE_SECONDS = "outbox.backlog.oldest-pending-age-seconds";
+    public static final String METRIC_BACKLOG_BLOCKED_AGGREGATES = "outbox.backlog.blocked-aggregates";
+    public static final String METRIC_BACKLOG_BLOCKED_PENDING = "outbox.backlog.blocked-pending";
 
     // Tag names
     public static final String TAG_EVENT_TYPE    = "eventType";
@@ -99,6 +101,8 @@ public class OutboxMetrics {
     private final AtomicLong backlogFailed = new AtomicLong(0);
     private final AtomicLong backlogDead = new AtomicLong(0);
     private final AtomicLong oldestPendingAgeSeconds = new AtomicLong(0);
+    private final AtomicLong blockedAggregates = new AtomicLong(0);
+    private final AtomicLong blockedPending = new AtomicLong(0);
 
     @Inject
     public OutboxMetrics(MeterRegistry registry) {
@@ -117,6 +121,14 @@ public class OutboxMetrics {
                 .description("Age in seconds of the oldest PENDING outbox event, 0 if there are none — "
                         + "the earliest signal that the outbox is falling behind, before anything is "
                         + "actually failing")
+                .register(registry);
+        Gauge.builder(METRIC_BACKLOG_BLOCKED_AGGREGATES, blockedAggregates, AtomicLong::get)
+                .description("Aggregates whose PENDING events wait behind a FAILED (or blocking DEAD) event "
+                        + "of the same aggregate — held back by the per-aggregate ordering guarantee")
+                .register(registry);
+        Gauge.builder(METRIC_BACKLOG_BLOCKED_PENDING, blockedPending, AtomicLong::get)
+                .description("PENDING outbox events waiting behind a FAILED (or blocking DEAD) event of "
+                        + "their aggregate")
                 .register(registry);
     }
 
@@ -224,6 +236,8 @@ public class OutboxMetrics {
         backlogFailed.set(stats.failedCount());
         backlogDead.set(stats.deadCount());
         oldestPendingAgeSeconds.set(stats.oldestPendingAgeSeconds());
+        blockedAggregates.set(stats.blockedAggregates());
+        blockedPending.set(stats.blockedPendingCount());
     }
 
     /**
