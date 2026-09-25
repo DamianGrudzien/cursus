@@ -46,6 +46,14 @@ final class OutboxSql {
     // idx_outbox_status_created in order and stop at LIMIT (6.5 ms, same data). Window functions
     // (ROW_NUMBER() OVER ...) are not an option: PostgreSQL rejects them combined with FOR UPDATE.
     //
+    // The /*+ INDEX(alias idx_outbox_aggregate_seq) */ comments are MySQL 8 optimizer hints (plain
+    // comments to every other database): with statistics taken while PENDING/FAILED rows were
+    // rare, MySQL runs these per-aggregate checks through idx_outbox_status_created instead —
+    // scanning every PENDING row per candidate. Measured on MySQL 8.4 with a sudden 30k-row
+    // backlog: 22 s for the PENDING claim without hints, 20 ms with them (5 ms vs 341 ms for
+    // FAILED); MySqlJdbcOutboxRepositoryIT keeps it that way. Unlike FORCE INDEX, a hint naming
+    // a missing index is only a warning, so a schema without V7's index still works.
+    //
     // Two variants, selected once at construction time by JdbcOutboxRepository based on
     // outbox.ordering.dead-blocks-aggregate: the DEAD-blocking one adds 'DEAD' to the NOT EXISTS
     // status list so a permanently-failed event keeps blocking its aggregate (preserving ordering
@@ -56,12 +64,12 @@ final class OutboxSql {
             SELECT id FROM outbox_events o
             WHERE status = 'PENDING'
               AND NOT EXISTS (
-                  SELECT 1 FROM outbox_events e2
+                  SELECT /*+ INDEX(e2 idx_outbox_aggregate_seq) */ 1 FROM outbox_events e2
                   WHERE e2.aggregate_id = o.aggregate_id
                     AND e2.status IN ('PROCESSING', 'FAILED', 'DEAD')
               )
               AND NOT EXISTS (
-                  SELECT 1 FROM outbox_events e3
+                  SELECT /*+ INDEX(e3 idx_outbox_aggregate_seq) */ 1 FROM outbox_events e3
                   WHERE e3.aggregate_id = o.aggregate_id
                     AND e3.status = 'PENDING'
                     AND e3.seq < o.seq
@@ -75,12 +83,12 @@ final class OutboxSql {
             SELECT id FROM outbox_events o
             WHERE status = 'PENDING'
               AND NOT EXISTS (
-                  SELECT 1 FROM outbox_events e2
+                  SELECT /*+ INDEX(e2 idx_outbox_aggregate_seq) */ 1 FROM outbox_events e2
                   WHERE e2.aggregate_id = o.aggregate_id
                     AND e2.status IN ('PROCESSING', 'FAILED')
               )
               AND NOT EXISTS (
-                  SELECT 1 FROM outbox_events e3
+                  SELECT /*+ INDEX(e3 idx_outbox_aggregate_seq) */ 1 FROM outbox_events e3
                   WHERE e3.aggregate_id = o.aggregate_id
                     AND e3.status = 'PENDING'
                     AND e3.seq < o.seq
@@ -96,12 +104,12 @@ final class OutboxSql {
               AND retry_count < ?
               AND next_retry_at <= ?
               AND NOT EXISTS (
-                  SELECT 1 FROM outbox_events e2
+                  SELECT /*+ INDEX(e2 idx_outbox_aggregate_seq) */ 1 FROM outbox_events e2
                   WHERE e2.aggregate_id = o.aggregate_id
                     AND e2.status IN ('PROCESSING', 'DEAD')
               )
               AND o.id = (
-                  SELECT e3.id FROM outbox_events e3
+                  SELECT /*+ INDEX(e3 idx_outbox_aggregate_seq) */ e3.id FROM outbox_events e3
                   WHERE e3.aggregate_id = o.aggregate_id
                     AND e3.status = 'FAILED'
                     AND e3.retry_count < ?
@@ -120,12 +128,12 @@ final class OutboxSql {
               AND retry_count < ?
               AND next_retry_at <= ?
               AND NOT EXISTS (
-                  SELECT 1 FROM outbox_events e2
+                  SELECT /*+ INDEX(e2 idx_outbox_aggregate_seq) */ 1 FROM outbox_events e2
                   WHERE e2.aggregate_id = o.aggregate_id
                     AND e2.status = 'PROCESSING'
               )
               AND o.id = (
-                  SELECT e3.id FROM outbox_events e3
+                  SELECT /*+ INDEX(e3 idx_outbox_aggregate_seq) */ e3.id FROM outbox_events e3
                   WHERE e3.aggregate_id = o.aggregate_id
                     AND e3.status = 'FAILED'
                     AND e3.retry_count < ?
@@ -157,7 +165,7 @@ final class OutboxSql {
         return """
                 SELECT o.id, o.aggregate_id, o.seq,
                        EXISTS (
-                           SELECT 1 FROM outbox_events t
+                           SELECT /*+ INDEX(t idx_outbox_aggregate_seq) */ 1 FROM outbox_events t
                            WHERE t.aggregate_id = o.aggregate_id
                              AND t.status = 'PENDING'
                              AND t.id <> o.id
@@ -174,7 +182,7 @@ final class OutboxSql {
     // No NOWAIT: an error inside the claim transaction would abort it (PostgreSQL) and lose the
     // whole batch, not just this chain.
     static final String LOCK_PENDING_TAIL_SQL = """
-            SELECT id FROM outbox_events
+            SELECT /*+ INDEX(outbox_events idx_outbox_aggregate_seq) */ id FROM outbox_events
             WHERE aggregate_id = ?
               AND status = 'PENDING'
               AND seq > ?
@@ -184,7 +192,7 @@ final class OutboxSql {
             """;
 
     static final String SELECT_PENDING_TAIL_SQL = """
-            SELECT id FROM outbox_events
+            SELECT /*+ INDEX(outbox_events idx_outbox_aggregate_seq) */ id FROM outbox_events
             WHERE aggregate_id = ?
               AND status = 'PENDING'
               AND seq > ?
