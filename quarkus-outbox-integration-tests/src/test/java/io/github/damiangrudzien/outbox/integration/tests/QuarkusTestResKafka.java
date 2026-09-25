@@ -19,13 +19,22 @@ import java.util.Map;
  */
 public class QuarkusTestResKafka implements QuarkusTestResourceLifecycleManager {
 
+    // Static so a @QuarkusIntegrationTest — which can't inject config from the application under
+    // test — can still reach the broker from the test side.
+    private static volatile String bootstrapServers;
+
     private KafkaContainer kafkaContainer;
+
+    static String bootstrapServers() {
+        return bootstrapServers;
+    }
 
     @Override
     public Map<String, String> start() {
         kafkaContainer = new KafkaContainer("apache/kafka:3.8.0");
         kafkaContainer.start();
-        return Map.of("outbox.kafka.producer.bootstrap-servers", kafkaContainer.getBootstrapServers());
+        bootstrapServers = kafkaContainer.getBootstrapServers();
+        return Map.of("outbox.kafka.producer.bootstrap-servers", bootstrapServers);
     }
 
     @Override

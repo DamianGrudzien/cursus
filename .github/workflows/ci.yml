@@ -23,3 +23,26 @@ jobs:
 
       - name: Build and test
         run: mvn -B verify
+
+  # Builds quarkus-outbox-integration-tests as a native executable and runs
+  # PackagedEndToEndIT against it (HTTP in, Kafka out, PostgreSQL via Dev Services) — catches what
+  # native compilation breaks (reflection, resources, class initialization) that no JVM test sees.
+  native:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # GraalVM for JDK 25, not 17: Quarkus 3.38 requires GraalVM/Mandrel 25 for native-image
+      # (GraalVM for JDK 17 is 23.x and is rejected). The code is still compiled for Java 17
+      # (maven.compiler.release), so this only changes the native toolchain.
+      - name: Set up GraalVM 25
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          cache: 'maven'
+
+      - name: Native build and packaged end-to-end test
+        run: mvn -B verify -Dnative -pl quarkus-outbox-integration-tests -am
