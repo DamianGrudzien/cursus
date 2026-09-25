@@ -489,6 +489,35 @@ class OutboxProcessorTest {
         }
     }
 
+    /**
+     * A failure on one aggregate must not stop the drain loop for the others: A1 fails (and,
+     * with retries off, goes DEAD, blocking A), B keeps being claimed one event per cycle and is
+     * fully published within the same scheduled run. Before, the first failed cycle ended the
+     * run and B2/B3 waited for the next tick.
+     */
+    @Test
+    void givenOneAggregateFails_whenOthersStillPublish_thenDrainingContinuesForThem() {
+        config = new SmallRyeConfigBuilder()
+                .withMapping(OutboxConfig.class)
+                .withDefaultValue("outbox.retry.enabled", "false")
+                .build()
+                .getConfigMapping(OutboxConfig.class);
+        ChainRepository chainRepository = new ChainRepository();
+        seedChain(chainRepository, "A", 1);
+        seedChain(chainRepository, "B", 3);
+        RecordingPublisher recordingPublisher = new RecordingPublisher();
+        recordingPublisher.failing.add("A1");
+
+        newProcessor(chainRepository, recordingPublisher).processOutbox();
+
+        assertThat(chainRepository.get("A1").getStatus()).isEqualTo(OutboxEventStatus.DEAD);
+        for (String id : List.of("B1", "B2", "B3")) {
+            assertThat(chainRepository.get(id).getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
+        }
+        // A1+B1, B2, B3, then the empty claim that ends the run.
+        assertThat(chainRepository.claims).isEqualTo(4);
+    }
+
     /** A custom repository that doesn't override the chain claim still works (chains of one). */
     @Test
     void givenRepositoryWithoutChainSupport_whenChainsConfigured_thenItFallsBackToOnePerClaim() {
@@ -539,17 +568,46 @@ class OutboxProcessorTest {
      * aggregate, in store (= insertion = created_at) order.
      */
     private static class ChainRepository extends OutboxRepositoryMock {
+        int claims;
+
+        @Override
+        public List<OutboxEvent> findPendingEvents(int batchSize) {
+            return findPendingEvents(batchSize, 1);
+        }
+
+        /**
+         * Like the real repositories, never hands out a PENDING event of an aggregate that has a
+         * FAILED or DEAD event (the mock never persists PROCESSING) — without this, a drain loop
+         * that keeps going after a partial failure would re-claim a released chain tail straight
+         * away, which no real repository allows.
+         */
         @Override
         public List<OutboxEvent> findPendingEvents(int batchSize, int maxEventsPerAggregate) {
+            claims++;
+            Set<String> blocked = new HashSet<>();
+            for (OutboxEvent event : all()) {
+                if (event.getStatus() == OutboxEventStatus.FAILED || event.getStatus() == OutboxEventStatus.DEAD) {
+                    blocked.add(event.getAggregateId());
+                }
+            }
+
             Map<String, Integer> perAggregate = new HashMap<>();
             List<OutboxEvent> claimed = new ArrayList<>();
-            for (OutboxEvent event : findPendingEvents(Integer.MAX_VALUE)) {
+            for (OutboxEvent event : super.findPendingEvents(Integer.MAX_VALUE)) {
                 if (claimed.size() == batchSize) break;
+                if (blocked.contains(event.getAggregateId())) continue;
                 if (perAggregate.merge(event.getAggregateId(), 1, Integer::sum) <= maxEventsPerAggregate) {
                     claimed.add(event);
                 }
             }
             return claimed;
+        }
+
+        // FAILED events are retried by the FAILED claim in the real flow, but only after their
+        // backoff; this mock has no clock, so never hand them out again within one test.
+        @Override
+        public List<OutboxEvent> findFailedEvents(int batchSize, int maxRetryCount) {
+            return List.of();
         }
     }
 

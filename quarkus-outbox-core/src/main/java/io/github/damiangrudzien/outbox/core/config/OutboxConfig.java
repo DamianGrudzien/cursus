@@ -114,12 +114,16 @@ public interface OutboxConfig {
          * ("draining") instead of waiting for the next {@link #interval()} tick.
          * <p>
          * After a claim-publish-persist cycle, {@code OutboxProcessor} immediately starts another
-         * one as long as the previous claim returned at least one event, no publish or persist in
-         * it failed, this budget hasn't elapsed, and the application isn't shutting down. The
-         * loop continues on <em>any</em> non-empty claim, not only on a full batch: a handful of
-         * hot aggregates never fill a batch (each contributes at most one event per claim), yet
-         * are exactly the backlog draining exists for. Stopping on the first failure keeps a
-         * broker outage from churning every aggregate's head event through FAILED in one run.
+         * one as long as the previous cycle made progress — it claimed and published at least one
+         * event, persisted the outcomes without falling back to per-event transactions, and its
+         * sends didn't run into {@link Publish#timeoutSeconds()} — this budget hasn't elapsed,
+         * and the application isn't shutting down. The loop continues on <em>any</em> non-empty
+         * claim, not only on a full batch: a handful of hot aggregates never fill a batch (each
+         * contributes at most one event per claim), yet are exactly the backlog draining exists
+         * for. Partial publish failures don't stop it — a failed event blocks only its own
+         * aggregate until its retry backoff elapses — but a cycle that published nothing does,
+         * which keeps a broker outage from churning every aggregate's head event through FAILED
+         * in one run.
          * <p>
          * This lifts the per-aggregate throughput ceiling from one event per {@link #interval()}
          * to roughly one event per cycle round-trip (claim + broker ack + persist), without

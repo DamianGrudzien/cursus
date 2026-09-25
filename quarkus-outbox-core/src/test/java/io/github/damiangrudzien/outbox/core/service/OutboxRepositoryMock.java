@@ -47,6 +47,11 @@ public class OutboxRepositoryMock implements OutboxRepository {
         return store.get(id);
     }
 
+    /** Every stored event, in insertion order. */
+    public List<OutboxEvent> all() {
+        return List.copyOf(store.values());
+    }
+
     @Override
     public void save(OutboxEvent event) {
         store.put(event.getId(), event);

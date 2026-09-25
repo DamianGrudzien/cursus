@@ -57,8 +57,8 @@ import java.util.concurrent.TimeoutException;
  *       that transaction commits)</li>
  * </ol>
  * One scheduled run repeats this cycle back to back ("drains") while claims keep returning
- * events and every cycle ends cleanly, bounded by {@code outbox.polling.drain-max-duration} —
- * see {@link #processOutbox()}.
+ * events and cycles keep making progress, bounded by {@code outbox.polling.drain-max-duration}
+ * — see {@link #processOutbox()} and {@link #shouldDrainAgain}.
  * This job runs on the {@code @Scheduled} interval configured by {@code outbox.polling.interval}
  * (default 5s), with {@code concurrentExecution = SKIP} so a slow cycle is never joined by an
  * overlapping one competing for the same connection pool. Claiming and persisting each run in
@@ -147,8 +147,8 @@ public class OutboxProcessor {
      * {@code outbox.ordering.max-events-per-aggregate > 1} a claim can hold several consecutive
      * events of one aggregate; those are published strictly one after another (see
      * {@link #publishChains}). After a cycle, another one
-     * starts immediately as long as the previous one claimed something and ended cleanly, within
-     * the {@code outbox.polling.drain-max-duration} budget (see {@link #shouldDrainAgain}) — this
+     * starts immediately as long as the previous one made progress (see {@link #shouldDrainAgain}),
+     * within the {@code outbox.polling.drain-max-duration} budget — this
      * is what lifts per-aggregate throughput above one event per polling interval, since every
      * claim still takes at most one event per aggregate. Skipped entirely if {@code outbox.enabled=false} — see
      * {@link OutboxDisabledSkipPredicate} — so a disabled outbox produces zero scheduler
@@ -181,22 +181,28 @@ public class OutboxProcessor {
      * for the next scheduler tick — see {@code OutboxConfig.Polling.drainMaxDuration()} for the
      * rationale behind each condition. In particular, the loop keys off "claimed anything", not
      * "claimed a full batch": hot aggregates contribute one event per claim each, so a backlog
-     * concentrated on a few of them never fills a batch.
+     * concentrated on a few of them never fills a batch. And it keeps going through partial
+     * publish failures as long as the cycle published something: a failed event blocks only its
+     * own aggregate (FAILED is excluded from the next claims until its backoff elapses), so
+     * stopping the whole run for it would hold every healthy aggregate back until the next tick —
+     * with 10% failures on a few hot aggregates, that meant tens of seconds of added latency.
      */
     private boolean shouldDrainAgain(CycleResult result, Instant drainDeadline) {
         return result.claimed() > 0
-                && result.clean()
+                && result.madeProgress()
                 && !shuttingDown
                 && !Thread.currentThread().isInterrupted()
                 && Instant.now().isBefore(drainDeadline);
     }
 
     /**
-     * Runs one claim-publish-persist cycle and reports how many events it claimed and whether
-     * every one of them ended up cleanly persisted as {@code PUBLISHED}. Any publish failure,
-     * timeout, or persistence error makes the cycle "not clean", which ends the drain loop in
-     * {@link #processOutbox()} — the affected events are left to the regular retry/lease
-     * machinery on the next scheduler tick rather than being re-attempted in a tight loop.
+     * Runs one claim-publish-persist cycle and reports how many events it claimed and whether it
+     * made progress, i.e. whether draining may continue: at least one event published, its
+     * outcomes persisted without falling back to per-event transactions, and the publish budget
+     * not exhausted. A cycle where nothing got published (broker down), persistence struggled
+     * (database trouble), or sends ran into the deadline (broker too slow) ends the drain loop in
+     * {@link #processOutbox()}, leaving the affected events to the regular retry/lease machinery
+     * on the next scheduler tick rather than churning through them in a tight loop.
      */
     private CycleResult runCycle() {
         long startNanos = System.nanoTime();
@@ -216,18 +222,19 @@ public class OutboxProcessor {
         Instant batchDeadline = Instant.now().plusSeconds(config.publish().timeoutSeconds());
         List<OutboxEvent> published = new ArrayList<>(events.size());
         List<OutboxEvent> released = new ArrayList<>();
-        boolean clean = publishChains(events, batchDeadline, published, released);
+        publishChains(events, batchDeadline, published, released);
+        boolean budgetExhausted = !Instant.now().isBefore(batchDeadline);
 
         List<OutboxEvent> outcomes = new ArrayList<>(published.size() + released.size());
         outcomes.addAll(published);
         outcomes.addAll(released);
-        clean &= persistOutcomes(outcomes);
+        boolean persistedCleanly = persistOutcomes(outcomes);
         if (!released.isEmpty()) {
             metrics.recordChainReleased(released.size());
         }
 
         metrics.recordCycle(Duration.ofNanos(System.nanoTime() - startNanos), events.size());
-        return new CycleResult(events.size(), clean);
+        return new CycleResult(events.size(), !published.isEmpty() && persistedCleanly && !budgetExhausted);
     }
 
     /**
@@ -246,18 +253,15 @@ public class OutboxProcessor {
      * retry. The same happens to all remaining events when the deadline passes or shutdown
      * starts between rounds. An event whose outcome is unknown is never released: it's the one
      * that was in flight, and it is failed instead, so it can't be overtaken by its own tail.
-     *
-     * @return {@code true} if every event was published
      */
-    private boolean publishChains(List<OutboxEvent> events, Instant batchDeadline,
-                                  List<OutboxEvent> published, List<OutboxEvent> released) {
+    private void publishChains(List<OutboxEvent> events, Instant batchDeadline,
+                               List<OutboxEvent> published, List<OutboxEvent> released) {
         List<Chain> running = groupIntoChains(events);
-        boolean clean = true;
 
         while (!running.isEmpty()) {
             if (!Instant.now().isBefore(batchDeadline) || shuttingDown) {
                 running.forEach(chain -> chain.releaseFromCurrent(released));
-                return false;
+                return;
             }
 
             // IdentityHashMap: keyed by the chain object itself, which has no equals()/hashCode().
@@ -271,13 +275,11 @@ public class OutboxProcessor {
                         next.add(chain);
                     }
                 } else {
-                    clean = false;
                     chain.releaseAfterCurrent(released);
                 }
             }
             running = next;
         }
-        return clean;
     }
 
     // Keeps the claim's order both across chains (first-seen aggregate first) and within each
@@ -422,9 +424,9 @@ public class OutboxProcessor {
                 event.getId(), event.getEventType(), event.getAggregateId());
     }
 
-    /** Outcome of one {@link #runCycle()}: events claimed, and whether all of them ended PUBLISHED. */
-    private record CycleResult(int claimed, boolean clean) {
-        static final CycleResult EMPTY = new CycleResult(0, true);
+    /** Outcome of one {@link #runCycle()}: events claimed, and whether draining may continue. */
+    private record CycleResult(int claimed, boolean madeProgress) {
+        static final CycleResult EMPTY = new CycleResult(0, false);
     }
 
     /**
