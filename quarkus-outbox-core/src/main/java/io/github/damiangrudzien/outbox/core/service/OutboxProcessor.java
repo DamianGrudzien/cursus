@@ -6,6 +6,7 @@ import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
 import io.github.damiangrudzien.outbox.core.monitoring.OutboxDeadEvent;
 import io.github.damiangrudzien.outbox.core.monitoring.OutboxMetrics;
 import io.github.damiangrudzien.outbox.core.spi.OutboxEventPublisher;
+import io.github.damiangrudzien.outbox.core.spi.OutboxPayloadTransformer;
 import io.github.damiangrudzien.outbox.core.spi.OutboxRepository;
 import io.github.damiangrudzien.outbox.core.spi.OutboxStatsProvider;
 import io.github.damiangrudzien.outbox.core.spi.StaleLockRecoverable;
@@ -106,6 +107,7 @@ public class OutboxProcessor {
     private final Instance<StaleLockRelease> staleLockRelease;
     private final Instance<OutboxStatsProvider> statsProvider;
     private final OutboxProcessingTransactions transactions;
+    private final Instance<OutboxPayloadTransformer> payloadTransformer;
 
     // Set first thing in shutdown(), so a drain run in progress stops after its current cycle
     // instead of claiming fresh leases that releaseStaleLocks() would then have to hand back.
@@ -118,7 +120,8 @@ public class OutboxProcessor {
                            Event<OutboxDeadEvent> deadEventBus,
                            Instance<StaleLockRelease> staleLockRelease,
                            Instance<OutboxStatsProvider> statsProvider,
-                           OutboxProcessingTransactions transactions) {
+                           OutboxProcessingTransactions transactions,
+                           Instance<OutboxPayloadTransformer> payloadTransformer) {
         this.publisher = publisher;
         this.config = config;
         this.metrics = metrics;
@@ -126,6 +129,7 @@ public class OutboxProcessor {
         this.staleLockRelease = staleLockRelease;
         this.statsProvider = statsProvider;
         this.transactions = transactions;
+        this.payloadTransformer = payloadTransformer;
     }
 
     // -------------------------------------------------------------------------
@@ -526,12 +530,21 @@ public class OutboxProcessor {
             log.debug("Publishing async outbox event: id={}, type={}, aggregateId={}",
                     event.getId(), event.getEventType(), event.getAggregateId());
 
-            return publisher.publishAsync(event);
+            return publisher.publishAsync(decodeForPublishing(event));
         } catch (Exception ex) {
             log.debug("Publisher threw synchronously for outbox event: id={}, type={}",
                     event.getId(), event.getEventType(), ex);
             return CompletableFuture.failedFuture(ex);
         }
+    }
+
+    // The publisher gets a copy with the payload decoded by the optional OutboxPayloadTransformer
+    // (e.g. decrypted); the original object keeps the stored payload and is the one whose status
+    // this class updates and persists. A decode failure throws into processAsyncEvent's catch,
+    // i.e. it is an ordinary failed publish attempt (FAILED, then retried/DEAD).
+    private OutboxEvent decodeForPublishing(OutboxEvent event) {
+        if (payloadTransformer.isUnsatisfied()) return event;
+        return event.withPayload(payloadTransformer.get().decode(event));
     }
 
     private void handlePublishFailure(OutboxEvent event, Exception ex) {

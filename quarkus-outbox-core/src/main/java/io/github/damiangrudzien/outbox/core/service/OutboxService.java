@@ -2,8 +2,10 @@ package io.github.damiangrudzien.outbox.core.service;
 
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
 import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
+import io.github.damiangrudzien.outbox.core.spi.OutboxPayloadTransformer;
 import io.github.damiangrudzien.outbox.core.spi.OutboxRepository;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
 import lombok.extern.slf4j.Slf4j;
@@ -45,10 +47,12 @@ import lombok.extern.slf4j.Slf4j;
 public class OutboxService {
 
     private final OutboxRepository repository;
+    private final Instance<OutboxPayloadTransformer> payloadTransformer;
 
     @Inject
-    public OutboxService(OutboxRepository repository) {
+    public OutboxService(OutboxRepository repository, Instance<OutboxPayloadTransformer> payloadTransformer) {
         this.repository = repository;
+        this.payloadTransformer = payloadTransformer;
     }
 
     /**
@@ -76,8 +80,21 @@ public class OutboxService {
         validate(event);
         log.debug("Saving outbox event: type={}, aggregateType={}, aggregateId={}",
                 event.getEventType(), event.getAggregateType(), event.getAggregateId());
-        repository.save(event);
+        repository.save(encode(event));
         log.debug("Outbox event saved: id={}, type={}", event.getId(), event.getEventType());
+    }
+
+    // Applies the optional OutboxPayloadTransformer (e.g. encryption at rest) to a copy, after
+    // validation has checked the plaintext payload. The caller's own event object is untouched.
+    private OutboxEvent encode(OutboxEvent event) {
+        if (payloadTransformer.isUnsatisfied()) return event;
+
+        String encoded = payloadTransformer.get().encode(event);
+        if (encoded == null || encoded.isBlank()) {
+            throw new IllegalStateException("OutboxPayloadTransformer.encode() returned a null or blank payload "
+                    + "for event " + event.getId() + " (type " + event.getEventType() + ")");
+        }
+        return event.withPayload(encoded);
     }
 
     /**

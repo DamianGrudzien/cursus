@@ -86,6 +86,9 @@ class EndToEndOutboxKafkaIT {
         assertNotNull(record, "expected the outbox event to have been delivered to Kafka topic " + eventType);
         assertEquals(aggregateId, record.key(), "Kafka message key must be the aggregateId (preserves per-aggregate ordering)");
         assertEquals("{\"orderId\":\"" + aggregateId + "\"}", record.value());
+        // ReversingPayloadTransformer (this module's stand-in for encryption at rest): the table
+        // holds the encoded payload, Kafka got the decoded original.
+        assertEquals(ReversingPayloadTransformer.reverse("{\"orderId\":\"" + aggregateId + "\"}"), storedPayload(eventId));
         assertEquals(eventId, headerValue(record, KafkaOutboxEventPublisher.HEADER_EVENT_ID));
         assertEquals("corr-" + eventId, headerValue(record, "X-Correlation-Id"));
     }
@@ -165,6 +168,16 @@ class EndToEndOutboxKafkaIT {
             }
         }
         return createTimeBySeq;
+    }
+
+    private String storedPayload(String eventId) throws Exception {
+        try (var conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT payload FROM outbox_events WHERE id = ?")) {
+            ps.setString(1, eventId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        }
     }
 
     private String currentStatus(String eventId) throws Exception {

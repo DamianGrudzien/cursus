@@ -206,4 +206,31 @@ public class OutboxEvent {
     public void markDead() {
         this.status = OutboxEventStatus.DEAD;
     }
+
+    /**
+     * A copy of this event with a different payload and every other field — including the
+     * current status, retry count and timestamps — unchanged. Used to apply an
+     * {@code OutboxPayloadTransformer}: the repository stores an encoded copy and the publisher
+     * receives a decoded copy, while the original object keeps its own payload and remains the one
+     * whose status {@code OutboxProcessor} updates.
+     *
+     * @param newPayload the payload for the copy
+     * @return a new, independent {@code OutboxEvent}
+     */
+    public OutboxEvent withPayload(String newPayload) {
+        return OutboxEvent.builder()
+                .id(id)
+                .eventType(eventType)
+                .aggregateType(aggregateType)
+                .aggregateId(aggregateId)
+                .payload(newPayload)
+                .headers(headers)
+                .createdAt(createdAt)
+                .publishedAt(publishedAt)
+                .status(status)
+                .retryCount(retryCount)
+                .lastError(lastError)
+                .nextRetryAt(nextRetryAt)
+                .build();
+    }
 }

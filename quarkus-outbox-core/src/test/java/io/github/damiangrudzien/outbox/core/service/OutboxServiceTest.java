@@ -30,7 +30,7 @@ class OutboxServiceTest {
     @BeforeEach
     void setUp() {
         repository = new OutboxRepositoryMock();
-        service = new OutboxService(repository);
+        service = new OutboxService(repository, InstanceMocks.of(null));
     }
 
     private OutboxEvent.OutboxEventBuilder validEvent() {
@@ -80,5 +80,45 @@ class OutboxServiceTest {
         assertThatThrownBy(() -> service.publish(event))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("eventType");
+    }
+
+    // -------------------------------------------------------------------------
+    // OutboxPayloadTransformer (encryption at rest)
+    // -------------------------------------------------------------------------
+
+    @Test
+    void givenPayloadTransformer_whenPublishing_thenTheEncodedPayloadIsStoredAndTheCallersEventIsUntouched() {
+        service = new OutboxService(repository, InstanceMocks.of(new ReversingTransformer()));
+        OutboxEvent event = validEvent().id("E1").payload("{\"secret\":1}").build();
+
+        service.publish(event);
+
+        org.assertj.core.api.Assertions.assertThat(repository.get("E1").getPayload()).isEqualTo("}1:\"terces\"{");
+        org.assertj.core.api.Assertions.assertThat(event.getPayload()).isEqualTo("{\"secret\":1}");
+    }
+
+    @Test
+    void givenPayloadTransformerReturningBlank_whenPublishing_thenThrowsInsteadOfStoringAnEmptyPayload() {
+        service = new OutboxService(repository, InstanceMocks.of(new io.github.damiangrudzien.outbox.core.spi.OutboxPayloadTransformer() {
+            @Override public String encode(OutboxEvent event) { return " "; }
+            @Override public String decode(OutboxEvent storedEvent) { return storedEvent.getPayload(); }
+        }));
+
+        assertThatThrownBy(() -> service.publish(validEvent().build()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("null or blank");
+    }
+
+    /** Reverses the payload: trivially reversible, and obviously different from the input. */
+    static class ReversingTransformer implements io.github.damiangrudzien.outbox.core.spi.OutboxPayloadTransformer {
+        @Override
+        public String encode(OutboxEvent event) {
+            return new StringBuilder(event.getPayload()).reverse().toString();
+        }
+
+        @Override
+        public String decode(OutboxEvent storedEvent) {
+            return new StringBuilder(storedEvent.getPayload()).reverse().toString();
+        }
     }
 }

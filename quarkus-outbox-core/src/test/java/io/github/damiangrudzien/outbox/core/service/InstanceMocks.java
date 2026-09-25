@@ -225,4 +225,59 @@ public class InstanceMocks {
             }
         };
     }
+
+    /** An {@link Instance} that is satisfied with {@code value}, or unsatisfied if it is {@code null}. */
+    public static <T> Instance<T> of(T value) {
+        return new Instance<T>() {
+            @Override
+            public Instance<T> select(Annotation... qualifiers) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public <U extends T> Instance<U> select(Class<U> subtype, Annotation... qualifiers) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public <U extends T> Instance<U> select(TypeLiteral<U> subtype, Annotation... qualifiers) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public boolean isUnsatisfied() {
+                return value == null;
+            }
+
+            @Override
+            public boolean isAmbiguous() {
+                return false;
+            }
+
+            @Override
+            public void destroy(T instance) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public Handle<T> getHandle() {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public Iterable<? extends Handle<T>> handles() {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public T get() {
+                return value;
+            }
+
+            @Override
+            public @NotNull Iterator<T> iterator() {
+                return value == null ? java.util.Collections.emptyIterator() : List.of(value).iterator();
+            }
+        };
+    }
 }

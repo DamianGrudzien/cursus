@@ -61,7 +61,8 @@ class OutboxProcessorTest {
                 InstanceMocks.getRecordingOutboxDeadEvent(deadEvents),
                 InstanceMocks.getStaleLockRelease(),
                 InstanceMocks.getStatsProviderUnsatisfied(),
-                transactions);
+                transactions,
+                InstanceMocks.of(null));
     }
 
     @Test
@@ -151,7 +152,8 @@ class OutboxProcessorTest {
                 InstanceMocks.getRecordingOutboxDeadEvent(deadEvents),
                 InstanceMocks.getStaleLockRelease(),
                 InstanceMocks.getStatsProviderUnsatisfied(),
-                transactions);
+                transactions,
+                InstanceMocks.of(null));
 
         repository.save(OutboxRepositoryMock.pendingEvent("A"));
         publisher.setMode(OutboxEventPublisherMock.Mode.FAIL_SYNC);
@@ -544,7 +546,8 @@ class OutboxProcessorTest {
                 InstanceMocks.getRecordingOutboxDeadEvent(deadEvents),
                 InstanceMocks.getStaleLockRelease(),
                 InstanceMocks.getStatsProviderUnsatisfied(),
-                transactions);
+                transactions,
+                InstanceMocks.of(null));
     }
 
     /** Seeds {@code count} PENDING events "{prefix}1".."{prefix}{count}" of aggregate {@code prefix}. */
@@ -634,6 +637,66 @@ class OutboxProcessorTest {
                     ? CompletableFuture.failedFuture(new IllegalStateException("simulated failure " + event.getId()))
                     : CompletableFuture.completedFuture(null);
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // OutboxPayloadTransformer (encryption at rest)
+    // -------------------------------------------------------------------------
+
+    @Test
+    void givenPayloadTransformer_whenPublishing_thenThePublisherGetsTheDecodedPayloadAndTheStoredOneStays() {
+        List<String> publishedPayloads = new ArrayList<>();
+        OutboxEventPublisher capturing = new OutboxEventPublisher() {
+            @Override
+            public void publish(OutboxEvent event) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public CompletableFuture<Void> publishAsync(OutboxEvent event) {
+                publishedPayloads.add(event.getPayload());
+                return CompletableFuture.completedFuture(null);
+            }
+        };
+        OutboxEvent stored = OutboxRepositoryMock.pendingEvent("A").withPayload("}1:\"terces\"{");
+        repository.save(stored);
+
+        newProcessor(repository, capturing, new OutboxServiceTest.ReversingTransformer()).processOutbox();
+
+        assertThat(publishedPayloads).containsExactly("{\"secret\":1}");
+        assertThat(repository.get("A").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
+        assertThat(repository.get("A").getPayload()).isEqualTo("}1:\"terces\"{");
+    }
+
+    /** A payload that can't be decoded (lost key, corrupted row) is a failed attempt, never a send. */
+    @Test
+    void givenDecodeFails_whenPublishing_thenTheEventIsFailedAndNothingIsSent() {
+        OutboxEventPublisherMock sending = new OutboxEventPublisherMock();
+        repository.save(OutboxRepositoryMock.pendingEvent("A"));
+        var failingDecode = new io.github.damiangrudzien.outbox.core.spi.OutboxPayloadTransformer() {
+            @Override public String encode(OutboxEvent event) { return event.getPayload(); }
+            @Override public String decode(OutboxEvent storedEvent) { throw new IllegalStateException("no key"); }
+        };
+
+        newProcessor(repository, sending, failingDecode).processOutbox();
+
+        assertThat(sending.getPublishAttempts()).isEmpty();
+        assertThat(repository.get("A").getStatus()).isEqualTo(OutboxEventStatus.FAILED);
+        assertThat(repository.get("A").getLastError()).contains("no key");
+    }
+
+    private OutboxProcessor newProcessor(OutboxRepositoryMock activeRepository, OutboxEventPublisher activePublisher,
+                                         io.github.damiangrudzien.outbox.core.spi.OutboxPayloadTransformer transformer) {
+        OutboxProcessingTransactions transactions = new OutboxProcessingTransactions(
+                activeRepository, config, metrics, InstanceMocks.getLockRecoverable());
+        return new OutboxProcessor(activePublisher,
+                config,
+                metrics,
+                InstanceMocks.getRecordingOutboxDeadEvent(deadEvents),
+                InstanceMocks.getStaleLockRelease(),
+                InstanceMocks.getStatsProviderUnsatisfied(),
+                transactions,
+                InstanceMocks.of(transformer));
     }
 
     /**
