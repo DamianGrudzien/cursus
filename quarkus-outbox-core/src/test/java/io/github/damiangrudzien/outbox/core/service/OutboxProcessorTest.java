@@ -500,6 +500,8 @@ class OutboxProcessorTest {
         config = new SmallRyeConfigBuilder()
                 .withMapping(OutboxConfig.class)
                 .withDefaultValue("outbox.retry.enabled", "false")
+                // One event per aggregate per claim, so B needs a cycle per event.
+                .withDefaultValue("outbox.ordering.max-events-per-aggregate", "1")
                 .build()
                 .getConfigMapping(OutboxConfig.class);
         ChainRepository chainRepository = new ChainRepository();

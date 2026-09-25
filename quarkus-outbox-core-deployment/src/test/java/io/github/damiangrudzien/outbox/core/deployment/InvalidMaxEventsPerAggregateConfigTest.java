@@ -16,7 +16,7 @@ public class InvalidMaxEventsPerAggregateConfigTest {
             .setArchiveProducer(() -> ShrinkWrap.create(JavaArchive.class))
             .overrideConfigKey("outbox.ordering.max-events-per-aggregate", "0")
             .assertException(t -> assertTrue(
-                    t.getMessage().contains("outbox.ordering.max-events-per-aggregate must be between 1 and"),
+                    t.getMessage().contains("outbox.ordering.max-events-per-aggregate must be at least 1"),
                     "Unexpected failure: " + t));
 
     @Test

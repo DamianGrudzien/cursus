@@ -218,14 +218,20 @@ public interface OutboxConfig {
          * so consumers must stay idempotent.
          * <p>
          * Chains only start from {@code PENDING} events: a retry of a {@code FAILED} event is
-         * always a chain of one. {@code 1} (the default) keeps the one-event-per-aggregate-per-claim
-         * behavior. Must be between {@code 1} and {@link Polling#batchSize()}. A chain is bounded
-         * by {@link Publish#timeoutSeconds()} as a whole — events not yet handed off when that
-         * budget runs out are released, not failed — so {@code K * broker round-trip} should stay
-         * comfortably below it.
-         * Default: {@code 1}
+         * always a chain of one. {@code 1} restores the one-event-per-aggregate-per-claim
+         * behavior. Must be at least {@code 1}; values above {@link Polling#batchSize()} are
+         * allowed and simply can't take effect (a claim never returns more than a batch). A chain
+         * is bounded by {@link Publish#timeoutSeconds()} as a whole — events not yet handed off
+         * when that budget runs out are released, not failed — so {@code K * broker round-trip}
+         * should stay comfortably below it.
+         * <p>
+         * Default {@code 20}: every stress scenario (hot aggregates, failures and lost acks
+         * mid-chain, instance crashes, a 1M-event soak) ran with chains of up to 50 without an
+         * ordering violation, while chains of one leave a hot aggregate capped at one event per
+         * cycle.
+         * Default: {@code 20}
          */
-        @WithDefault("1")
+        @WithDefault("20")
         int maxEventsPerAggregate();
     }
 

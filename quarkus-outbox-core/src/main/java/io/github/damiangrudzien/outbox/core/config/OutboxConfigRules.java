@@ -25,7 +25,7 @@ public final class OutboxConfigRules {
     /** Runs every rule against the runtime mapping. */
     public static void validate(OutboxConfig config) {
         checkBatchSize(config.polling().batchSize());
-        checkMaxEventsPerAggregate(config.ordering().maxEventsPerAggregate(), config.polling().batchSize());
+        checkMaxEventsPerAggregate(config.ordering().maxEventsPerAggregate());
         checkMaxAttempts(config.retry().maxAttempts());
         checkRetryBaseDelay(config.retry().baseDelay());
         checkRetentionDays(config.cleanup().retentionDays());
@@ -42,11 +42,15 @@ public final class OutboxConfigRules {
         }
     }
 
-    public static void checkMaxEventsPerAggregate(int maxEventsPerAggregate, int batchSize) {
-        if (maxEventsPerAggregate < 1 || maxEventsPerAggregate > batchSize) {
+    /**
+     * Only a lower bound: a value above {@code outbox.polling.batch-size} can't take effect (a claim
+     * never returns more than a batch) but isn't wrong — and rejecting it would make the default
+     * (20) fail startup for anyone running a smaller batch size.
+     */
+    public static void checkMaxEventsPerAggregate(int maxEventsPerAggregate) {
+        if (maxEventsPerAggregate < 1) {
             throw new IllegalStateException(
-                    "outbox.ordering.max-events-per-aggregate must be between 1 and outbox.polling.batch-size ("
-                            + batchSize + "), but was: " + maxEventsPerAggregate);
+                    "outbox.ordering.max-events-per-aggregate must be at least 1, but was: " + maxEventsPerAggregate);
         }
     }
 

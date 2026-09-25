@@ -97,7 +97,7 @@ public class QuarkusCoreBuildSteps {
         int batchSize = config.getOptionalValue("outbox.polling.batch-size", Integer.class).orElse(100);
         OutboxConfigRules.checkBatchSize(batchSize);
         OutboxConfigRules.checkMaxEventsPerAggregate(
-                config.getOptionalValue("outbox.ordering.max-events-per-aggregate", Integer.class).orElse(1), batchSize);
+                config.getOptionalValue("outbox.ordering.max-events-per-aggregate", Integer.class).orElse(20));
         OutboxConfigRules.checkMaxAttempts(config.getOptionalValue("outbox.retry.max-attempts", Integer.class).orElse(5));
         OutboxConfigRules.checkRetryBaseDelay(duration(config, "outbox.retry.base-delay", Duration.ofMinutes(1)));
         OutboxConfigRules.checkRetentionDays(config.getOptionalValue("outbox.cleanup.retention-days", Integer.class).orElse(7));

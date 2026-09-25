@@ -14,7 +14,7 @@
 # Tunables (env): RATE (default 300 tx/s per replica), DURATION (default 60 s),
 #                 DRAIN_TIMEOUT (default 600 s), HOT_RATE (default 100 tx/s per replica, the
 #                 hot-aggregates-heavy/-chaos load). Library knobs for `up`: DRAIN (drain-max-duration,
-#                 default PT5S), MAX_EVENTS_PER_AGGREGATE (default 1) and LINGER_MS (default 5) -
+#                 default PT5S), MAX_EVENTS_PER_AGGREGATE (default 20) and LINGER_MS (default 5) -
 #                 see docker-compose.yml.
 set -euo pipefail
 
@@ -221,7 +221,8 @@ hot_aggregates() {
 
 # Hot aggregates at a rate well above one event per aggregate per claim cycle (~54 events/s
 # per SKU at the default HOT_RATE): with chains of one, the per-SKU backlog grows for the whole
-# load; with MAX_EVENTS_PER_AGGREGATE > 1 a cycle can take a run of each SKU's events at once.
+# load (MAX_EVENTS_PER_AGGREGATE=1); with chains (the default) a cycle takes a run of each SKU's
+# events at once.
 hot_aggregates_heavy() {
   reset; no_chaos
   load "$HOT_RATE" "$DURATION" '"inventoryShare": 0.9, "hotSkus": 5'
