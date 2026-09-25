@@ -14,7 +14,8 @@
 # Tunables (env): RATE (default 300 tx/s per replica), DURATION (default 60 s),
 #                 DRAIN_TIMEOUT (default 600 s), HOT_RATE (default 100 tx/s per replica, the
 #                 hot-aggregates-heavy/-chaos load). Library knobs for `up`: DRAIN (drain-max-duration,
-#                 default PT5S) and MAX_EVENTS_PER_AGGREGATE (default 1) - see docker-compose.yml.
+#                 default PT5S), MAX_EVENTS_PER_AGGREGATE (default 1) and LINGER_MS (default 5) -
+#                 see docker-compose.yml.
 set -euo pipefail
 
 MODULE_DIR="$(cd "$(dirname "$0")/.." && pwd)"
