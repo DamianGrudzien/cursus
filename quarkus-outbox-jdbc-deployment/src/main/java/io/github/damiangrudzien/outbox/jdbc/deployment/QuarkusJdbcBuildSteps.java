@@ -1,5 +1,6 @@
 package io.github.damiangrudzien.outbox.jdbc.deployment;
 
+import io.github.damiangrudzien.outbox.jdbc.JdbcConfigRules;
 import io.github.damiangrudzien.outbox.jdbc.JdbcOutboxRecorder;
 import io.github.damiangrudzien.outbox.jdbc.JdbcOutboxRepository;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
@@ -59,6 +60,7 @@ public class QuarkusJdbcBuildSteps {
     @BuildStep
     @Record(ExecutionTime.RUNTIME_INIT)
     public ServiceStartBuildItem initOutboxTable(JdbcOutboxRecorder recorder, BeanContainerBuildItem beanContainer) {
+        recorder.validateConfig(beanContainer.getValue());
         recorder.createTableIfNeeded(beanContainer.getValue());
         return new ServiceStartBuildItem("outbox-jdbc-table-init");
     }
@@ -93,18 +95,6 @@ public class QuarkusJdbcBuildSteps {
         long publishTimeoutSeconds = config.getOptionalValue("outbox.publish.timeout-seconds", Long.class)
                 .orElse(10L);
 
-        // A claimed row is committed PROCESSING for as long as this cycle's publish/await phase
-        // legitimately runs, which is bounded by outbox.publish.timeout-seconds (see
-        // OutboxProcessor's batch deadline). The lease must comfortably outlive that, otherwise
-        // stale-lock recovery on another instance could reclaim (and re-publish) an event while
-        // the instance that actually claimed it is still within its normal publish timeout —
-        // causing a duplicate delivery, not just a delay.
-        if (leaseDurationSeconds <= publishTimeoutSeconds) {
-            throw new IllegalStateException(
-                    "outbox.jdbc.lease-duration-seconds (" + leaseDurationSeconds + "s) must be greater than "
-                            + "outbox.publish.timeout-seconds (" + publishTimeoutSeconds + "s) — otherwise "
-                            + "stale-lock recovery could reclaim an event's lease while another instance is "
-                            + "still within its normal publish timeout for it, causing a duplicate delivery.");
-        }
+        JdbcConfigRules.checkLeaseLongerThanPublishTimeout(leaseDurationSeconds, publishTimeoutSeconds);
     }
 }

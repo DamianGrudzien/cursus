@@ -36,6 +36,20 @@ public class JdbcOutboxRecorder {
      * @param beanContainer the running ArC bean container, supplied by the
      *                      {@code @Record(RUNTIME_INIT)} build step at application startup
      */
+    /**
+     * Re-checks the JDBC-specific config rules ({@link JdbcConfigRules}) against the real runtime
+     * values at {@code RUNTIME_INIT}, before the table is created and before the scheduler starts
+     * — the build-time check in {@code QuarkusJdbcBuildSteps} can't see values supplied at
+     * deployment.
+     *
+     * @param beanContainer the running ArC bean container
+     */
+    public void validateConfig(BeanContainer beanContainer) {
+        OutboxConfig config = beanContainer.beanInstance(OutboxConfig.class);
+        JdbcConfigRules.checkLeaseLongerThanPublishTimeout(
+                config.jdbc().leaseDurationSeconds(), config.publish().timeoutSeconds());
+    }
+
     public void createTableIfNeeded(BeanContainer beanContainer) {
         JdbcOutboxRepository repository = beanContainer.beanInstance(JdbcOutboxRepository.class);
         OutboxConfig config = beanContainer.beanInstance(OutboxConfig.class);

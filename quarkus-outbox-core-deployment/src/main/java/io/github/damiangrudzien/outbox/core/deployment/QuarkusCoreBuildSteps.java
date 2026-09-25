@@ -1,5 +1,7 @@
 package io.github.damiangrudzien.outbox.core.deployment;
 
+import io.github.damiangrudzien.outbox.core.config.OutboxConfigRecorder;
+import io.github.damiangrudzien.outbox.core.config.OutboxConfigRules;
 import io.github.damiangrudzien.outbox.core.monitoring.OutboxMetrics;
 import io.github.damiangrudzien.outbox.core.serialization.OutboxHeadersSerializer;
 import io.github.damiangrudzien.outbox.core.service.OutboxDisabledSkipPredicate;
@@ -7,8 +9,11 @@ import io.github.damiangrudzien.outbox.core.service.OutboxProcessingTransactions
 import io.github.damiangrudzien.outbox.core.service.OutboxProcessor;
 import io.github.damiangrudzien.outbox.core.service.OutboxService;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
+import io.quarkus.arc.deployment.BeanContainerBuildItem;
 import io.quarkus.deployment.annotations.BuildStep;
+import io.quarkus.deployment.annotations.ExecutionTime;
 import io.quarkus.deployment.annotations.Produce;
+import io.quarkus.deployment.annotations.Record;
 import io.quarkus.deployment.builditem.FeatureBuildItem;
 import io.quarkus.deployment.builditem.IndexDependencyBuildItem;
 import io.quarkus.deployment.builditem.ServiceStartBuildItem;
@@ -16,13 +21,12 @@ import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
 
 import java.time.Duration;
-import java.time.format.DateTimeParseException;
 
 /**
  * Build-time steps that turn {@code quarkus-outbox-core} into a proper Quarkus extension:
  * registering the extension's {@link FeatureBuildItem}, exposing its runtime CDI beans to ArC,
  * making the runtime jar visible to sibling extensions' own Jandex-based build-time scans, and
- * running storage-agnostic build-time validation of {@code OutboxConfig}.
+ * validating storage-agnostic {@code OutboxConfig} rules at build time and again at startup.
  */
 public class QuarkusCoreBuildSteps {
 
@@ -78,12 +82,12 @@ public class QuarkusCoreBuildSteps {
     }
 
     /**
-     * Storage-agnostic {@code OutboxConfig} sanity checks that don't need any particular
-     * storage/publisher module on the classpath. Read via plain MicroProfile Config instead of
-     * injecting {@code OutboxConfig} directly, since it's a runtime-phase mapping — this is a
-     * best-effort, build-time check against whatever config sources are visible now (an env var
-     * override at actual deployment could still change the final value), not a substitute for
-     * runtime validation.
+     * Storage-agnostic {@code OutboxConfig} sanity checks ({@link OutboxConfigRules}) that don't
+     * need any particular storage/publisher module on the classpath. Read via plain MicroProfile
+     * Config instead of injecting {@code OutboxConfig} directly, since it's a runtime-phase
+     * mapping — this is a best-effort, build-time check against whatever config sources are
+     * visible now; {@link #validateRuntimeOutboxConfig} repeats the same rules against the real
+     * runtime values.
      */
     @BuildStep
     @Produce(ServiceStartBuildItem.class)
@@ -91,66 +95,45 @@ public class QuarkusCoreBuildSteps {
         Config config = ConfigProvider.getConfig();
 
         int batchSize = config.getOptionalValue("outbox.polling.batch-size", Integer.class).orElse(100);
-        if (batchSize <= 0) {
-            throw new IllegalStateException(
-                    "outbox.polling.batch-size must be positive, but was: " + batchSize);
-        }
+        OutboxConfigRules.checkBatchSize(batchSize);
+        OutboxConfigRules.checkMaxEventsPerAggregate(
+                config.getOptionalValue("outbox.ordering.max-events-per-aggregate", Integer.class).orElse(1), batchSize);
+        OutboxConfigRules.checkMaxAttempts(config.getOptionalValue("outbox.retry.max-attempts", Integer.class).orElse(5));
+        OutboxConfigRules.checkRetryBaseDelay(duration(config, "outbox.retry.base-delay", Duration.ofMinutes(1)));
+        OutboxConfigRules.checkRetentionDays(config.getOptionalValue("outbox.cleanup.retention-days", Integer.class).orElse(7));
+        OutboxConfigRules.checkDeadRetentionDays(
+                config.getOptionalValue("outbox.cleanup.dead-retention-days", Integer.class).orElse(30));
+        OutboxConfigRules.checkCleanupBatchSize(
+                config.getOptionalValue("outbox.cleanup.batch-size", Integer.class).orElse(1000));
+        OutboxConfigRules.checkPollingInterval(
+                config.getOptionalValue("outbox.polling.interval", String.class).orElse("PT5S"));
+        OutboxConfigRules.checkDrainMaxDuration(duration(config, "outbox.polling.drain-max-duration", Duration.ofSeconds(5)));
+        OutboxConfigRules.checkPublishTimeout(
+                config.getOptionalValue("outbox.publish.timeout-seconds", Long.class).orElse(10L));
+    }
 
-        int maxEventsPerAggregate = config.getOptionalValue("outbox.ordering.max-events-per-aggregate", Integer.class)
-                .orElse(1);
-        if (maxEventsPerAggregate < 1 || maxEventsPerAggregate > batchSize) {
-            throw new IllegalStateException(
-                    "outbox.ordering.max-events-per-aggregate must be between 1 and outbox.polling.batch-size ("
-                            + batchSize + "), but was: " + maxEventsPerAggregate);
-        }
+    /**
+     * Repeats {@link #validateOutboxConfig}'s rules at startup against the real runtime
+     * configuration: environment variables and config sources added at deployment
+     * never reach the build-time check. {@code RUNTIME_INIT} + {@link ServiceStartBuildItem} —
+     * the same mechanism as the JDBC table creation — makes it finish before {@code StartupEvent},
+     * i.e. before the scheduler's first tick, so a bad value stops the application from starting
+     * instead of surfacing as a failing job.
+     */
+    @BuildStep
+    @Record(ExecutionTime.RUNTIME_INIT)
+    public ServiceStartBuildItem validateRuntimeOutboxConfig(OutboxConfigRecorder recorder,
+                                                             BeanContainerBuildItem beanContainer) {
+        recorder.validate(beanContainer.getValue());
+        return new ServiceStartBuildItem("outbox-config-validation");
+    }
 
-        int maxAttempts = config.getOptionalValue("outbox.retry.max-attempts", Integer.class).orElse(5);
-        if (maxAttempts <= 0) {
-            throw new IllegalStateException(
-                    "outbox.retry.max-attempts must be positive, but was: " + maxAttempts);
-        }
-
-        int retentionDays = config.getOptionalValue("outbox.cleanup.retention-days", Integer.class).orElse(7);
-        if (retentionDays < 0) {
-            throw new IllegalStateException(
-                    "outbox.cleanup.retention-days must not be negative, but was: " + retentionDays);
-        }
-
-        int deadRetentionDays = config.getOptionalValue("outbox.cleanup.dead-retention-days", Integer.class)
-                .orElse(30);
-        if (deadRetentionDays < 0) {
-            throw new IllegalStateException(
-                    "outbox.cleanup.dead-retention-days must not be negative, but was: " + deadRetentionDays);
-        }
-
-        String pollingInterval = config.getOptionalValue("outbox.polling.interval", String.class).orElse("PT5S");
+    private static Duration duration(Config config, String key, Duration defaultValue) {
         try {
-            Duration.parse(pollingInterval);
-        } catch (DateTimeParseException e) {
-            throw new IllegalStateException(
-                    "outbox.polling.interval must be a valid ISO-8601 duration (e.g. PT5S), but was: "
-                            + pollingInterval, e);
-        }
-
-        Duration drainMaxDuration;
-        try {
-            drainMaxDuration = config.getOptionalValue("outbox.polling.drain-max-duration", Duration.class)
-                    .orElse(Duration.ofSeconds(5));
+            return config.getOptionalValue(key, Duration.class).orElse(defaultValue);
         } catch (IllegalArgumentException e) {
-            throw new IllegalStateException(
-                    "outbox.polling.drain-max-duration must be a valid duration (e.g. PT5S), but was: "
-                            + config.getConfigValue("outbox.polling.drain-max-duration").getRawValue(), e);
-        }
-        if (drainMaxDuration.isNegative()) {
-            throw new IllegalStateException(
-                    "outbox.polling.drain-max-duration must not be negative, but was: " + drainMaxDuration);
-        }
-
-        long publishTimeoutSeconds = config.getOptionalValue("outbox.publish.timeout-seconds", Long.class)
-                .orElse(10L);
-        if (publishTimeoutSeconds <= 0) {
-            throw new IllegalStateException(
-                    "outbox.publish.timeout-seconds must be positive, but was: " + publishTimeoutSeconds);
+            throw new IllegalStateException(key + " must be a valid duration (e.g. PT5S), but was: "
+                    + config.getConfigValue(key).getRawValue(), e);
         }
     }
 }
