@@ -77,7 +77,7 @@ public class OutboxService {
         log.debug("Saving outbox event: type={}, aggregateType={}, aggregateId={}",
                 event.getEventType(), event.getAggregateType(), event.getAggregateId());
         repository.save(event);
-        log.info("Outbox event saved: id={}, type={}", event.getId(), event.getEventType());
+        log.debug("Outbox event saved: id={}, type={}", event.getId(), event.getEventType());
     }
 
     /**

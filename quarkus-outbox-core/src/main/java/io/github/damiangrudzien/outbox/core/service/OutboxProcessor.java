@@ -418,7 +418,7 @@ public class OutboxProcessor {
         metrics.recordPublished(event.getEventType(), event.getAggregateType());
         metrics.recordPublishLatency(event.getEventType(), event.getAggregateType(),
                 Duration.between(event.getCreatedAt(), Instant.now()));
-        log.info("Outbox event published: id={}, type={}, aggregateId={}",
+        log.debug("Outbox event published: id={}, type={}, aggregateId={}",
                 event.getId(), event.getEventType(), event.getAggregateId());
     }
 
