@@ -16,7 +16,7 @@ import java.util.Map;
  * native build). Called from the {@code qwc-outbox-*.js} web components over Dev UI's JSON-RPC
  * channel; all methods block on the database, so Dev UI runs them on a worker thread.
  * <p>
- * DEAD events are listed without their payload: it may be encrypted (see
+ * DEAD and FAILED events are listed without their payload: it may be encrypted (see
  * {@code OutboxPayloadTransformer}) or hold personal data, and triage only needs the identifiers
  * and the last error.
  */
@@ -60,6 +60,21 @@ public class OutboxJdbcJsonRpcService {
         return repository.requeueDeadEvent(id);
     }
 
+    /** Number of FAILED events — the label on the Dev UI card's "FAILED events" page. */
+    public String getFailedCount() {
+        return String.valueOf(repository.countByStatus(OutboxEventStatus.FAILED));
+    }
+
+    /**
+     * One page of FAILED events, soonest-due first, without payloads. Read-only — unlike
+     * {@code OutboxProcessor}'s own retry claim, this never locks or advances a row.
+     */
+    public List<Map<String, Object>> getFailedEvents(int offset, int limit) {
+        return repository.findFailedEventsPage(Math.max(0, offset), Math.min(Math.max(1, limit), 500)).stream()
+                .map(OutboxJdbcJsonRpcService::summary)
+                .toList();
+    }
+
     private static Map<String, Object> summary(OutboxEvent event) {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("id", event.getId());
@@ -68,6 +83,7 @@ public class OutboxJdbcJsonRpcService {
         row.put("aggregateId", event.getAggregateId());
         row.put("retryCount", event.getRetryCount());
         row.put("createdAt", String.valueOf(event.getCreatedAt()));
+        row.put("nextRetryAt", event.getNextRetryAt() != null ? String.valueOf(event.getNextRetryAt()) : null);
         row.put("lastError", event.getLastError());
         return row;
     }

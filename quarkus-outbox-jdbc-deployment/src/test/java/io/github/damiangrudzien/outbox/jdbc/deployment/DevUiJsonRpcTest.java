@@ -56,6 +56,15 @@ public class DevUiJsonRpcTest extends DevUIJsonRPCTest {
         assertFalse(executeJsonRPCMethod("requeueDeadEvent", Map.of("id", "no-such-event")).asBoolean());
     }
 
+    @Test
+    void failedPageMethodsAnswerOnAnEmptyOutbox() throws Exception {
+        assertEquals("0", executeJsonRPCMethod("getFailedCount").asText());
+
+        JsonNode failed = executeJsonRPCMethod("getFailedEvents", Map.of("offset", 0, "limit", 10));
+        assertTrue(failed.isArray());
+        assertEquals(0, failed.size());
+    }
+
     /** No publisher module in this test; OutboxProcessor still needs a publisher bean. */
     @ApplicationScoped
     public static class StubPublisher implements OutboxEventPublisher {

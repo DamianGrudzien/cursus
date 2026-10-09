@@ -352,6 +352,18 @@ final class OutboxSql {
             LIMIT ? OFFSET ?
             """;
 
+    // Backs JdbcOutboxRepository.findFailedEventsPage(offset, limit) — a browse/triage page, not
+    // a claim: no FOR UPDATE, unlike findFailedEvents(batchSize, maxRetryCount) which locks rows
+    // for retry. Ordered by next_retry_at (soonest-due first, the order an operator would want to
+    // see what's coming up next); "id ASC" tiebreaker for the same pagination-stability reason as
+    // SELECT_DEAD_PAGE_SQL.
+    static final String SELECT_FAILED_PAGE_SQL = """
+            SELECT * FROM outbox_events
+            WHERE status = 'FAILED'
+            ORDER BY next_retry_at ASC, id ASC
+            LIMIT ? OFFSET ?
+            """;
+
     // Backs JdbcOutboxRepository.countByStatus(status).
     static final String COUNT_BY_STATUS_SQL = """
             SELECT COUNT(*) FROM outbox_events WHERE status = ?

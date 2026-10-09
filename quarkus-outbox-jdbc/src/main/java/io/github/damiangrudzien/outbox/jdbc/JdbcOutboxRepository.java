@@ -563,6 +563,35 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     }
 
     /**
+     * Returns a page of {@code FAILED} events, ordered by {@code nextRetryAt} ascending (soonest
+     * due first). Unlike {@link #findFailedEvents(int, int)}, this never claims/locks a row — it's
+     * a read-only browse affordance, same purpose as {@link #findDeadEvents} but for events that
+     * haven't exhausted their retries yet. Not part of {@link OutboxRepository}.
+     *
+     * @param offset number of FAILED events to skip (0-based)
+     * @param limit  maximum number of events to return
+     * @return the requested page of FAILED events; empty if {@code offset} is past the end
+     * @throws OutboxPersistenceException if the query could not be performed
+     */
+    public List<OutboxEvent> findFailedEventsPage(int offset, int limit) {
+        List<OutboxEvent> events = new ArrayList<>();
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(OutboxSql.SELECT_FAILED_PAGE_SQL)) {
+
+            ps.setInt(1, limit);
+            ps.setInt(2, offset);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    events.add(mapRow(rs));
+                }
+            }
+        } catch (SQLException e) {
+            throw new OutboxPersistenceException("Failed to load failed outbox events", e);
+        }
+        return events;
+    }
+
+    /**
      * Returns the current number of events in the given status — a cheap, single-purpose
      * alternative to {@link #currentBacklogStats()} when only one status is needed (e.g. a
      * lightweight health/readiness check, or paginating {@link #findDeadEvents} without loading

@@ -710,6 +710,28 @@ class JdbcOutboxRepositoryTestIT {
     }
 
     @Test
+    void givenMultipleFailedEvents_whenFindingFailedEventsPage_thenReturnsSoonestDueFirstPaginated() throws SQLException {
+        // Base delays deliberately out of chronological creation order, to prove the page is
+        // sorted by next_retry_at and not by insertion/created_at order.
+        record FailedEvent(String id, Duration baseDelay) {
+        }
+        for (FailedEvent f : List.of(new FailedEvent("F1", Duration.ofMinutes(3)),
+                new FailedEvent("F2", Duration.ofMinutes(1)), new FailedEvent("F3", Duration.ofMinutes(2)))) {
+            OutboxEvent event = buildPendingEvent(f.id(), UUID.randomUUID().toString(), Instant.now());
+            jdbcOutboxRepository.save(event);
+            event.markFailed("boom", f.baseDelay());
+            jdbcOutboxRepository.update(event);
+        }
+
+        List<OutboxEvent> page1 = jdbcOutboxRepository.findFailedEventsPage(0, 2);
+        List<OutboxEvent> page2 = jdbcOutboxRepository.findFailedEventsPage(2, 2);
+
+        Assertions.assertEquals(List.of("F2", "F3"), page1.stream().map(OutboxEvent::getId).toList());
+        Assertions.assertEquals(List.of("F1"), page2.stream().map(OutboxEvent::getId).toList());
+        Assertions.assertTrue(jdbcOutboxRepository.findFailedEventsPage(3, 2).isEmpty());
+    }
+
+    @Test
     void givenEventsInVariousStatuses_whenCountingByStatus_thenCountsAreCorrect() throws SQLException {
         // beforeEach() already seeded EVENTS_COUNT PENDING events.
 

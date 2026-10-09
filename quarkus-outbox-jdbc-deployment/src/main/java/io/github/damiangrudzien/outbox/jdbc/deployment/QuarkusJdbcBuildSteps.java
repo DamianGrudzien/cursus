@@ -55,10 +55,10 @@ public class QuarkusJdbcBuildSteps {
     }
 
     /**
-     * Dev UI card (dev mode only): a "Backlog" page with the {@code outbox.backlog.*} numbers and a
-     * "DEAD events" page to inspect and requeue DEAD events, both backed by
-     * {@link OutboxJdbcJsonRpcService}. The web components live in this module's
-     * {@code src/main/resources/dev-ui}.
+     * Dev UI card (dev mode only): a "Backlog" page with the {@code outbox.backlog.*} numbers, a
+     * "FAILED events" page to see what's still due for retry, and a "DEAD events" page to inspect
+     * and requeue DEAD events — all backed by {@link OutboxJdbcJsonRpcService}. The web components
+     * live in this module's {@code src/main/resources/dev-ui}.
      */
     @BuildStep(onlyIf = IsDevelopment.class)
     public CardPageBuildItem devUiCard() {
@@ -67,6 +67,11 @@ public class QuarkusJdbcBuildSteps {
                 .title("Backlog")
                 .icon("font-awesome-solid:inbox")
                 .componentLink("qwc-outbox-backlog.js"));
+        card.addPage(Page.webComponentPageBuilder()
+                .title("FAILED events")
+                .icon("font-awesome-solid:triangle-exclamation")
+                .componentLink("qwc-outbox-failed.js")
+                .dynamicLabelJsonRPCMethodName("getFailedCount"));
         card.addPage(Page.webComponentPageBuilder()
                 .title("DEAD events")
                 .icon("font-awesome-solid:skull")
