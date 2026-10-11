@@ -1,6 +1,5 @@
 package io.github.damiangrudzien.outbox.mongodb;
 
-import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -22,14 +21,14 @@ public class TestOutboxCollectionInitializer {
     private final MongoOutboxRepository repository;
 
     @Inject
-    public TestOutboxCollectionInitializer(MongoOutboxRepository repository, OutboxConfig config) {
+    public TestOutboxCollectionInitializer(MongoOutboxRepository repository, OutboxMongodbConfig config) {
         this.repository = repository;
-        this.autoCreateCollection = config.mongodb().autoCreateCollection();
+        this.autoCreateCollection = config.autoCreateCollection();
     }
 
     void onStart(@Observes StartupEvent event) {
         if (autoCreateCollection) {
-            log.info("outbox.mongodb.auto-create-collection=true: initializing outbox collection (test-only)...");
+            log.info("quarkus.outbox.mongodb.auto-create-collection=true: initializing outbox collection (test-only)...");
             repository.createCollectionIfNotExists();
         }
     }

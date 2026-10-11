@@ -13,43 +13,43 @@ import org.apache.kafka.common.serialization.StringSerializer;
 
 import java.time.Duration;
 import java.util.Properties;
-import java.util.concurrent.TimeUnit;
 
 /**
  * CDI factory that creates the {@link KafkaProducer} used by {@link KafkaOutboxEventPublisher}.
  * <p>
- * Configuration properties (prefix: {@code outbox.kafka.producer}):
+ * Configuration properties (prefix: {@code quarkus.outbox.kafka.producer}):
  * <pre>
  * # default: ${kafka.bootstrap.servers:localhost:9092}
- * outbox.kafka.producer.bootstrap-servers=broker:9092
- * outbox.kafka.producer.acks=all
- * outbox.kafka.producer.linger-ms=5
- * outbox.kafka.producer.enable-idempotence=true
+ * quarkus.outbox.kafka.producer.bootstrap-servers=broker:9092
+ * quarkus.outbox.kafka.producer.acks=all
+ * quarkus.outbox.kafka.producer.linger=PT0.005S
+ * quarkus.outbox.kafka.producer.enable-idempotence=true
  * </pre>
  * The producer's {@code max.block.ms} is not independently configurable here — it is always
- * derived from {@code outbox.publish.timeout-seconds}, so the whole cycle's publish budget stays
+ * derived from {@code quarkus.outbox.publish.timeout}, so the whole cycle's publish budget stays
  * governed by one property (see that property's Javadoc on {@code OutboxConfig.Publish}).
  * {@code retries} is left at the Kafka client's own default ({@code Integer.MAX_VALUE}, bounded by
- * {@code delivery.timeout.ms}) unless {@code outbox.kafka.producer.retries} is set explicitly —
- * see that property's Javadoc for why. Anything else the named properties above don't cover can be
- * set via {@code outbox.kafka.producer.properties.*} (see {@code OutboxConfig.Kafka.Producer.properties()}).
+ * {@code delivery.timeout.ms}) unless {@code quarkus.outbox.kafka.producer.retries} is set
+ * explicitly — see that property's Javadoc for why. Anything else the named properties above don't
+ * cover can be set via {@code quarkus.outbox.kafka.producer.properties.*} (see
+ * {@link OutboxKafkaConfig.Producer#properties()}).
  */
 @Slf4j
 @ApplicationScoped
 public class KafkaProducerFactory {
 
-    private final OutboxConfig.Kafka.Producer config;
-    private final long publishTimeoutSeconds;
+    private final OutboxKafkaConfig.Producer config;
+    private final Duration publishTimeout;
 
     @Inject
-    public KafkaProducerFactory(OutboxConfig config) {
-        this.config = config.kafka().producer();
-        this.publishTimeoutSeconds = config.publish().timeoutSeconds();
+    public KafkaProducerFactory(OutboxKafkaConfig kafkaConfig, OutboxConfig config) {
+        this.config = kafkaConfig.producer();
+        this.publishTimeout = config.publish().timeout();
     }
 
     /**
      * Produces the singleton {@link KafkaProducer} bean injected into
-     * {@link KafkaOutboxEventPublisher}, configured from {@code outbox.kafka.producer.*} with
+     * {@link KafkaOutboxEventPublisher}, configured from {@code quarkus.outbox.kafka.producer.*} with
      * a {@link StringSerializer} for both key and value.
      *
      * @return a ready-to-use {@link KafkaProducer}, shared for the lifetime of the application
@@ -63,23 +63,23 @@ public class KafkaProducerFactory {
         props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
         props.put(ProducerConfig.ACKS_CONFIG, config.acks());
         config.retries().ifPresent(retries -> props.put(ProducerConfig.RETRIES_CONFIG, retries));
-        props.put(ProducerConfig.LINGER_MS_CONFIG, config.lingerMs());
+        props.put(ProducerConfig.LINGER_MS_CONFIG, (int) config.linger().toMillis());
         props.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, config.enableIdempotence());
         config.clientId().ifPresent(id -> props.put(ProducerConfig.CLIENT_ID_CONFIG, id));
 
         // Applied last, after every named property above, so a key set here can deliberately
         // override its named counterpart (e.g. a caller who really does want to pin `retries`
-        // back down can do it through this map too) — see OutboxConfig.Kafka.Producer.properties()'s
+        // back down can do it through this map too) — see OutboxKafkaConfig.Producer.properties()'s
         // Javadoc.
         props.putAll(config.properties());
 
         // Bounds how long a single producer.send() call can block this thread (e.g. waiting on
-        // cluster metadata for a not-yet-seen topic) to outbox.publish.timeout-seconds — the same
+        // cluster metadata for a not-yet-seen topic) to quarkus.outbox.publish.timeout — the same
         // budget OutboxProcessor uses for the whole batch. Left at the client default (60s) this
         // blocking call could by itself stall a polling cycle far longer than the configured
         // publish timeout, since it happens before any of OutboxProcessor's own future-based
         // timeout handling even starts.
-        long maxBlockMillis = TimeUnit.SECONDS.toMillis(publishTimeoutSeconds);
+        long maxBlockMillis = publishTimeout.toMillis();
         props.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, maxBlockMillis);
 
         log.info("Creating Kafka producer for outbox: bootstrapServers={}, acks={}, idempotence={}, maxBlockMs={}",
@@ -98,16 +98,16 @@ public class KafkaProducerFactory {
      * unreachable — anything still pending after the timeout is aborted.
      */
     void closeProducer(@Disposes KafkaProducer<String, String> producer) {
-        long closeTimeoutSeconds = config.closeTimeoutSeconds();
-        log.info("Closing outbox Kafka producer (flushing buffered records, timeout={}s)...",
-                closeTimeoutSeconds);
+        Duration closeTimeout = config.closeTimeout();
+        log.info("Closing outbox Kafka producer (flushing buffered records, timeout={})...",
+                closeTimeout);
         try {
             producer.flush();
         } catch (Exception e) {
             log.warn("Failed to flush outbox Kafka producer during shutdown: {}", e.getMessage(), e);
         }
         try {
-            producer.close(Duration.ofSeconds(closeTimeoutSeconds));
+            producer.close(closeTimeout);
             log.info("Outbox Kafka producer closed.");
         } catch (Exception e) {
             log.warn("Failed to close outbox Kafka producer cleanly: {}", e.getMessage(), e);

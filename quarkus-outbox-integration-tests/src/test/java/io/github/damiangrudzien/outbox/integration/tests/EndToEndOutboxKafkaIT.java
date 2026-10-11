@@ -40,7 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>
  * Every other test in this repo either stops at "the beans wire up" ({@link IntegrationTestIT}),
  * exercises {@code JdbcOutboxRepository} directly without going through {@code OutboxProcessor}
- * at all ({@code JdbcOutboxRepositoryTestIT}, which also runs with {@code outbox.enabled=false}),
+ * at all ({@code JdbcOutboxRepositoryTestIT}, which also runs with {@code quarkus.outbox.enabled=false}),
  * or uses an in-memory repository/publisher mock ({@code OutboxProcessorTest}). None of those
  * would catch a bug that only shows up when a real claim transaction commits, a real broker
  * genuinely acknowledges a send, and a real second transaction persists PUBLISHED afterwards.
@@ -55,7 +55,7 @@ class EndToEndOutboxKafkaIT {
     @Inject
     AgroalDataSource dataSource;
 
-    @ConfigProperty(name = "outbox.kafka.producer.bootstrap-servers")
+    @ConfigProperty(name = "quarkus.outbox.kafka.producer.bootstrap-servers")
     String bootstrapServers;
 
     @Test
@@ -94,7 +94,7 @@ class EndToEndOutboxKafkaIT {
     }
 
     /**
-     * Chains (outbox.ordering.max-events-per-aggregate=10 in this module) end to end: 30 events of
+     * Chains (quarkus.outbox.ordering.max-events-per-aggregate=10 in this module) end to end: 30 events of
      * one aggregate, spread over three event types and so three topics — where Kafka's own
      * per-partition ordering can't help. First deliveries must still follow the aggregate's
      * order, which only holds because a chain's next event is sent after the previous one was

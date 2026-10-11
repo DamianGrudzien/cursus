@@ -123,7 +123,7 @@ report() {
   curl -fsS "$REPORT_URL" | jq '{verdict, failures, warnings, drained, outbox, atomicity, delivery, latency}'
 }
 
-# With outbox.ordering.dead-blocks-aggregate=true (the default) later events of an aggregate
+# With quarkus.outbox.ordering.dead-blocks-aggregate=true (the default) later events of an aggregate
 # with a DEAD event stay PENDING until an operator requeues it. Play that operator: cure the
 # DEAD events on every replica, requeue them once, and let them drain too - the verifier then
 # checks each requeued event still arrives before the events it was blocking.
@@ -202,7 +202,7 @@ poison() {
 
 slow_broker() {
   reset
-  # Publish outcome reported after 12 s > outbox.publish.timeout-seconds (10 s) for every event:
+  # Publish outcome reported after 12 s > quarkus.outbox.publish.timeout (10 s) for every event:
   # sent, then timed out, then retried - duplicates are expected, loss/reordering are not.
   chaos 0 0 12000
   load 50 20
@@ -213,7 +213,7 @@ hot_aggregates() {
   reset; no_chaos
   # Almost everything goes to 5 SKUs. The outbox claims at most one event per aggregate per
   # claim (the price of its ordering guarantee), so these ~1600 events drain one cycle
-  # round-trip at a time per SKU. With outbox.polling.drain-max-duration=PT0S that is one per
+  # round-trip at a time per SKU. With quarkus.outbox.polling.drain-max-duration=PT0S that is one per
   # polling interval - expect PASS, but with minutes of latency. Keep the rate low.
   load 20 30 '"inventoryShare": 0.9, "hotSkus": 5'
   DRAIN_TIMEOUT=$((DRAIN_TIMEOUT > 900 ? DRAIN_TIMEOUT : 900)) finish hot-aggregates

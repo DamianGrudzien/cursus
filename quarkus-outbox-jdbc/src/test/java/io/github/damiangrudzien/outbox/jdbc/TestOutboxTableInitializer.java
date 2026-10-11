@@ -1,6 +1,5 @@
 package io.github.damiangrudzien.outbox.jdbc;
 
-import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -29,14 +28,14 @@ public class TestOutboxTableInitializer {
     private final JdbcOutboxRepository repository;
 
     @Inject
-    public TestOutboxTableInitializer(JdbcOutboxRepository repository, OutboxConfig config) {
+    public TestOutboxTableInitializer(JdbcOutboxRepository repository, OutboxJdbcConfig config) {
         this.repository = repository;
-        this.autoCreateTable = config.jdbc().autoCreateTable();
+        this.autoCreateTable = config.autoCreateTable();
     }
 
     void onStart(@Observes StartupEvent event) {
         if (autoCreateTable) {
-            log.info("outbox.jdbc.auto-create-table=true: initializing outbox table (test-only)...");
+            log.info("quarkus.outbox.jdbc.auto-create-table=true: initializing outbox table (test-only)...");
             repository.createTableIfNotExists();
         }
     }

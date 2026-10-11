@@ -9,18 +9,18 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
-public class InvalidRetentionDaysConfigTest {
+public class InvalidDeadRetentionConfigTest {
 
     @RegisterExtension
     static final QuarkusUnitTest test = new QuarkusUnitTest()
             .setArchiveProducer(() -> ShrinkWrap.create(JavaArchive.class))
-            .overrideConfigKey("outbox.cleanup.retention-days", "-1")
+            .overrideConfigKey("quarkus.outbox.cleanup.dead-retention", "-P1D")
             .assertException(t -> assertTrue(
-                    t.getMessage().contains("outbox.cleanup.retention-days must not be negative"),
+                    t.getMessage().contains("quarkus.outbox.cleanup.dead-retention must not be negative"),
                     "Unexpected failure: " + t));
 
     @Test
     void unreachableIfStartupFailedAsExpected() {
-        fail("Application should have failed to start due to invalid outbox.cleanup.retention-days");
+        fail("Application should have failed to start due to invalid quarkus.outbox.cleanup.dead-retention");
     }
 }

@@ -14,13 +14,13 @@ public class InvalidPublishTimeoutConfigTest {
     @RegisterExtension
     static final QuarkusUnitTest test = new QuarkusUnitTest()
             .setArchiveProducer(() -> ShrinkWrap.create(JavaArchive.class))
-            .overrideConfigKey("outbox.publish.timeout-seconds", "0")
+            .overrideConfigKey("quarkus.outbox.publish.timeout", "PT0S")
             .assertException(t -> assertTrue(
-                    t.getMessage().contains("outbox.publish.timeout-seconds must be positive"),
+                    t.getMessage().contains("quarkus.outbox.publish.timeout must be positive"),
                     "Unexpected failure: " + t));
 
     @Test
     void unreachableIfStartupFailedAsExpected() {
-        fail("Application should have failed to start due to invalid outbox.publish.timeout-seconds");
+        fail("Application should have failed to start due to invalid quarkus.outbox.publish.timeout");
     }
 }

@@ -14,13 +14,13 @@ public class InvalidMaxEventsPerAggregateConfigTest {
     @RegisterExtension
     static final QuarkusUnitTest test = new QuarkusUnitTest()
             .setArchiveProducer(() -> ShrinkWrap.create(JavaArchive.class))
-            .overrideConfigKey("outbox.ordering.max-events-per-aggregate", "0")
+            .overrideConfigKey("quarkus.outbox.ordering.max-events-per-aggregate", "0")
             .assertException(t -> assertTrue(
-                    t.getMessage().contains("outbox.ordering.max-events-per-aggregate must be at least 1"),
+                    t.getMessage().contains("quarkus.outbox.ordering.max-events-per-aggregate must be at least 1"),
                     "Unexpected failure: " + t));
 
     @Test
     void unreachableIfStartupFailedAsExpected() {
-        fail("Application should have failed to start due to invalid outbox.ordering.max-events-per-aggregate");
+        fail("Application should have failed to start due to invalid quarkus.outbox.ordering.max-events-per-aggregate");
     }
 }

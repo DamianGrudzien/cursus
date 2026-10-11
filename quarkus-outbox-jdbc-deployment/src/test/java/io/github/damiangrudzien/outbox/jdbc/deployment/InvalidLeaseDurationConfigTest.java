@@ -14,14 +14,14 @@ public class InvalidLeaseDurationConfigTest {
     @RegisterExtension
     static final QuarkusUnitTest test = new QuarkusUnitTest()
             .setArchiveProducer(() -> ShrinkWrap.create(JavaArchive.class))
-            .overrideConfigKey("outbox.jdbc.lease-duration-seconds", "2")
-            .overrideConfigKey("outbox.publish.timeout-seconds", "5")
+            .overrideConfigKey("quarkus.outbox.jdbc.lease-duration", "PT2S")
+            .overrideConfigKey("quarkus.outbox.publish.timeout", "PT5S")
             .assertException(t -> assertTrue(
-                    t.getMessage().contains("lease-duration-seconds (2s) must be greater than"),
+                    t.getMessage().contains("quarkus.outbox.jdbc.lease-duration (PT2S) must be greater than"),
                     "Unexpected failure: " + t));
 
     @Test
     void unreachableIfStartupFailedAsExpected() {
-        fail("Application should have failed to start due to lease-duration-seconds <= publish.timeout-seconds");
+        fail("Application should have failed to start due to lease-duration <= publish.timeout");
     }
 }

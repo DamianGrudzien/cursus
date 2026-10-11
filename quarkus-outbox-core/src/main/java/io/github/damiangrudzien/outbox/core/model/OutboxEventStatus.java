@@ -25,7 +25,7 @@ public enum OutboxEventStatus {
      * {@code SELECT ... FOR UPDATE SKIP LOCKED} plus per-row lease {@code UPDATE}) while
      * {@code OutboxProcessor} attempts to publish the event within the current polling cycle's
      * transaction. Reset back to {@code PENDING} if the claiming instance crashes before its
-     * lease (see {@code outbox.jdbc.lease-duration-seconds}) expires and is recovered.
+     * lease (see {@code quarkus.outbox.jdbc.lease-duration}) expires and is recovered.
      */
     PROCESSING,
 
@@ -39,7 +39,7 @@ public enum OutboxEventStatus {
     /**
      * Set by {@link OutboxEvent#markFailed(String, java.time.Duration)} after an unsuccessful
      * publish attempt. Eligible for another attempt via
-     * {@code OutboxRepository.findFailedEvents(int, int)} once {@code outbox.retry.enabled=true}
+     * {@code OutboxRepository.findFailedEvents(int, int)} once {@code quarkus.outbox.retry.enabled=true}
      * and {@link OutboxEvent#getNextRetryAt()} has elapsed; otherwise stays {@code FAILED}
      * indefinitely.
      */
@@ -47,7 +47,7 @@ public enum OutboxEventStatus {
 
     /**
      * Terminal failure status, set by {@link OutboxEvent#markDead()} once
-     * {@link OutboxEvent#getRetryCount()} reaches {@code outbox.retry.max-attempts}. Never
+     * {@link OutboxEvent#getRetryCount()} reaches {@code quarkus.outbox.retry.max-attempts}. Never
      * retried automatically; fires the DEAD monitoring layers (log, Micrometer counter,
      * {@code OutboxDeadEvent} CDI event) and requires manual intervention or a dead-letter
      * process.

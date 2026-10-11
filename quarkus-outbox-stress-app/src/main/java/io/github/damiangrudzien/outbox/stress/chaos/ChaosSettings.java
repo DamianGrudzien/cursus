@@ -14,7 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * @param ackLossRate  probability that a publish is reported as failed after Kafka already
  *                     acknowledged it (lost ack) - forces a retry, i.e. a duplicate delivery
  * @param extraLatencyMs delay added before a publish outcome is reported; above
- *                     {@code outbox.publish.timeout-seconds} it turns into a timeout after the
+ *                     {@code quarkus.outbox.publish.timeout} it turns into a timeout after the
  *                     record was really sent, another source of duplicates
  */
 @ApplicationScoped

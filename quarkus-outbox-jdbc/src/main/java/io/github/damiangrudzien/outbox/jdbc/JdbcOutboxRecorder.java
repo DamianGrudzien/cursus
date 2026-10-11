@@ -30,7 +30,7 @@ public class JdbcOutboxRecorder {
      * CDI beans from the given {@code beanContainer} rather than receiving them as recorder
      * arguments, since build-time recorded values can't carry live bean references. Delegates
      * to {@link JdbcOutboxRepository#createTableIfNotExists()} only when
-     * {@code outbox.jdbc.auto-create-table=true}; otherwise this is a no-op and schema
+     * {@code quarkus.outbox.jdbc.auto-create-table=true}; otherwise this is a no-op and schema
      * management is left to the consumer (e.g. the bundled Flyway/Liquibase migrations).
      *
      * @param beanContainer the running ArC bean container, supplied by the
@@ -45,20 +45,20 @@ public class JdbcOutboxRecorder {
      * @param beanContainer the running ArC bean container
      */
     public void validateConfig(BeanContainer beanContainer) {
-        OutboxConfig config = beanContainer.beanInstance(OutboxConfig.class);
         JdbcConfigRules.checkLeaseLongerThanPublishTimeout(
-                config.jdbc().leaseDurationSeconds(), config.publish().timeoutSeconds());
+                beanContainer.beanInstance(OutboxJdbcConfig.class).leaseDuration(),
+                beanContainer.beanInstance(OutboxConfig.class).publish().timeout());
     }
 
     public void createTableIfNeeded(BeanContainer beanContainer) {
         JdbcOutboxRepository repository = beanContainer.beanInstance(JdbcOutboxRepository.class);
-        OutboxConfig config = beanContainer.beanInstance(OutboxConfig.class);
+        OutboxJdbcConfig config = beanContainer.beanInstance(OutboxJdbcConfig.class);
 
-        if (config.jdbc().autoCreateTable()) {
-            log.info("outbox.jdbc.auto-create-table=true: initializing outbox table...");
+        if (config.autoCreateTable()) {
+            log.info("quarkus.outbox.jdbc.auto-create-table=true: initializing outbox table...");
             repository.createTableIfNotExists();
         } else {
-            log.info("outbox.jdbc.auto-create-table=false: skipping outbox table initialization.");
+            log.info("quarkus.outbox.jdbc.auto-create-table=false: skipping outbox table initialization.");
         }
     }
 }

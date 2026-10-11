@@ -14,7 +14,7 @@ import org.jboss.logging.Logger;
 /**
  * Build-time steps for the {@code quarkus-outbox-kafka} extension: registering the
  * {@link FeatureBuildItem}, exposing its publisher beans to ArC, and a best-effort
- * {@code outbox.kafka.*} config sanity check. Doesn't need an {@code IndexDependencyBuildItem}
+ * {@code quarkus.outbox.kafka.*} config sanity check. Doesn't need an {@code IndexDependencyBuildItem}
  * for the runtime jar, since neither of its beans has anything (e.g. a {@code @Scheduled} method)
  * that another extension's own build-time index scan would need to discover.
  */
@@ -47,9 +47,9 @@ public class QuarkusKafkaBuildSteps {
     }
 
     /**
-     * Warns (does not fail the build) when {@code outbox.kafka.producer.enable-idempotence=false}
+     * Warns (does not fail the build) when {@code quarkus.outbox.kafka.producer.enable-idempotence=false}
      * is set without also pinning {@code max.in.flight.requests.per.connection} down to 1 via
-     * {@code outbox.kafka.producer.properties.max.in.flight.requests.per.connection}. Without
+     * {@code quarkus.outbox.kafka.producer.properties.max.in.flight.requests.per.connection}. Without
      * idempotence, Kafka's own default of 5 in-flight requests per connection combined with
      * retries can reorder records within a partition on a retry — silently invalidating the
      * per-aggregate delivery ordering this library otherwise guarantees end-to-end. A WARN, not a
@@ -64,15 +64,16 @@ public class QuarkusKafkaBuildSteps {
     public void validateKafkaConfig() {
         Config config = ConfigProvider.getConfig();
 
-        boolean idempotenceEnabled = config.getOptionalValue("outbox.kafka.producer.enable-idempotence", Boolean.class)
+        boolean idempotenceEnabled = config
+                .getOptionalValue("quarkus.outbox.kafka.producer.enable-idempotence", Boolean.class)
                 .orElse(true);
         if (!idempotenceEnabled) {
             int maxInFlight = config.getOptionalValue(
-                            "outbox.kafka.producer.properties.max.in.flight.requests.per.connection", Integer.class)
+                            "quarkus.outbox.kafka.producer.properties.max.in.flight.requests.per.connection", Integer.class)
                     .orElse(5);
             if (maxInFlight > 1) {
-                LOG.warnf("outbox.kafka.producer.enable-idempotence=false without pinning "
-                        + "outbox.kafka.producer.properties.max.in.flight.requests.per.connection=1: "
+                LOG.warnf("quarkus.outbox.kafka.producer.enable-idempotence=false without pinning "
+                        + "quarkus.outbox.kafka.producer.properties.max.in.flight.requests.per.connection=1: "
                         + "Kafka's default of 5 in-flight requests per connection, combined with retries, "
                         + "can reorder records within a partition on a retry — silently breaking the "
                         + "per-aggregate delivery ordering this library otherwise guarantees.");

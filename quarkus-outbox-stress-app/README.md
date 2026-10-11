@@ -13,7 +13,7 @@ guarantee the outbox claims still holds.
   made deliberately hot. Business writes use Hibernate ORM Panache. `OutboxService.publish()`
   shares their JTA transaction, which is how a real consumer uses the library.
 - **Schema**: managed by Flyway, using the library's own `db/flyway/postgresql` scripts plus
-  this app's `V100+` scripts (`outbox.jdbc.auto-create-table=false`). This also tests the
+  this app's `V100+` scripts (`quarkus.outbox.jdbc.auto-create-table=false`). This also tests the
   migrations.
 - **Routing**: every event carries `_outbox_topic` (`shop.orders` / `shop.inventory`) and is
   keyed by aggregate id. Per-aggregate order on Kafka only holds within one topic partition, so
@@ -29,7 +29,7 @@ guarantee the outbox claims still holds.
 | Ordering | Per aggregate, a first delivery never has a `seq` lower than one already delivered. | FAIL |
 | Duplicates | The same event id delivered more than once. At-least-once allows this. | warning |
 | Dead letters | Every `DEAD` row has an `OutboxDeadEvent` recorded by the `@ObservesAsync` handler. | warning |
-| Blocked behind DEAD | PENDING/FAILED rows of an aggregate with a `DEAD` event. `outbox.ordering.dead-blocks-aggregate=true` holds them back on purpose, so they don't count against "drained". | warning |
+| Blocked behind DEAD | PENDING/FAILED rows of an aggregate with a `DEAD` event. `quarkus.outbox.ordering.dead-blocks-aggregate=true` holds them back on purpose, so they don't count against "drained". | warning |
 | Latency | End-to-end latency percentiles, from the business transaction to the consumer. | info |
 
 The verifier is a raw `KafkaConsumer` with manual commits. It runs on exactly one replica
@@ -70,7 +70,7 @@ until the outbox drains, prints the report and saves it to
 | `steady` | Load with 5% rollbacks, no faults | PASS, no duplicates |
 | `flaky-broker` | 20% publish failures + 5% lost acks | PASS; retries, some duplicates |
 | `kafka-outage` | Kafka paused for 30 s mid-load | PASS; backlog builds, then drains |
-| `instance-crash` | app-2 hard-crashes (no lease release), app-3 shuts down gracefully, both restart | PASS; app-2's leases are recovered after `lease-duration-seconds` |
+| `instance-crash` | app-2 hard-crashes (no lease release), app-3 shuts down gracefully, both restart | PASS; app-2's leases are recovered after `quarkus.outbox.jdbc.lease-duration` |
 | `poison` | 1% of events can never be published | PASS; those go `DEAD`, are dead-lettered and block their order's later events until requeued |
 | `slow-broker` | Every ack arrives after 12 s, beyond the 10 s publish timeout | PASS; duplicates expected |
 | `hot-aggregates` | 90% of traffic on 5 SKUs | PASS; sub-second latency with draining on, minutes with `drain-max-duration=PT0S` (see below) |
@@ -118,12 +118,12 @@ Prometheus runs on http://localhost:9090.
 ## Known behaviour the stress runs make visible
 
 - **Per-aggregate throughput cap.** The outbox claims at most one event per aggregate per
-  claim, which is how it keeps ordering. Without draining (`outbox.polling.drain-max-duration=PT0S`)
+  claim, which is how it keeps ordering. Without draining (`quarkus.outbox.polling.drain-max-duration=PT0S`)
   that means one event per aggregate per polling interval: `hot-aggregates` then shows
   p50/p95 of ~134 s/287 s. With draining on (the default), one scheduled run keeps claiming
   back to back while there is work, so the cap becomes one event per cycle round-trip and the
   same scenario runs at p50/p95 of ~0.4 s/0.8 s.
-- **Sub-second polling is not supported.** For `outbox.polling.interval` values below 1 s,
+- **Sub-second polling is not supported.** For `quarkus.outbox.polling.interval` values below 1 s,
   Quarkus Scheduler only logs a warning ("An every() value less than 1000 ms is not
   supported"), so use 1 s or more.
 - **The library logs every saved/published event at INFO.** Under load that means thousands

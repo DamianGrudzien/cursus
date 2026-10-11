@@ -15,8 +15,9 @@ package io.github.damiangrudzien.outbox.core.spi;
  *                                nothing is failing outright, even while a backlog grows unbounded
  * @param blockedAggregates       number of aggregates that have {@code PENDING} events waiting
  *                                behind a {@code FAILED} event of the same aggregate (or a
- *                                {@code DEAD} one, with {@code outbox.ordering.dead-blocks-aggregate}),
- *                                i.e. aggregates the ordering guarantee is currently holding back
+ *                                {@code DEAD} one, with
+ *                                {@code quarkus.outbox.ordering.dead-blocks-aggregate}), i.e.
+ *                                aggregates the ordering guarantee is currently holding back
  * @param blockedPendingCount     number of {@code PENDING} events in those aggregates — how much
  *                                of {@code pendingCount} can't move until a retry succeeds or an
  *                                operator requeues a DEAD event

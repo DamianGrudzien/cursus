@@ -17,7 +17,7 @@ import java.util.List;
 /**
  * Plays the operator: "fixes" every DEAD event and puts it back through the library's own
  * {@link JdbcOutboxRepository#requeueDeadEvent(String)}. With
- * {@code outbox.ordering.dead-blocks-aggregate=true} the requeued event must be delivered
+ * {@code quarkus.outbox.ordering.dead-blocks-aggregate=true} the requeued event must be delivered
  * before the later events of its aggregate it was blocking, which the verifier checks.
  */
 @ApplicationScoped

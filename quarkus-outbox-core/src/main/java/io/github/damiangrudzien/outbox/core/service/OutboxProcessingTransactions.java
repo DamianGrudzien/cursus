@@ -10,6 +10,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -55,7 +56,7 @@ public class OutboxProcessingTransactions {
 
     /**
      * Recovers stale locks, then claims and leases a batch of PENDING (and, if
-     * {@code outbox.retry.enabled}, FAILED) events — all inside one short transaction. The row
+     * {@code quarkus.outbox.retry.enabled}, FAILED) events — all inside one short transaction. The row
      * locks taken by the claim's {@code SELECT ... FOR UPDATE SKIP LOCKED} are held only for the
      * duration of this method, not for the publish step that follows it; see
      * {@code JdbcOutboxRepository.claimEvents()}'s Javadoc for why this still needs a real
@@ -111,14 +112,14 @@ public class OutboxProcessingTransactions {
      * its locks held) in one unbounded statement.
      */
     @Transactional(Transactional.TxType.REQUIRED)
-    int deletePublishedBatch(int retentionDays, int batchSize) {
-        return repository.deletePublishedOlderThan(retentionDays, batchSize);
+    int deletePublishedBatch(Duration retention, int batchSize) {
+        return repository.deletePublishedOlderThan(retention, batchSize);
     }
 
     /** Same as {@link #deletePublishedBatch}, but for old DEAD events. */
     @Transactional(Transactional.TxType.REQUIRED)
-    int deleteDeadBatch(int deadRetentionDays, int batchSize) {
-        return repository.deleteDeadOlderThan(deadRetentionDays, batchSize);
+    int deleteDeadBatch(Duration deadRetention, int batchSize) {
+        return repository.deleteDeadOlderThan(deadRetention, batchSize);
     }
 
     private void recoverStaleLocks() {

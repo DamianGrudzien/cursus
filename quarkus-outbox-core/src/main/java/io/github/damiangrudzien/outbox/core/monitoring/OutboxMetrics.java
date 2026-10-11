@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * CDI bean wrapping the outbox library's Micrometer meters, injected and called by
  * {@code OutboxProcessor} at each publish outcome (published/failed/dead), at each stale-lock
- * recovery/release, and on its own {@code outbox.metrics.stats-interval} schedule for the backlog
+ * recovery/release, and on its own {@code quarkus.outbox.metrics.stats-interval} schedule for the backlog
  * gauges. Requires a {@link MeterRegistry} bean to be available, as provided by the
  * {@code quarkus-micrometer} extension.
  *
@@ -169,7 +169,7 @@ public class OutboxMetrics {
 
     /**
      * Increments {@code outbox.events.chain.released} by {@code count}: events of a
-     * multi-event claim (see {@code outbox.ordering.max-events-per-aggregate}) that were never
+     * multi-event claim (see {@code quarkus.outbox.ordering.max-events-per-aggregate}) that were never
      * handed to the publisher because an earlier event of their aggregate failed, or the cycle's
      * publish budget ran out, and were reset to {@code PENDING} for the next claim. A separate
      * counter from {@code outbox.events.released} (shutdown lease release) because it signals
@@ -212,7 +212,7 @@ public class OutboxMetrics {
     /**
      * Records {@code outbox.polling.drain.iterations}: how many cycles one scheduled run of
      * {@code OutboxProcessor} executed before its drain loop stopped (1 means no follow-up cycle
-     * ran). Consistently hitting the {@code outbox.polling.drain-max-duration} budget shows up
+     * ran). Consistently hitting the {@code quarkus.outbox.polling.drain-max-duration} budget shows up
      * here as a high, flat distribution.
      *
      * @param iterations number of cycles executed in the scheduled run
@@ -226,7 +226,7 @@ public class OutboxMetrics {
 
     /**
      * Updates the {@code outbox.backlog.*} gauges from a fresh {@link OutboxBacklogStats}
-     * snapshot. Called by {@code OutboxProcessor} on its own {@code outbox.metrics.stats-interval}
+     * snapshot. Called by {@code OutboxProcessor} on its own {@code quarkus.outbox.metrics.stats-interval}
      * schedule, not on every publish — see {@code OutboxStatsProvider}'s Javadoc for why.
      *
      * @param stats the latest backlog snapshot
@@ -256,7 +256,7 @@ public class OutboxMetrics {
 
     /**
      * Increments {@code outbox.events.dead}. Called by {@code OutboxProcessor} once per event
-     * that reaches {@code outbox.retry.max-attempts} and transitions to {@code DEAD}, as one of
+     * that reaches {@code quarkus.outbox.retry.max-attempts} and transitions to {@code DEAD}, as one of
      * the three monitoring layers fired alongside the structured ERROR log and the
      * {@code OutboxDeadEvent} CDI event.
      *

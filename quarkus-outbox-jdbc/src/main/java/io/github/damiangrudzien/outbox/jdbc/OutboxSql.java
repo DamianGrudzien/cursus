@@ -55,7 +55,7 @@ final class OutboxSql {
     // a missing index is only a warning, so a schema without V7's index still works.
     //
     // Two variants, selected once at construction time by JdbcOutboxRepository based on
-    // outbox.ordering.dead-blocks-aggregate: the DEAD-blocking one adds 'DEAD' to the NOT EXISTS
+    // quarkus.outbox.ordering.dead-blocks-aggregate: the DEAD-blocking one adds 'DEAD' to the NOT EXISTS
     // status list so a permanently-failed event keeps blocking its aggregate (preserving ordering
     // through a DEAD transition) until an operator resolves it; the non-blocking one is the
     // pre-1.0 behavior, trading that guarantee for throughput. See OutboxConfig.Ordering's
@@ -146,7 +146,7 @@ final class OutboxSql {
             FOR UPDATE SKIP LOCKED
             """;
 
-    // Chain claiming (outbox.ordering.max-events-per-aggregate > 1), step 1: exactly the
+    // Chain claiming (quarkus.outbox.ordering.max-events-per-aggregate > 1), step 1: exactly the
     // LOCK_PENDING_SQL_* queries above — so the head of every chain is chosen, and locked, by the
     // same proven predicates as a one-event claim — plus the columns step 2 needs and a has_tail
     // flag, so step 2 only runs for aggregates that actually have more PENDING events. The locked
@@ -232,7 +232,7 @@ final class OutboxSql {
     // fine: a head that became PROCESSING elsewhere fails the recheck, and an aggregate that got
     // blocked after the snapshot got blocked by claiming exactly that head.
     //
-    // "%s" is the blocking status list (depends on outbox.ordering.dead-blocks-aggregate).
+    // "%s" is the blocking status list (depends on quarkus.outbox.ordering.dead-blocks-aggregate).
     private static final String PG_LOCK_PENDING_HEADS_TEMPLATE = """
             WITH blocked AS MATERIALIZED (
                 SELECT DISTINCT aggregate_id FROM outbox_events WHERE status IN (%s)
@@ -370,7 +370,7 @@ final class OutboxSql {
             """;
 
     // Same per-aggregate order as the claim queries (seq): OutboxProcessor publishes a chain
-    // (outbox.ordering.max-events-per-aggregate > 1) in exactly the order loadByIds() returns it.
+    // (quarkus.outbox.ordering.max-events-per-aggregate > 1) in exactly the order loadByIds() returns it.
     static final String ORDER_BY_SEQ_SUFFIX = " ORDER BY seq ASC";
 
     // The "locked_by" guard is load-bearing: without it, an instance whose lease expired
@@ -494,7 +494,7 @@ final class OutboxSql {
 
     // Keep this in sync with the Flyway/Liquibase scripts under
     // quarkus-outbox-jdbc/src/main/resources/db (both PostgreSQL and MySQL) — those are the
-    // schema definition for consumers who disable outbox.jdbc.auto-create-table, and must not
+    // schema definition for consumers who disable quarkus.outbox.jdbc.auto-create-table, and must not
     // drift from what this auto-create path produces.
     //
     // Dialect-specific in two places, filled in by createTableSql() — the same column types the

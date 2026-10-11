@@ -46,7 +46,7 @@ import lombok.extern.slf4j.Slf4j;
  */
 @Slf4j
 @ApplicationScoped
-@IfBuildProperty(name = "outbox.repository.type", stringValue = "mongodb")
+@IfBuildProperty(name = "quarkus.outbox.repository.type", stringValue = "mongodb")
 public class MongoOutboxService {
 
     private final MongoOutboxRepository repository;

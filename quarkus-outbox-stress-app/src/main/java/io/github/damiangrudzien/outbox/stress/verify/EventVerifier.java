@@ -55,7 +55,7 @@ public class EventVerifier {
     @ConfigProperty(name = "stress.verifier.topic-partitions")
     int topicPartitions;
 
-    @ConfigProperty(name = "outbox.kafka.producer.bootstrap-servers")
+    @ConfigProperty(name = "quarkus.outbox.kafka.producer.bootstrap-servers")
     String bootstrapServers;
 
     @Inject

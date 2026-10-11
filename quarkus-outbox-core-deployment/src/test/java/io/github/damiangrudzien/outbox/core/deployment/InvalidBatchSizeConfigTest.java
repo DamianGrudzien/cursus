@@ -14,13 +14,13 @@ public class InvalidBatchSizeConfigTest {
     @RegisterExtension
     static final QuarkusUnitTest test = new QuarkusUnitTest()
             .setArchiveProducer(() -> ShrinkWrap.create(JavaArchive.class))
-            .overrideConfigKey("outbox.polling.batch-size", "-5")
+            .overrideConfigKey("quarkus.outbox.polling.batch-size", "-5")
             .assertException(t -> assertTrue(
-                    t.getMessage().contains("outbox.polling.batch-size must be positive"),
+                    t.getMessage().contains("quarkus.outbox.polling.batch-size must be positive"),
                     "Unexpected failure: " + t));
 
     @Test
     void unreachableIfStartupFailedAsExpected() {
-        fail("Application should have failed to start due to invalid outbox.polling.batch-size");
+        fail("Application should have failed to start due to invalid quarkus.outbox.polling.batch-size");
     }
 }

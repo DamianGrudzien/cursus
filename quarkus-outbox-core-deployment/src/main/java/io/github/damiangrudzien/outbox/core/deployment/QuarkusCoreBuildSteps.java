@@ -1,5 +1,6 @@
 package io.github.damiangrudzien.outbox.core.deployment;
 
+import io.github.damiangrudzien.outbox.core.config.OutboxBuildTimeConfig;
 import io.github.damiangrudzien.outbox.core.config.OutboxConfigRecorder;
 import io.github.damiangrudzien.outbox.core.config.OutboxConfigRules;
 import io.github.damiangrudzien.outbox.core.monitoring.OutboxMetrics;
@@ -95,22 +96,23 @@ public class QuarkusCoreBuildSteps {
     public void validateOutboxConfig() {
         Config config = ConfigProvider.getConfig();
 
-        int batchSize = config.getOptionalValue("outbox.polling.batch-size", Integer.class).orElse(100);
+        int batchSize = config.getOptionalValue("quarkus.outbox.polling.batch-size", Integer.class).orElse(100);
         OutboxConfigRules.checkBatchSize(batchSize);
         OutboxConfigRules.checkMaxEventsPerAggregate(
-                config.getOptionalValue("outbox.ordering.max-events-per-aggregate", Integer.class).orElse(20));
-        OutboxConfigRules.checkMaxAttempts(config.getOptionalValue("outbox.retry.max-attempts", Integer.class).orElse(5));
-        OutboxConfigRules.checkRetryBaseDelay(duration(config, "outbox.retry.base-delay", Duration.ofMinutes(1)));
-        OutboxConfigRules.checkRetentionDays(config.getOptionalValue("outbox.cleanup.retention-days", Integer.class).orElse(7));
-        OutboxConfigRules.checkDeadRetentionDays(
-                config.getOptionalValue("outbox.cleanup.dead-retention-days", Integer.class).orElse(30));
+                config.getOptionalValue("quarkus.outbox.ordering.max-events-per-aggregate", Integer.class).orElse(20));
+        OutboxConfigRules.checkMaxAttempts(
+                config.getOptionalValue("quarkus.outbox.retry.max-attempts", Integer.class).orElse(5));
+        OutboxConfigRules.checkRetryBaseDelay(duration(config, "quarkus.outbox.retry.base-delay", Duration.ofMinutes(1)));
+        OutboxConfigRules.checkRetention(duration(config, "quarkus.outbox.cleanup.retention", Duration.ofDays(7)));
+        OutboxConfigRules.checkDeadRetention(
+                duration(config, "quarkus.outbox.cleanup.dead-retention", Duration.ofDays(30)));
         OutboxConfigRules.checkCleanupBatchSize(
-                config.getOptionalValue("outbox.cleanup.batch-size", Integer.class).orElse(1000));
+                config.getOptionalValue("quarkus.outbox.cleanup.batch-size", Integer.class).orElse(1000));
         OutboxConfigRules.checkPollingInterval(
-                config.getOptionalValue("outbox.polling.interval", String.class).orElse("PT5S"));
-        OutboxConfigRules.checkDrainMaxDuration(duration(config, "outbox.polling.drain-max-duration", Duration.ofSeconds(5)));
-        OutboxConfigRules.checkPublishTimeout(
-                config.getOptionalValue("outbox.publish.timeout-seconds", Long.class).orElse(10L));
+                config.getOptionalValue("quarkus.outbox.polling.interval", String.class).orElse("PT5S"));
+        OutboxConfigRules.checkDrainMaxDuration(
+                duration(config, "quarkus.outbox.polling.drain-max-duration", Duration.ofSeconds(5)));
+        OutboxConfigRules.checkPublishTimeout(duration(config, "quarkus.outbox.publish.timeout", Duration.ofSeconds(10)));
     }
 
     /**
@@ -130,7 +132,7 @@ public class QuarkusCoreBuildSteps {
     }
 
     /**
-     * Validates {@code outbox.repository.type} against whichever storage modules actually
+     * Validates {@code quarkus.outbox.repository.type} against whichever storage modules actually
      * announced themselves via {@link OutboxStorageBuildItem} — avoids every storage module
      * hardcoding its own check against a literal name, which couldn't scale to a second storage
      * module without the two depending on each other.
@@ -149,17 +151,17 @@ public class QuarkusCoreBuildSteps {
      */
     @BuildStep
     @Produce(ServiceStartBuildItem.class)
-    public void validateRepositoryType(List<OutboxStorageBuildItem> storageModules) {
+    public void validateRepositoryType(List<OutboxStorageBuildItem> storageModules,
+                                       OutboxBuildTimeConfig buildTimeConfig) {
         if (storageModules.isEmpty()) {
             return;
         }
 
-        Config config = ConfigProvider.getConfig();
-        String repositoryType = config.getOptionalValue("outbox.repository.type", String.class).orElse("jdbc");
+        String repositoryType = buildTimeConfig.repository().type();
 
         List<String> available = storageModules.stream().map(OutboxStorageBuildItem::getName).toList();
         if (!available.contains(repositoryType)) {
-            throw new IllegalStateException("outbox.repository.type=" + repositoryType
+            throw new IllegalStateException("quarkus.outbox.repository.type=" + repositoryType
                     + " is not provided by any storage module on the classpath (available: "
                     + String.join(", ", available) + "). Add the matching "
                     + "storage module, or fix the property.");

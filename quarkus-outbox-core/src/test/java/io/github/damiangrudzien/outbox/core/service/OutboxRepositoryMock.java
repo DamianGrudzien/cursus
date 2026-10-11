@@ -4,6 +4,7 @@ import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
 import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
 import io.github.damiangrudzien.outbox.core.spi.OutboxRepository;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -79,12 +80,12 @@ public class OutboxRepositoryMock implements OutboxRepository {
     }
 
     @Override
-    public int deletePublishedOlderThan(int olderThanDays, int batchSize) {
+    public int deletePublishedOlderThan(Duration olderThan, int batchSize) {
         return 0;
     }
 
     @Override
-    public int deleteDeadOlderThan(int olderThanDays, int batchSize) {
+    public int deleteDeadOlderThan(Duration olderThan, int batchSize) {
         return 0;
     }
 }

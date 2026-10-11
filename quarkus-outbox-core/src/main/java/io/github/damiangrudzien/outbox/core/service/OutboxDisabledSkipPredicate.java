@@ -9,7 +9,7 @@ import jakarta.inject.Inject;
 /**
  * {@code skipExecutionIf} predicate for every {@code @Scheduled} job on {@link OutboxProcessor}.
  * <p>
- * Before this, {@code outbox.enabled=false} was checked inside each job's own method body — the
+ * Before this, {@code quarkus.outbox.enabled=false} was checked inside each job's own method body — the
  * job still fired on schedule, still showed up as an execution in the Quarkus Scheduler's own
  * metrics/logging, and just returned immediately having done nothing. A {@code skipExecutionIf}
  * predicate is evaluated by the scheduler itself before the method is invoked at all, so a

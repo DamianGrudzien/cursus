@@ -8,7 +8,7 @@ import java.util.Map;
 /**
  * Starts a real Kafka broker for {@link EndToEndOutboxKafkaIT} and {@link PackagedEndToEndIT}, and
  * publishes its address under Quarkus's standard {@code kafka.bootstrap.servers} — the same key
- * Kafka Dev Services uses. The library's own {@code outbox.kafka.producer.bootstrap-servers} is
+ * Kafka Dev Services uses. The library's own {@code quarkus.outbox.kafka.producer.bootstrap-servers} is
  * deliberately left unset, so these tests also cover its {@code ${kafka.bootstrap.servers:...}}
  * default. Kafka Dev Services is disabled for tests in this module's application.properties: test
  * resources start after Dev Services, so it would otherwise start a second, unused broker.

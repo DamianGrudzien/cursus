@@ -28,7 +28,7 @@ public class DevUiJsonRpcTest extends DevUIJsonRPCTest {
     static final QuarkusDevModeTest test = new QuarkusDevModeTest()
             .withApplicationRoot(jar -> jar
                     .addClasses(StubPublisher.class)
-                    .addAsResource(new StringAsset("outbox.enabled=false\n"), "application.properties"));
+                    .addAsResource(new StringAsset("quarkus.outbox.enabled=false\n"), "application.properties"));
 
     public DevUiJsonRpcTest() {
         super("quarkus-outbox-jdbc");

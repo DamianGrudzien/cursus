@@ -21,25 +21,20 @@ public class MongoOutboxRecorder {
      * supplied at deployment.
      */
     public void validateConfig(BeanContainer beanContainer) {
-        OutboxConfig config = beanContainer.beanInstance(OutboxConfig.class);
-        long lease = config.mongodb().leaseDurationSeconds();
-        long publishTimeout = config.publish().timeoutSeconds();
-        if (lease <= publishTimeout) {
-            throw new IllegalStateException(
-                    "outbox.mongodb.lease-duration-seconds (" + lease + ") must be greater than "
-                            + "outbox.publish.timeout-seconds (" + publishTimeout + ").");
-        }
+        MongoConfigRules.checkLeaseLongerThanPublishTimeout(
+                beanContainer.beanInstance(OutboxMongodbConfig.class).leaseDuration(),
+                beanContainer.beanInstance(OutboxConfig.class).publish().timeout());
     }
 
     public void createCollectionIfNeeded(BeanContainer beanContainer) {
         MongoOutboxRepository repository = beanContainer.beanInstance(MongoOutboxRepository.class);
-        OutboxConfig config = beanContainer.beanInstance(OutboxConfig.class);
+        OutboxMongodbConfig config = beanContainer.beanInstance(OutboxMongodbConfig.class);
 
-        if (config.mongodb().autoCreateCollection()) {
-            log.info("outbox.mongodb.auto-create-collection=true: initializing outbox collection...");
+        if (config.autoCreateCollection()) {
+            log.info("quarkus.outbox.mongodb.auto-create-collection=true: initializing outbox collection...");
             repository.createCollectionIfNotExists();
         } else {
-            log.info("outbox.mongodb.auto-create-collection=false: skipping outbox collection initialization.");
+            log.info("quarkus.outbox.mongodb.auto-create-collection=false: skipping outbox collection initialization.");
         }
     }
 }

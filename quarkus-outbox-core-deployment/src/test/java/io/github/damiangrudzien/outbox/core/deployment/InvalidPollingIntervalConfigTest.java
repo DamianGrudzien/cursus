@@ -14,13 +14,13 @@ public class InvalidPollingIntervalConfigTest {
     @RegisterExtension
     static final QuarkusUnitTest test = new QuarkusUnitTest()
             .setArchiveProducer(() -> ShrinkWrap.create(JavaArchive.class))
-            .overrideConfigKey("outbox.polling.interval", "not-a-duration")
+            .overrideConfigKey("quarkus.outbox.polling.interval", "not-a-duration")
             .assertException(t -> assertTrue(
-                    t.getMessage().contains("outbox.polling.interval must be a valid ISO-8601 duration"),
+                    t.getMessage().contains("quarkus.outbox.polling.interval must be a valid duration"),
                     "Unexpected failure: " + t));
 
     @Test
     void unreachableIfStartupFailedAsExpected() {
-        fail("Application should have failed to start due to invalid outbox.polling.interval");
+        fail("Application should have failed to start due to invalid quarkus.outbox.polling.interval");
     }
 }

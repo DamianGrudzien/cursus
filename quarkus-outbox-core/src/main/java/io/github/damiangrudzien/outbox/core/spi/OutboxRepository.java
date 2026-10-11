@@ -2,6 +2,7 @@ package io.github.damiangrudzien.outbox.core.spi;
 
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
 
+import java.time.Duration;
 import java.util.List;
 
 /**
@@ -74,7 +75,7 @@ public interface OutboxRepository {
 
     /**
      * Same as {@link #findPendingEvents(int)}, but may return up to {@code maxEventsPerAggregate}
-     * events of the same {@code aggregateId} (see {@code outbox.ordering.max-events-per-aggregate}).
+     * events of the same {@code aggregateId} (see {@code quarkus.outbox.ordering.max-events-per-aggregate}).
      * <p>
      * The events returned for one aggregate must be a contiguous, in-order prefix of that
      * aggregate's {@code PENDING} events (no gaps — skipping one would let a later event be
@@ -101,7 +102,7 @@ public interface OutboxRepository {
     /**
      * Claims and returns a batch of {@code FAILED} events eligible for a retry attempt.
      * <p>
-     * Only called when {@code outbox.retry.enabled=true}, after
+     * Only called when {@code quarkus.outbox.retry.enabled=true}, after
      * {@link #findPendingEvents(int)} in the same polling cycle, to fill the remainder of the
      * batch. Claiming semantics are identical to {@link #findPendingEvents(int)}. Implementations
      * should also honor {@link OutboxEvent#getNextRetryAt()} — i.e. only return events whose
@@ -158,40 +159,43 @@ public interface OutboxRepository {
 
     /**
      * Deletes up to {@code batchSize} events with {@code PUBLISHED} status older than the given
-     * number of days, and returns how many were actually deleted.
+     * retention period, and returns how many were actually deleted.
      * <p>
      * Age is measured from {@code publishedAt}. Called repeatedly, once per batch, by the cleanup
-     * cron job ({@code outbox.cleanup.cron}) whenever {@code outbox.cleanup.enabled=true} —
+     * cron job ({@code quarkus.outbox.cleanup.cron}) whenever {@code quarkus.outbox.cleanup.enabled=true} —
      * {@code OutboxProcessor} keeps calling this in a loop until a call returns fewer than
      * {@code batchSize} deletions, each call in its own short transaction. Implementations must
      * honor {@code batchSize} (e.g. via {@code LIMIT}) rather than deleting every eligible row in
      * one statement — an unbounded single-statement delete over a large backlog can hold locks
      * and generate replication/WAL volume for far longer than a single batch would.
      *
-     * @param olderThanDays retention period in days
-     * @param batchSize     maximum number of rows to delete in this call
+     * @param olderThan retention period: rows whose {@code publishedAt} is before
+     *                  {@code now - olderThan} are eligible ({@code quarkus.outbox.cleanup.retention})
+     * @param batchSize maximum number of rows to delete in this call
      * @return number of rows actually deleted in this call (less than {@code batchSize} means no
      *         more eligible rows remain)
      * @throws OutboxPersistenceException if the deletion could not be performed
      */
-    int deletePublishedOlderThan(int olderThanDays, int batchSize);
+    int deletePublishedOlderThan(Duration olderThan, int batchSize);
 
     /**
      * Deletes up to {@code batchSize} events with {@code DEAD} status older than the given
-     * number of days, and returns how many were actually deleted. Same batching contract as
-     * {@link #deletePublishedOlderThan(int, int)}.
+     * retention period, and returns how many were actually deleted. Same batching contract as
+     * {@link #deletePublishedOlderThan(Duration, int)}.
      * <p>
      * Age is measured from {@code createdAt} — a DEAD event was never delivered, so it has
      * no {@code publishedAt} to key off. Called by the cleanup scheduler only when
-     * {@code outbox.cleanup.dead-enabled=true}. Deleting DEAD events discards data that was
+     * {@code quarkus.outbox.cleanup.dead-enabled=true}. Deleting DEAD events discards data that was
      * never delivered to the broker; only enable this once dead events are otherwise captured
      * (e.g. via {@code OutboxDeadEvent}).
      *
-     * @param olderThanDays retention period in days
-     * @param batchSize     maximum number of rows to delete in this call
+     * @param olderThan retention period: rows whose {@code createdAt} is before
+     *                  {@code now - olderThan} are eligible
+     *                  ({@code quarkus.outbox.cleanup.dead-retention})
+     * @param batchSize maximum number of rows to delete in this call
      * @return number of rows actually deleted in this call (less than {@code batchSize} means no
      *         more eligible rows remain)
      * @throws OutboxPersistenceException if the deletion could not be performed
      */
-    int deleteDeadOlderThan(int olderThanDays, int batchSize);
+    int deleteDeadOlderThan(Duration olderThan, int batchSize);
 }

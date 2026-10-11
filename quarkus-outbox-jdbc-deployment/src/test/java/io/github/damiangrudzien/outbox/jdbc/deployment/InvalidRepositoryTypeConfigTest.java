@@ -14,13 +14,13 @@ public class InvalidRepositoryTypeConfigTest {
     @RegisterExtension
     static final QuarkusUnitTest test = new QuarkusUnitTest()
             .setArchiveProducer(() -> ShrinkWrap.create(JavaArchive.class))
-            .overrideConfigKey("outbox.repository.type", "mongo")
+            .overrideConfigKey("quarkus.outbox.repository.type", "mongo")
             .assertException(t -> assertTrue(
                     t.getMessage().contains("is not provided by any storage module on the classpath"),
                     "Unexpected failure: " + t));
 
     @Test
     void unreachableIfStartupFailedAsExpected() {
-        fail("Application should have failed to start due to unrecognized outbox.repository.type");
+        fail("Application should have failed to start due to unrecognized quarkus.outbox.repository.type");
     }
 }

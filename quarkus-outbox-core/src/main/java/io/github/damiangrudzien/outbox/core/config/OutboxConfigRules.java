@@ -1,7 +1,8 @@
 package io.github.damiangrudzien.outbox.core.config;
 
+import io.quarkus.runtime.configuration.DurationConverter;
+
 import java.time.Duration;
-import java.time.format.DateTimeParseException;
 
 /**
  * The storage-agnostic {@link OutboxConfig} rules, checked twice with the same code:
@@ -28,35 +29,35 @@ public final class OutboxConfigRules {
         checkMaxEventsPerAggregate(config.ordering().maxEventsPerAggregate());
         checkMaxAttempts(config.retry().maxAttempts());
         checkRetryBaseDelay(config.retry().baseDelay());
-        checkRetentionDays(config.cleanup().retentionDays());
-        checkDeadRetentionDays(config.cleanup().deadRetentionDays());
+        checkRetention(config.cleanup().retention());
+        checkDeadRetention(config.cleanup().deadRetention());
         checkCleanupBatchSize(config.cleanup().batchSize());
         checkPollingInterval(config.polling().interval());
         checkDrainMaxDuration(config.polling().drainMaxDuration());
-        checkPublishTimeout(config.publish().timeoutSeconds());
+        checkPublishTimeout(config.publish().timeout());
     }
 
     public static void checkBatchSize(int batchSize) {
         if (batchSize <= 0) {
-            throw new IllegalStateException("outbox.polling.batch-size must be positive, but was: " + batchSize);
+            throw new IllegalStateException("quarkus.outbox.polling.batch-size must be positive, but was: " + batchSize);
         }
     }
 
     /**
-     * Only a lower bound: a value above {@code outbox.polling.batch-size} can't take effect (a claim
-     * never returns more than a batch) but isn't wrong — and rejecting it would make the default
-     * (20) fail startup for anyone running a smaller batch size.
+     * Only a lower bound: a value above {@code quarkus.outbox.polling.batch-size} can't take effect
+     * (a claim never returns more than a batch) but isn't wrong — and rejecting it would make the
+     * default (20) fail startup for anyone running a smaller batch size.
      */
     public static void checkMaxEventsPerAggregate(int maxEventsPerAggregate) {
         if (maxEventsPerAggregate < 1) {
             throw new IllegalStateException(
-                    "outbox.ordering.max-events-per-aggregate must be at least 1, but was: " + maxEventsPerAggregate);
+                    "quarkus.outbox.ordering.max-events-per-aggregate must be at least 1, but was: " + maxEventsPerAggregate);
         }
     }
 
     public static void checkMaxAttempts(int maxAttempts) {
         if (maxAttempts <= 0) {
-            throw new IllegalStateException("outbox.retry.max-attempts must be positive, but was: " + maxAttempts);
+            throw new IllegalStateException("quarkus.outbox.retry.max-attempts must be positive, but was: " + maxAttempts);
         }
     }
 
@@ -67,21 +68,21 @@ public final class OutboxConfigRules {
      */
     public static void checkRetryBaseDelay(Duration baseDelay) {
         if (baseDelay == null || baseDelay.isZero() || baseDelay.isNegative()) {
-            throw new IllegalStateException("outbox.retry.base-delay must be positive, but was: " + baseDelay);
+            throw new IllegalStateException("quarkus.outbox.retry.base-delay must be positive, but was: " + baseDelay);
         }
     }
 
-    public static void checkRetentionDays(int retentionDays) {
-        if (retentionDays < 0) {
+    public static void checkRetention(Duration retention) {
+        if (retention == null || retention.isNegative()) {
             throw new IllegalStateException(
-                    "outbox.cleanup.retention-days must not be negative, but was: " + retentionDays);
+                    "quarkus.outbox.cleanup.retention must not be negative, but was: " + retention);
         }
     }
 
-    public static void checkDeadRetentionDays(int deadRetentionDays) {
-        if (deadRetentionDays < 0) {
+    public static void checkDeadRetention(Duration deadRetention) {
+        if (deadRetention == null || deadRetention.isNegative()) {
             throw new IllegalStateException(
-                    "outbox.cleanup.dead-retention-days must not be negative, but was: " + deadRetentionDays);
+                    "quarkus.outbox.cleanup.dead-retention must not be negative, but was: " + deadRetention);
         }
     }
 
@@ -89,16 +90,23 @@ public final class OutboxConfigRules {
     public static void checkCleanupBatchSize(int cleanupBatchSize) {
         if (cleanupBatchSize <= 0) {
             throw new IllegalStateException(
-                    "outbox.cleanup.batch-size must be positive, but was: " + cleanupBatchSize);
+                    "quarkus.outbox.cleanup.batch-size must be positive, but was: " + cleanupBatchSize);
         }
     }
 
+    /**
+     * A {@code String}, not a {@code Duration}, because {@code @Scheduled(every = ...)} reads it —
+     * parsed with the same converter Quarkus uses for {@code Duration} config values, so both
+     * {@code PT5S} and {@code 5s} are accepted, like everywhere else.
+     */
     public static void checkPollingInterval(String pollingInterval) {
         try {
-            Duration.parse(pollingInterval);
-        } catch (DateTimeParseException | NullPointerException e) {
+            if (pollingInterval == null || DurationConverter.parseDuration(pollingInterval.trim()) == null) {
+                throw new IllegalArgumentException("empty value");
+            }
+        } catch (RuntimeException e) {
             throw new IllegalStateException(
-                    "outbox.polling.interval must be a valid ISO-8601 duration (e.g. PT5S), but was: "
+                    "quarkus.outbox.polling.interval must be a valid duration (e.g. PT5S or 5s), but was: "
                             + pollingInterval, e);
         }
     }
@@ -106,14 +114,14 @@ public final class OutboxConfigRules {
     public static void checkDrainMaxDuration(Duration drainMaxDuration) {
         if (drainMaxDuration == null || drainMaxDuration.isNegative()) {
             throw new IllegalStateException(
-                    "outbox.polling.drain-max-duration must not be negative, but was: " + drainMaxDuration);
+                    "quarkus.outbox.polling.drain-max-duration must not be negative, but was: " + drainMaxDuration);
         }
     }
 
-    public static void checkPublishTimeout(long publishTimeoutSeconds) {
-        if (publishTimeoutSeconds <= 0) {
+    public static void checkPublishTimeout(Duration publishTimeout) {
+        if (publishTimeout == null || publishTimeout.isZero() || publishTimeout.isNegative()) {
             throw new IllegalStateException(
-                    "outbox.publish.timeout-seconds must be positive, but was: " + publishTimeoutSeconds);
+                    "quarkus.outbox.publish.timeout must be positive, but was: " + publishTimeout);
         }
     }
 }

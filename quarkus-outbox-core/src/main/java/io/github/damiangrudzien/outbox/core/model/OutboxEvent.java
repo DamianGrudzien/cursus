@@ -97,7 +97,7 @@ public class OutboxEvent {
 
     /**
      * Number of failed publish attempts so far. Incremented by {@link #markFailed(String, Duration)};
-     * once it reaches {@code outbox.retry.max-attempts}, {@code OutboxProcessor} calls
+     * once it reaches {@code quarkus.outbox.retry.max-attempts}, {@code OutboxProcessor} calls
      * {@link #markDead()} instead of scheduling another retry.
      */
     @Builder.Default
@@ -114,7 +114,7 @@ public class OutboxEvent {
     /**
      * Earliest instant at which a {@code FAILED} event becomes eligible to be reclaimed for
      * another retry attempt, computed by {@link #markFailed(String, Duration)} using exponential
-     * backoff from the configured {@code outbox.retry.base-delay}. Null until the first failure;
+     * backoff from the configured {@code quarkus.outbox.retry.base-delay}. Null until the first failure;
      * repositories are expected to only return {@code FAILED} events whose {@code nextRetryAt}
      * has already elapsed from {@code OutboxRepository.findFailedEvents(int, int)}.
      */
@@ -144,17 +144,17 @@ public class OutboxEvent {
      * {@value #MAX_LAST_ERROR_LENGTH} characters if longer), increments {@link #getRetryCount()},
      * and computes {@link #getNextRetryAt()} as {@code now + baseDelay * 2^retryCount}
      * (exponential backoff, exponent capped at 20 to avoid overflowing
-     * {@link Duration#multipliedBy(long)} for a very large {@code outbox.retry.max-attempts}).
+     * {@link Duration#multipliedBy(long)} for a very large {@code quarkus.outbox.retry.max-attempts}).
      * <p>
      * Called by {@code OutboxProcessor} for every failed attempt, including the one that pushes
-     * {@link #getRetryCount()} to {@code outbox.retry.max-attempts} — the caller is responsible
+     * {@link #getRetryCount()} to {@code quarkus.outbox.retry.max-attempts} — the caller is responsible
      * for calling {@link #markDead()} afterwards in that case; this method never transitions
      * straight to {@code DEAD} itself.
      *
      * @param errorMessage description of the failure; truncated before being stored as
      *                     {@link #getLastError()} if longer than {@value #MAX_LAST_ERROR_LENGTH}
      *                     characters
-     * @param baseDelay    base backoff delay ({@code outbox.retry.base-delay}) before exponential
+     * @param baseDelay    base backoff delay ({@code quarkus.outbox.retry.base-delay}) before exponential
      *                     scaling
      */
     public void markFailed(String errorMessage, Duration baseDelay) {
@@ -172,7 +172,7 @@ public class OutboxEvent {
      * <p>
      * Models the {@code PROCESSING → PENDING} transition at the domain level. Used by
      * {@code OutboxProcessor} to release the unpublished remainder of a multi-event claim (see
-     * {@code outbox.ordering.max-events-per-aggregate}) after an earlier event of the same
+     * {@code quarkus.outbox.ordering.max-events-per-aggregate}) after an earlier event of the same
      * aggregate failed or the cycle ran out of publish budget — those events were never handed to
      * the publisher, so no retry is counted. Also available to repository implementations that
      * recover stale locks by loading, mutating and re-saving an {@code OutboxEvent}; the built-in
@@ -200,7 +200,7 @@ public class OutboxEvent {
      * Transitions this event to {@code DEAD}, without touching {@link #getRetryCount()} or
      * {@link #getLastError()} (both already reflect the final failed attempt from the preceding
      * {@link #markFailed(String, Duration)} call). Called by {@code OutboxProcessor} once
-     * {@link #getRetryCount()} reaches {@code outbox.retry.max-attempts}; a {@code DEAD} event is
+     * {@link #getRetryCount()} reaches {@code quarkus.outbox.retry.max-attempts}; a {@code DEAD} event is
      * never retried automatically and requires manual intervention or a dead-letter process.
      */
     public void markDead() {

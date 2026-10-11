@@ -15,6 +15,7 @@ import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.jspecify.annotations.NonNull;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
@@ -31,19 +32,19 @@ import java.util.regex.Pattern;
  * Topic resolution ({@link #resolveTopic(OutboxEvent)}), checked in this order:
  * <ol>
  *   <li>The {@code _outbox_topic} event header, if present and
- *       {@code outbox.kafka.allow-topic-override-header} is {@code true} (default: {@code false}
+ *       {@code quarkus.outbox.kafka.allow-topic-override-header} is {@code true} (default: {@code false}
  *       — this is an explicit opt-in, since {@code OutboxEvent.headers} is application-supplied
  *       data)</li>
  *   <li>{@code {aggregateType}.{eventType}}, if
- *       {@code outbox.kafka.use-aggregate-type-as-topic-prefix=true} and the event has a
+ *       {@code quarkus.outbox.kafka.use-aggregate-type-as-topic-prefix=true} and the event has a
  *       non-blank {@code aggregateType}</li>
- *   <li>{@code outbox.kafka.topic-prefix} + {@code eventType}, if the event has a non-blank
+ *   <li>{@code quarkus.outbox.kafka.topic-prefix} + {@code eventType}, if the event has a non-blank
  *       {@code eventType}</li>
- *   <li>{@code outbox.kafka.default-topic}, as the final fallback</li>
+ *   <li>{@code quarkus.outbox.kafka.default-topic}, as the final fallback</li>
  * </ol>
  * Whichever step resolves the topic, the result is validated against Kafka's legal topic-name
  * charset before every send ({@code getProducerRecord}) — an invalid name fails the same way any
- * other publish failure does (FAILED, then retried/DEAD per {@code outbox.retry.*}), not with a
+ * other publish failure does (FAILED, then retried/DEAD per {@code quarkus.outbox.retry.*}), not with a
  * broker round-trip first.
  * <p>
  * The Kafka message key is always the event's {@code aggregateId}, which keeps every event for
@@ -55,7 +56,7 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
 
     /**
      * Header name that allows an individual event to override the destination topic. Only
-     * honored when {@code outbox.kafka.allow-topic-override-header} is {@code true}.
+     * honored when {@code quarkus.outbox.kafka.allow-topic-override-header} is {@code true}.
      */
     public static final String HEADER_TOPIC_OVERRIDE = "_outbox_topic";
 
@@ -71,17 +72,20 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
     // Kafka's own legal topic-name charset (see org.apache.kafka.common.internals.Topic —
     // not reused directly to avoid depending on an internal class), checked against every
     // resolved topic name regardless of which resolution step produced it. This is a shape
-    // check, not a trust check: outbox.kafka.allow-topic-override-header (default false) is
+    // check, not a trust check: quarkus.outbox.kafka.allow-topic-override-header (default false) is
     // still the actual control for whether a header can influence the topic at all.
     private static final Pattern VALID_TOPIC_NAME = Pattern.compile("[a-zA-Z0-9._-]{1,249}");
 
     private final KafkaProducer<String, String> producer;
-    private final OutboxConfig config;
+    private final OutboxKafkaConfig config;
+    private final Duration publishTimeout;
 
     @Inject
-    public KafkaOutboxEventPublisher(KafkaProducer<String, String> producer, OutboxConfig config) {
+    public KafkaOutboxEventPublisher(KafkaProducer<String, String> producer, OutboxKafkaConfig config,
+                                     OutboxConfig outboxConfig) {
         this.producer = producer;
         this.config = config;
+        this.publishTimeout = outboxConfig.publish().timeout();
     }
 
     @Override
@@ -90,7 +94,7 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
 
         try {
             Future<RecordMetadata> future = producer.send(record);
-            RecordMetadata metadata = future.get(config.publish().timeoutSeconds(), TimeUnit.SECONDS);
+            RecordMetadata metadata = future.get(publishTimeout.toNanos(), TimeUnit.NANOSECONDS);
             log.debug("Kafka ack: topic={}, partition={}, offset={}",
                     metadata.topic(), metadata.partition(), metadata.offset());
         } catch (InterruptedException e) {
@@ -158,29 +162,29 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
     // resolution logic directly with a plain OutboxConfig, without needing a real KafkaProducer
     // or broker connection at all.
     String resolveTopic(OutboxEvent event) {
-        if (config.kafka().allowTopicOverrideHeader()) {
+        if (config.allowTopicOverrideHeader()) {
             String headerTopic = event.getHeaders().get(HEADER_TOPIC_OVERRIDE);
             if (headerTopic != null && !headerTopic.isBlank()) {
                 return headerTopic;
             }
         }
 
-        if (config.kafka().useAggregateTypeAsTopicPrefix()
+        if (config.useAggregateTypeAsTopicPrefix()
                 && event.getAggregateType() != null
                 && !event.getAggregateType().isBlank()) {
             return event.getAggregateType() + "." + event.getEventType();
         }
 
         if (event.getEventType() != null && !event.getEventType().isBlank()) {
-            return config.kafka().topicPrefix().orElse("") + event.getEventType();
+            return config.topicPrefix().orElse("") + event.getEventType();
         }
 
-        return config.kafka().defaultTopic();
+        return config.defaultTopic();
     }
 
     // Package-private, not private: same reason as resolveTopic() — lets
     // KafkaOutboxEventPublisherTest exercise it directly. Called for every resolved topic, not
-    // only header overrides: outbox.kafka.topic-prefix and eventType/aggregateType are also
+    // only header overrides: quarkus.outbox.kafka.topic-prefix and eventType/aggregateType are also
     // application-supplied strings, not a fixed enum, so a typo or an unexpected character in any
     // of them can just as easily produce an illegal topic name — this is a uniform shape check on
     // the final result, not specific to one resolution path. Thrown from within

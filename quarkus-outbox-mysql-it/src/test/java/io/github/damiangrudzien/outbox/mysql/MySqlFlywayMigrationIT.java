@@ -19,7 +19,7 @@ import java.util.List;
 /**
  * Runs the library's MySQL Flyway scripts ({@code db/flyway/mysql}) against a real MySQL 8.4 (or
  * MariaDB 11.4, see {@link QuarkusTestResMySQL}) —
- * the path consumers with {@code outbox.jdbc.auto-create-table=false} take, which the Quarkus-based
+ * the path consumers with {@code quarkus.outbox.jdbc.auto-create-table=false} take, which the Quarkus-based
  * tests (auto-create) never touch. Migrates to V6, inserts a backlog, then applies the rest, so
  * V7's seq backfill is checked on real data, not an empty table. Plain JUnit, no Quarkus: Flyway
  * only needs a JDBC URL.

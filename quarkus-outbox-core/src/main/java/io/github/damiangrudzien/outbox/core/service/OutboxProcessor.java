@@ -45,8 +45,9 @@ import java.util.concurrent.TimeoutException;
  *   <li><b>Claim</b> (one short transaction, {@link OutboxProcessingTransactions#claimBatch()}) —
  *       recover PROCESSING rows with expired leases → PENDING via the optional
  *       {@link StaleLockRecoverable} SPI, then claim PENDING events (up to
- *       {@code outbox.polling.batch-size}) and, if {@code outbox.retry.enabled}, FAILED events
- *       within {@code outbox.retry.max-attempts} to fill the rest of the batch</li>
+ *       {@code quarkus.outbox.polling.batch-size}) and, if {@code quarkus.outbox.retry.enabled},
+ *       FAILED events within {@code quarkus.outbox.retry.max-attempts} to fill the rest of the
+ *       batch</li>
  *   <li><b>Publish</b> (no transaction, every event concurrently) — each claimed event is handed
  *       to {@link OutboxEventPublisher#publishAsync}, and every future in the batch is awaited
  *       against one shared deadline (see {@link #awaitOutcome})</li>
@@ -54,13 +55,13 @@ import java.util.concurrent.TimeoutException;
  *       ({@link OutboxProcessingTransactions#persistAll}, falling back to one transaction per
  *       event if that fails); each failure in its own short transaction
  *       ({@link OutboxProcessingTransactions#persist}) as FAILED, or DEAD once retryCount reaches
- *       {@code outbox.retry.max-attempts} (+ log ERROR + Micrometer + CDI event, fired only after
+ *       {@code quarkus.outbox.retry.max-attempts} (+ log ERROR + Micrometer + CDI event, fired only after
  *       that transaction commits)</li>
  * </ol>
  * One scheduled run repeats this cycle back to back ("drains") while claims keep returning
- * events and cycles keep making progress, bounded by {@code outbox.polling.drain-max-duration}
+ * events and cycles keep making progress, bounded by {@code quarkus.outbox.polling.drain-max-duration}
  * — see {@link #processOutbox()} and {@link #shouldDrainAgain}.
- * This job runs on the {@code @Scheduled} interval configured by {@code outbox.polling.interval}
+ * This job runs on the {@code @Scheduled} interval configured by {@code quarkus.outbox.polling.interval}
  * (default 5s), with {@code concurrentExecution = SKIP} so a slow cycle is never joined by an
  * overlapping one competing for the same connection pool. Claiming and persisting each run in
  * their own short transaction via {@link OutboxProcessingTransactions} — deliberately not one
@@ -68,11 +69,11 @@ import java.util.concurrent.TimeoutException;
  * for as long as the slowest broker round-trip in the batch took: a single slow/hanging publish
  * could exceed the JTA transaction timeout, rolling back every already-successful publish in the
  * batch and causing the whole batch to be redelivered on the next cycle. A separate
- * {@code @Scheduled} cron job, {@link #cleanupOldEvents()} ({@code outbox.cleanup.cron}), deletes
+ * {@code @Scheduled} cron job, {@link #cleanupOldEvents()} ({@code quarkus.outbox.cleanup.cron}), deletes
  * old PUBLISHED (and, opt-in, DEAD) rows in batches, each its own transaction. A third
- * {@code @Scheduled} job, {@link #refreshBacklogStats()} ({@code outbox.metrics.stats-interval}),
+ * {@code @Scheduled} job, {@link #refreshBacklogStats()} ({@code quarkus.outbox.metrics.stats-interval}),
  * refreshes the {@code outbox.backlog.*} gauges. All three jobs no-op entirely while
- * {@code outbox.enabled=false}.
+ * {@code quarkus.outbox.enabled=false}.
  *
  * <h2>Monitoring on DEAD events</h2>
  * Three layers fire simultaneously (see {@link #notifyDead(OutboxEvent)}):
@@ -141,24 +142,24 @@ public class OutboxProcessor {
      * batch of PENDING (and, if retry is enabled, FAILED) events, publishes each of them
      * concurrently, and persists the outcome of every attempt.
      * <p>
-     * Invoked by the Quarkus scheduler every {@code outbox.polling.interval}; not intended to be
+     * Invoked by the Quarkus scheduler every {@code quarkus.outbox.polling.interval}; not intended to be
      * called directly. Within a cycle ({@link #runCycle()}), claiming happens in one short
      * transaction ({@link OutboxProcessingTransactions#claimBatch()}); publishing then happens
      * with no transaction open at all, every event concurrently, bounded by one deadline shared
      * across the whole batch (see {@link #awaitOutcome}); the cycle's PUBLISHED outcomes are then
      * persisted together in one short transaction, and each FAILED/DEAD outcome in its own (see
      * {@link #persistOutcomes} and {@link #handlePublishFailure}). With
-     * {@code outbox.ordering.max-events-per-aggregate > 1} a claim can hold several consecutive
+     * {@code quarkus.outbox.ordering.max-events-per-aggregate > 1} a claim can hold several consecutive
      * events of one aggregate; those are published strictly one after another (see
      * {@link #publishChains}). After a cycle, another one
      * starts immediately as long as the previous one made progress (see {@link #shouldDrainAgain}),
-     * within the {@code outbox.polling.drain-max-duration} budget — this
-     * is what lifts per-aggregate throughput above one event per polling interval, since every
-     * claim still takes at most one event per aggregate. Skipped entirely if {@code outbox.enabled=false} — see
-     * {@link OutboxDisabledSkipPredicate} — so a disabled outbox produces zero scheduler
-     * executions instead of a steady stream of empty ones.
+     * within the {@code quarkus.outbox.polling.drain-max-duration} budget — this is what lifts
+     * per-aggregate throughput above one event per polling interval, since every claim still
+     * takes at most one event per aggregate. Skipped entirely if
+     * {@code quarkus.outbox.enabled=false} — see {@link OutboxDisabledSkipPredicate} — so a
+     * disabled outbox produces zero scheduler executions instead of a steady stream of empty ones.
      */
-    @Scheduled(every = "${outbox.polling.interval:PT5S}", identity = "outbox-processor",
+    @Scheduled(every = "${quarkus.outbox.polling.interval:PT5S}", identity = "outbox-processor",
             concurrentExecution = Scheduled.ConcurrentExecution.SKIP,
             skipExecutionIf = OutboxDisabledSkipPredicate.class)
     public void processOutbox() {
@@ -223,7 +224,7 @@ public class OutboxProcessor {
         // aggregates race each other rather than queue up, so an independent per-event timeout
         // on top would let sequential future.get() calls stack into up to batch-size * timeout of
         // worst-case wall-clock wait even though the sends themselves finish concurrently.
-        Instant batchDeadline = Instant.now().plusSeconds(config.publish().timeoutSeconds());
+        Instant batchDeadline = Instant.now().plus(config.publish().timeout());
         List<OutboxEvent> published = new ArrayList<>(events.size());
         List<OutboxEvent> released = new ArrayList<>();
         publishChains(events, batchDeadline, published, released);
@@ -448,24 +449,24 @@ public class OutboxProcessor {
     }
 
     /**
-     * Deletes PUBLISHED events older than {@code outbox.cleanup.retention-days}, and, only when
-     * {@code outbox.cleanup.dead-enabled} is set, DEAD events older than
-     * {@code outbox.cleanup.dead-retention-days}.
+     * Deletes PUBLISHED events older than {@code quarkus.outbox.cleanup.retention}, and, only when
+     * {@code quarkus.outbox.cleanup.dead-enabled} is set, DEAD events older than
+     * {@code quarkus.outbox.cleanup.dead-retention}.
      * <p>
-     * Invoked by the Quarkus scheduler on the {@code outbox.cleanup.cron} schedule; not
-     * intended to be called directly. Skipped entirely if {@code outbox.enabled=false} (see
-     * {@link OutboxDisabledSkipPredicate}); a no-op if {@code outbox.cleanup.enabled=false}.
+     * Invoked by the Quarkus scheduler on the {@code quarkus.outbox.cleanup.cron} schedule; not
+     * intended to be called directly. Skipped entirely if {@code quarkus.outbox.enabled=false} (see
+     * {@link OutboxDisabledSkipPredicate}); a no-op if {@code quarkus.outbox.cleanup.enabled=false}.
      * DEAD cleanup stays opt-in because a DEAD event was never delivered, so deleting it discards
      * data unless the application already captured it via {@link OutboxDeadEvent} or an
      * equivalent dead-letter process.
      * <p>
-     * Deletes in batches of {@code outbox.cleanup.batch-size}, each batch its own transaction via
-     * {@link OutboxProcessingTransactions#deletePublishedBatch}/{@link OutboxProcessingTransactions#deleteDeadBatch}
+     * Deletes in batches of {@code quarkus.outbox.cleanup.batch-size}, each batch its own
+     * transaction via {@link OutboxProcessingTransactions#deletePublishedBatch}/{@link OutboxProcessingTransactions#deleteDeadBatch}
      * — not one transaction for the whole run — so a large backlog is worked off incrementally
      * instead of one unbounded {@code DELETE} holding locks and generating replication/WAL volume
      * for the entire backlog at once.
      */
-    @Scheduled(cron = "${outbox.cleanup.cron:0 0 0 * * ?}", identity = "outbox-cleanup",
+    @Scheduled(cron = "${quarkus.outbox.cleanup.cron:0 0 0 * * ?}", identity = "outbox-cleanup",
             skipExecutionIf = OutboxDisabledSkipPredicate.class)
     public void cleanupOldEvents() {
         if (!config.cleanup().enabled()) return;
@@ -475,21 +476,21 @@ public class OutboxProcessor {
         int totalPublished = 0;
         int deletedInBatch;
         do {
-            deletedInBatch = transactions.deletePublishedBatch(config.cleanup().retentionDays(), batchSize);
+            deletedInBatch = transactions.deletePublishedBatch(config.cleanup().retention(), batchSize);
             totalPublished += deletedInBatch;
         } while (deletedInBatch == batchSize);
-        log.info("Outbox cleanup: deleted {} published event(s) older than {} day(s).",
-                totalPublished, config.cleanup().retentionDays());
+        log.info("Outbox cleanup: deleted {} published event(s) older than {}.",
+                totalPublished, config.cleanup().retention());
 
         if (config.cleanup().deadEnabled()) {
             int totalDead = 0;
             int deletedDeadInBatch;
             do {
-                deletedDeadInBatch = transactions.deleteDeadBatch(config.cleanup().deadRetentionDays(), batchSize);
+                deletedDeadInBatch = transactions.deleteDeadBatch(config.cleanup().deadRetention(), batchSize);
                 totalDead += deletedDeadInBatch;
             } while (deletedDeadInBatch == batchSize);
-            log.info("Outbox cleanup: deleted {} dead event(s) older than {} day(s).",
-                    totalDead, config.cleanup().deadRetentionDays());
+            log.info("Outbox cleanup: deleted {} dead event(s) older than {}.",
+                    totalDead, config.cleanup().deadRetention());
         }
     }
 
@@ -498,12 +499,12 @@ public class OutboxProcessor {
      * age) from the optional {@link OutboxStatsProvider} SPI, if the current repository
      * implements it — a no-op otherwise.
      * <p>
-     * Invoked by the Quarkus scheduler on its own {@code outbox.metrics.stats-interval} schedule
-     * (default 30s), deliberately independent of {@code outbox.polling.interval}: computing these
+     * Invoked by the Quarkus scheduler on its own {@code quarkus.outbox.metrics.stats-interval} schedule
+     * (default 30s), deliberately independent of {@code quarkus.outbox.polling.interval}: computing these
      * stats is a {@code GROUP BY} scan of the table and doesn't need to run on every claim cycle.
-     * Skipped entirely if {@code outbox.enabled=false} — see {@link OutboxDisabledSkipPredicate}.
+     * Skipped entirely if {@code quarkus.outbox.enabled=false} — see {@link OutboxDisabledSkipPredicate}.
      */
-    @Scheduled(every = "${outbox.metrics.stats-interval:PT30S}", identity = "outbox-stats",
+    @Scheduled(every = "${quarkus.outbox.metrics.stats-interval:PT30S}", identity = "outbox-stats",
             concurrentExecution = Scheduled.ConcurrentExecution.SKIP,
             skipExecutionIf = OutboxDisabledSkipPredicate.class)
     public void refreshBacklogStats() {
@@ -636,7 +637,7 @@ public class OutboxProcessor {
      * — which reclaims leases that have already expired, regardless of which instance held them
      * — this runs once, immediately,
      * scoped to this instance's own in-flight leases, so another instance doesn't have to wait
-     * out the full {@code outbox.jdbc.lease-duration-seconds} before it can pick up work this
+     * out the full {@code quarkus.outbox.jdbc.lease-duration} before it can pick up work this
      * instance was still holding when it shut down.
      */
     @Shutdown

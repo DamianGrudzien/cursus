@@ -10,6 +10,7 @@ import org.jboss.shrinkwrap.api.spec.JavaArchive;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.time.Duration;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -27,14 +28,14 @@ public class RuntimeOnlyInvalidConfigTest {
     static final QuarkusUnitTest test = new QuarkusUnitTest()
             .setArchiveProducer(() -> ShrinkWrap.create(JavaArchive.class)
                     .addClasses(StubRepository.class, StubPublisher.class))
-            .overrideRuntimeConfigKey("outbox.polling.batch-size", "0")
+            .overrideRuntimeConfigKey("quarkus.outbox.polling.batch-size", "0")
             .assertException(t -> assertTrue(
-                    rootMessage(t).contains("outbox.polling.batch-size must be positive"),
+                    rootMessage(t).contains("quarkus.outbox.polling.batch-size must be positive"),
                     "Unexpected failure: " + t));
 
     @Test
     void unreachableIfStartupFailedAsExpected() {
-        fail("Application should have failed to start due to a runtime-only invalid outbox.polling.batch-size");
+        fail("Application should have failed to start due to a runtime-only invalid quarkus.outbox.polling.batch-size");
     }
 
     private static String rootMessage(Throwable t) {
@@ -52,8 +53,8 @@ public class RuntimeOnlyInvalidConfigTest {
         @Override public List<OutboxEvent> findPendingEvents(int batchSize) { return List.of(); }
         @Override public List<OutboxEvent> findFailedEvents(int batchSize, int maxRetryCount) { return List.of(); }
         @Override public void update(OutboxEvent event) { }
-        @Override public int deletePublishedOlderThan(int olderThanDays, int batchSize) { return 0; }
-        @Override public int deleteDeadOlderThan(int olderThanDays, int batchSize) { return 0; }
+        @Override public int deletePublishedOlderThan(Duration olderThan, int batchSize) { return 0; }
+        @Override public int deleteDeadOlderThan(Duration olderThan, int batchSize) { return 0; }
     }
 
     @ApplicationScoped

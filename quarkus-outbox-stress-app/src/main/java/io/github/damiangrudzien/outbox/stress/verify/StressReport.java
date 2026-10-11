@@ -20,7 +20,7 @@ public record StressReport(
 
     /**
      * @param blockedBehindDead PENDING/FAILED rows of an aggregate that has a DEAD event: held back
-     *                          on purpose by {@code outbox.ordering.dead-blocks-aggregate=true}
+     *                          on purpose by {@code quarkus.outbox.ordering.dead-blocks-aggregate=true}
      *                          until the DEAD event is requeued
      * @param deadWithoutNotification DEAD rows for which no {@code OutboxDeadEvent} was recorded
      */

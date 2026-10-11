@@ -64,25 +64,27 @@ import java.util.UUID;
  * library's own internal {@code ClientSession} transaction (separate from, and unrelated to, the
  * caller's own session for {@code save}): find every {@code aggregateId} currently blocked
  * (an event {@code PROCESSING}, or {@code FAILED}/{@code DEAD} per {@code
- * outbox.ordering.dead-blocks-aggregate}), exclude those aggregates, take the earliest-by-{@code
+ * quarkus.outbox.ordering.dead-blocks-aggregate}), exclude those aggregates, take the earliest-by-{@code
  * seq} eligible event(s) per remaining aggregate, then atomically mark them {@code PROCESSING} —
  * all within one transaction, so no other instance can observe or act on a partial result.
  */
 @Slf4j
 @ApplicationScoped
-@IfBuildProperty(name = "outbox.repository.type", stringValue = "mongodb")
+@IfBuildProperty(name = "quarkus.outbox.repository.type", stringValue = "mongodb")
 public class MongoOutboxRepository implements OutboxRepository, StaleLockRecoverable, StaleLockRelease {
 
     private final MongoClient mongoClient;
     private final OutboxConfig config;
+    private final OutboxMongodbConfig mongoConfig;
     private final String databaseName;
     private final String instanceId = UUID.randomUUID().toString();
 
     @Inject
-    public MongoOutboxRepository(MongoClient mongoClient, OutboxConfig config,
+    public MongoOutboxRepository(MongoClient mongoClient, OutboxConfig config, OutboxMongodbConfig mongoConfig,
             @ConfigProperty(name = "quarkus.mongodb.database", defaultValue = "outbox") String databaseName) {
         this.mongoClient = mongoClient;
         this.config = config;
+        this.mongoConfig = mongoConfig;
         this.databaseName = databaseName;
     }
 
@@ -91,21 +93,21 @@ public class MongoOutboxRepository implements OutboxRepository, StaleLockRecover
     }
 
     private MongoCollection<Document> collection() {
-        return database().getCollection(config.mongodb().collectionName());
+        return database().getCollection(mongoConfig.collectionName());
     }
 
     private MongoCollection<Document> countersCollection() {
-        return database().getCollection(config.mongodb().collectionName() + "_counters");
+        return database().getCollection(mongoConfig.collectionName() + "_counters");
     }
 
     /**
      * Creates the outbox collection and its indexes if missing. Called at {@code RUNTIME_INIT} by
      * {@code MongoOutboxRecorder}, mirroring {@code JdbcOutboxRecorder}'s table creation, when
-     * {@code outbox.mongodb.auto-create-collection=true}.
+     * {@code quarkus.outbox.mongodb.auto-create-collection=true}.
      */
     public void createCollectionIfNotExists() {
         MongoDatabase db = database();
-        String name = config.mongodb().collectionName();
+        String name = mongoConfig.collectionName();
         boolean exists = false;
         for (String existing : db.listCollectionNames()) {
             if (existing.equals(name)) {
@@ -241,7 +243,7 @@ public class MongoOutboxRepository implements OutboxRepository, StaleLockRecover
 
     private List<OutboxEvent> claim(ClientSession session, List<Document> selected) {
         List<String> ids = selected.stream().map(d -> d.getString("_id")).toList();
-        Date lockedUntil = Date.from(Instant.now().plusSeconds(config.mongodb().leaseDurationSeconds()));
+        Date lockedUntil = Date.from(Instant.now().plus(mongoConfig.leaseDuration()));
 
         collection().updateMany(session,
                 Filters.and(Filters.in("_id", ids),
@@ -313,18 +315,18 @@ public class MongoOutboxRepository implements OutboxRepository, StaleLockRecover
     }
 
     @Override
-    public int deletePublishedOlderThan(int olderThanDays, int batchSize) {
-        return deleteBatch(OutboxEventStatus.PUBLISHED, "publishedAt", olderThanDays, batchSize);
+    public int deletePublishedOlderThan(Duration olderThan, int batchSize) {
+        return deleteBatch(OutboxEventStatus.PUBLISHED, "publishedAt", olderThan, batchSize);
     }
 
     @Override
-    public int deleteDeadOlderThan(int olderThanDays, int batchSize) {
-        return deleteBatch(OutboxEventStatus.DEAD, "createdAt", olderThanDays, batchSize);
+    public int deleteDeadOlderThan(Duration olderThan, int batchSize) {
+        return deleteBatch(OutboxEventStatus.DEAD, "createdAt", olderThan, batchSize);
     }
 
-    private int deleteBatch(OutboxEventStatus status, String dateField, int olderThanDays, int batchSize) {
+    private int deleteBatch(OutboxEventStatus status, String dateField, Duration olderThan, int batchSize) {
         try {
-            Date cutoff = Date.from(Instant.now().minus(Duration.ofDays(olderThanDays)));
+            Date cutoff = Date.from(Instant.now().minus(olderThan));
             List<String> ids = collection()
                     .find(Filters.and(Filters.eq("status", status.name()), Filters.lt(dateField, cutoff)))
                     .limit(batchSize)

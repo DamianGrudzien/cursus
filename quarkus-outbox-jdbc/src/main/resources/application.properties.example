@@ -16,7 +16,7 @@
 # quarkus.flyway.baseline-version=0
 #
 # Disable the library's auto-DDL — schema managed by Flyway
-# outbox.jdbc.auto-create-table=false
+# quarkus.outbox.jdbc.auto-create-table=false
 
 
 # =============================================================================
@@ -28,7 +28,7 @@
 # quarkus.flyway.baseline-on-migrate=true
 # quarkus.flyway.baseline-version=0
 #
-# outbox.jdbc.auto-create-table=false
+# quarkus.outbox.jdbc.auto-create-table=false
 
 
 # =============================================================================
@@ -38,7 +38,7 @@
 # quarkus.liquibase.migrate-at-start=true
 # quarkus.liquibase.change-log=db/liquibase/outbox-changelog-master.xml
 #
-# outbox.jdbc.auto-create-table=false
+# quarkus.outbox.jdbc.auto-create-table=false
 
 
 # =============================================================================
@@ -48,7 +48,7 @@
 #   PostgreSQL : db/flyway/postgresql/V1__create_outbox_events.sql
 #   MySQL      : db/flyway/mysql/V1__create_outbox_events.sql
 #
-# outbox.jdbc.auto-create-table=false
+# quarkus.outbox.jdbc.auto-create-table=false
 
 
 # =============================================================================
@@ -57,7 +57,7 @@
 # Table is created automatically on application startup.
 # NOT recommended in production — a DBA should own the schema.
 #
-# outbox.jdbc.auto-create-table=true   # this is the default, no need to set it
+# quarkus.outbox.jdbc.auto-create-table=true   # this is the default, no need to set it
 
 
 # =============================================================================
@@ -65,34 +65,35 @@
 # =============================================================================
 
 # How often the scheduler polls the table (ISO-8601 duration)
-outbox.polling.interval=PT5S
+quarkus.outbox.polling.interval=PT5S
 
 # How many events are processed per cycle
-outbox.polling.batch-size=100
+quarkus.outbox.polling.batch-size=100
 
 # Maximum number of attempts before marking an event DEAD
-outbox.retry.max-attempts=5
+quarkus.outbox.retry.max-attempts=5
 
 # Whether to automatically retry FAILED events
-outbox.retry.enabled=true
+quarkus.outbox.retry.enabled=true
 
-# Time (seconds) allowed to process a single event before its lease expires
-# Increase if Kafka is slow or the payload is large
-outbox.jdbc.lease-duration-seconds=30
+# How long a claimed event's lease lasts before stale-lock recovery may reclaim it
+# (must be longer than quarkus.outbox.publish.timeout)
+quarkus.outbox.jdbc.lease-duration=PT30S
 
-# Cleanup: delete PUBLISHED events older than N days
-outbox.cleanup.enabled=true
-outbox.cleanup.retention-days=7
-outbox.cleanup.cron=0 0 0 * * ?
+# Cleanup: delete PUBLISHED events older than the retention period
+# (a bare number would mean seconds - use P7D or 7d for days)
+quarkus.outbox.cleanup.enabled=true
+quarkus.outbox.cleanup.retention=P7D
+quarkus.outbox.cleanup.cron=0 0 0 * * ?
 
 # Kafka producer
-outbox.kafka.producer.bootstrap-servers=localhost:9092
-outbox.kafka.producer.acks=all
-outbox.kafka.producer.enable-idempotence=true
-outbox.kafka.default-topic=outbox-events
+quarkus.outbox.kafka.producer.bootstrap-servers=localhost:9092
+quarkus.outbox.kafka.producer.acks=all
+quarkus.outbox.kafka.producer.enable-idempotence=true
+quarkus.outbox.kafka.default-topic=outbox-events
 
 # Kafka topic routing: use the "AggregateType.EventType" format
-# outbox.kafka.use-aggregate-type-as-topic-prefix=true
+# quarkus.outbox.kafka.use-aggregate-type-as-topic-prefix=true
 
 # Or add a prefix to every topic
-# outbox.kafka.topic-prefix=myapp.
+# quarkus.outbox.kafka.topic-prefix=myapp.

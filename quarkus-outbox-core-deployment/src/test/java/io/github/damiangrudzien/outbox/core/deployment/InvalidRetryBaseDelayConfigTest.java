@@ -14,13 +14,13 @@ public class InvalidRetryBaseDelayConfigTest {
     @RegisterExtension
     static final QuarkusUnitTest test = new QuarkusUnitTest()
             .setArchiveProducer(() -> ShrinkWrap.create(JavaArchive.class))
-            .overrideConfigKey("outbox.retry.base-delay", "PT0S")
+            .overrideConfigKey("quarkus.outbox.retry.base-delay", "PT0S")
             .assertException(t -> assertTrue(
-                    t.getMessage().contains("outbox.retry.base-delay must be positive"),
+                    t.getMessage().contains("quarkus.outbox.retry.base-delay must be positive"),
                     "Unexpected failure: " + t));
 
     @Test
     void unreachableIfStartupFailedAsExpected() {
-        fail("Application should have failed to start due to invalid outbox.retry.base-delay");
+        fail("Application should have failed to start due to invalid quarkus.outbox.retry.base-delay");
     }
 }

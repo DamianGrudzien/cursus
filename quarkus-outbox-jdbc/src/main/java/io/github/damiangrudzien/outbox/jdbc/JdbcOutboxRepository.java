@@ -96,18 +96,18 @@ import java.util.UUID;
  * </pre>
  * Also expressed as versioned Flyway/Liquibase scripts under
  * {@code quarkus-outbox-jdbc/src/main/resources/db}, for consumers who set
- * {@code outbox.jdbc.auto-create-table=false} and manage the schema themselves — see the note
+ * {@code quarkus.outbox.jdbc.auto-create-table=false} and manage the schema themselves — see the note
  * on {@code OutboxSql.CREATE_TABLE_SQL} before changing this DDL.
  *
  * <h2>Configuration</h2>
  * <pre>
- * outbox.jdbc.auto-create-table=true
- * outbox.jdbc.lease-duration-seconds=30
+ * quarkus.outbox.jdbc.auto-create-table=true
+ * quarkus.outbox.jdbc.lease-duration=30
  * </pre>
  */
 @Slf4j
 @ApplicationScoped
-@IfBuildProperty(name = "outbox.repository.type", stringValue = "jdbc", enableIfMissing = true)
+@IfBuildProperty(name = "quarkus.outbox.repository.type", stringValue = "jdbc", enableIfMissing = true)
 public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecoverable, StaleLockRelease, OutboxStatsProvider {
 
     // -------------------------------------------------------------------------
@@ -116,7 +116,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
 
     private final String instanceId = UUID.randomUUID().toString();
 
-    private final int leaseDurationSeconds;
+    private final Duration leaseDuration;
 
     // Timestamp columns are TIMESTAMPTZ on PostgreSQL but timezone-naive DATETIME(3) on MySQL/
     // MariaDB (and naive TIMESTAMP(3) in tables auto-created by older versions until they're
@@ -149,7 +149,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     private final AgroalDataSource dataSource;
     private final OutboxHeadersSerializer headersSerializer;
 
-    // Chosen once at construction from outbox.ordering.dead-blocks-aggregate rather than branched
+    // Chosen once at construction from quarkus.outbox.ordering.dead-blocks-aggregate rather than branched
     // per query: the config value can't change at runtime, so there's no reason to re-decide it
     // on every claim. See OutboxSql.LOCK_PENDING_SQL_DEAD_BLOCKS/DEAD_ALLOWS for what these pick between.
     private final String lockPendingSql;
@@ -168,10 +168,11 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     @Inject
     public JdbcOutboxRepository(AgroalDataSource dataSource,
                                 OutboxHeadersSerializer headersSerializer,
-                                OutboxConfig config) {
+                                OutboxConfig config,
+                                OutboxJdbcConfig jdbcConfig) {
         this.dataSource = dataSource;
         this.headersSerializer = headersSerializer;
-        this.leaseDurationSeconds = config.jdbc().leaseDurationSeconds();
+        this.leaseDuration = jdbcConfig.leaseDuration();
 
         boolean deadBlocksAggregate = config.ordering().deadBlocksAggregate();
         this.lockPendingSql = deadBlocksAggregate
@@ -283,7 +284,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         if (batchSize <= 0) return List.of();
 
         List<String> claimedIds = new ArrayList<>();
-        Timestamp leaseExpiry = Timestamp.from(Instant.now().plusSeconds(leaseDurationSeconds));
+        Timestamp leaseExpiry = Timestamp.from(Instant.now().plus(leaseDuration));
 
         try (Connection conn = dataSource.getConnection()) {
             boolean pg = isPostgres(conn);
@@ -517,7 +518,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
      * <p>
      * Not part of {@link OutboxRepository} — this is an operator-recovery affordance specific to
      * this JDBC implementation, meant to replace hand-written SQL (see the README's "Manually
-     * retrying a DEAD event" section). With {@code outbox.ordering.dead-blocks-aggregate=true}
+     * retrying a DEAD event" section). With {@code quarkus.outbox.ordering.dead-blocks-aggregate=true}
      * (the default), the DEAD row was already blocking every later PENDING event of the same
      * aggregate, so requeuing it here can never reorder it behind them the way a raw
      * {@code UPDATE ... SET status='PENDING'} that skips clearing {@code retry_count}/
@@ -615,19 +616,19 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     }
 
     @Override
-    public int deletePublishedOlderThan(int olderThanDays, int batchSize) {
-        return deleteOlderThan(OutboxSql.DELETE_PUBLISHED_BATCH_SQL, olderThanDays, batchSize,
+    public int deletePublishedOlderThan(Duration olderThan, int batchSize) {
+        return deleteOlderThan(OutboxSql.DELETE_PUBLISHED_BATCH_SQL, olderThan, batchSize,
                 "Failed to delete published outbox events");
     }
 
     @Override
-    public int deleteDeadOlderThan(int olderThanDays, int batchSize) {
-        return deleteOlderThan(OutboxSql.DELETE_DEAD_BATCH_SQL, olderThanDays, batchSize,
+    public int deleteDeadOlderThan(Duration olderThan, int batchSize) {
+        return deleteOlderThan(OutboxSql.DELETE_DEAD_BATCH_SQL, olderThan, batchSize,
                 "Failed to delete dead outbox events");
     }
 
-    private int deleteOlderThan(String sql, int olderThanDays, int batchSize, String errorMessage) {
-        Instant cutoff = Instant.now().minusSeconds((long) olderThanDays * 86400);
+    private int deleteOlderThan(String sql, Duration olderThan, int batchSize, String errorMessage) {
+        Instant cutoff = Instant.now().minus(olderThan);
         return executeUpdate(sql, errorMessage, ps -> {
             ps.setTimestamp(1, Timestamp.from(cutoff), utcCalendar());
             ps.setInt(2, batchSize);
@@ -862,7 +863,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         if (batchSize <= 0) return List.of();
 
         List<String> claimedIds = new ArrayList<>();
-        Timestamp leaseExpiry = Timestamp.from(Instant.now().plusSeconds(leaseDurationSeconds));
+        Timestamp leaseExpiry = Timestamp.from(Instant.now().plus(leaseDuration));
 
         try (Connection conn = dataSource.getConnection()) {
 

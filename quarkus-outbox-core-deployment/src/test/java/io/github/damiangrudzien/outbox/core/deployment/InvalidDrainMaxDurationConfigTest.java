@@ -14,13 +14,13 @@ public class InvalidDrainMaxDurationConfigTest {
     @RegisterExtension
     static final QuarkusUnitTest test = new QuarkusUnitTest()
             .setArchiveProducer(() -> ShrinkWrap.create(JavaArchive.class))
-            .overrideConfigKey("outbox.polling.drain-max-duration", "-PT1S")
+            .overrideConfigKey("quarkus.outbox.polling.drain-max-duration", "-PT1S")
             .assertException(t -> assertTrue(
-                    t.getMessage().contains("outbox.polling.drain-max-duration must not be negative"),
+                    t.getMessage().contains("quarkus.outbox.polling.drain-max-duration must not be negative"),
                     "Unexpected failure: " + t));
 
     @Test
     void unreachableIfStartupFailedAsExpected() {
-        fail("Application should have failed to start due to invalid outbox.polling.drain-max-duration");
+        fail("Application should have failed to start due to invalid quarkus.outbox.polling.drain-max-duration");
     }
 }

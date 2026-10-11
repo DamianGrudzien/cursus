@@ -8,7 +8,7 @@ import java.time.Instant;
 /**
  * CDI event fired by {@link io.github.damiangrudzien.outbox.core.service.OutboxProcessor}
  * whenever an {@link OutboxEvent} is marked as {@code DEAD} (exceeded {@code
- * outbox.retry.max-attempts}).
+ * quarkus.outbox.retry.max-attempts}).
  * <p>
  * Fired via {@code Event.fireAsync()}, not {@code fire()} — plain {@code @Observes} handlers do
  * <b>not</b> receive it; only {@code @ObservesAsync} handlers do. This is deliberate: it lets

@@ -7,7 +7,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 /**
  * This module has no publisher module on its classpath, but {@code OutboxProcessor} needs an
  * {@link OutboxEventPublisher} bean to exist. The processor's jobs are disabled here
- * ({@code outbox.enabled=false}), so this is never actually called.
+ * ({@code quarkus.outbox.enabled=false}), so this is never actually called.
  */
 @ApplicationScoped
 public class NoopOutboxEventPublisher implements OutboxEventPublisher {

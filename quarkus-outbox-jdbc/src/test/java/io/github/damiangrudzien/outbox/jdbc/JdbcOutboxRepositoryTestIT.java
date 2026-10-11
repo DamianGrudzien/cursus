@@ -48,6 +48,9 @@ class JdbcOutboxRepositoryTestIT {
     private OutboxConfig outboxConfig;
 
     @Inject
+    private OutboxJdbcConfig jdbcConfig;
+
+    @Inject
     private OutboxHeadersSerializer headersSerializer;
 
     @BeforeEach
@@ -171,8 +174,8 @@ class JdbcOutboxRepositoryTestIT {
     @Test
     void givenTwoInstancesRaceOnALease_whenStaleInstanceUpdatesAfterAnotherInstanceReclaimedTheRow_thenTheStaleUpdateIsRejected()
             throws SQLException {
-        JdbcOutboxRepository repoA = new JdbcOutboxRepository(dataSource, headersSerializer, outboxConfig);
-        JdbcOutboxRepository repoB = new JdbcOutboxRepository(dataSource, headersSerializer, outboxConfig);
+        JdbcOutboxRepository repoA = new JdbcOutboxRepository(dataSource, headersSerializer, outboxConfig, jdbcConfig);
+        JdbcOutboxRepository repoB = new JdbcOutboxRepository(dataSource, headersSerializer, outboxConfig, jdbcConfig);
 
         OutboxEvent seed = buildPendingEvent("RACE", UUID.randomUUID().toString(), Instant.now());
         repoA.save(seed);
@@ -771,13 +774,13 @@ class JdbcOutboxRepositoryTestIT {
             jdbcOutboxRepository.update(event);
         }
 
-        // olderThanDays = -1: cutoff is a day in the future, so every row published "just now"
+        // olderThan = -1 day: the cutoff is a day in the future, so every row published "just now"
         // in this test is unambiguously older than it, regardless of clock resolution.
-        Assertions.assertEquals(2, jdbcOutboxRepository.deletePublishedOlderThan(-1, 2));
-        Assertions.assertEquals(2, jdbcOutboxRepository.deletePublishedOlderThan(-1, 2));
-        Assertions.assertEquals(1, jdbcOutboxRepository.deletePublishedOlderThan(-1, 2),
+        Assertions.assertEquals(2, jdbcOutboxRepository.deletePublishedOlderThan(Duration.ofDays(-1), 2));
+        Assertions.assertEquals(2, jdbcOutboxRepository.deletePublishedOlderThan(Duration.ofDays(-1), 2));
+        Assertions.assertEquals(1, jdbcOutboxRepository.deletePublishedOlderThan(Duration.ofDays(-1), 2),
                 "5 rows over batches of 2 must leave exactly 1 for the third call");
-        Assertions.assertEquals(0, jdbcOutboxRepository.deletePublishedOlderThan(-1, 2),
+        Assertions.assertEquals(0, jdbcOutboxRepository.deletePublishedOlderThan(Duration.ofDays(-1), 2),
                 "no eligible rows must remain after all batches");
     }
 
@@ -824,7 +827,7 @@ class JdbcOutboxRepositoryTestIT {
      * Core regression coverage for the fixed default: before this fix, DEAD never appeared in the
      * claim queries' {@code NOT EXISTS} status list, so a later PENDING event of the same
      * aggregate as a DEAD sibling would be claimed and published — silently skipping the DEAD
-     * event's place in the aggregate's history. With {@code outbox.ordering.dead-blocks-aggregate}
+     * event's place in the aggregate's history. With {@code quarkus.outbox.ordering.dead-blocks-aggregate}
      * defaulting to {@code true}, that gap can no longer happen: the aggregate stays blocked until
      * an operator resolves the DEAD event (here, via {@link JdbcOutboxRepository#requeueDeadEvent}).
      */
@@ -864,10 +867,10 @@ class JdbcOutboxRepositoryTestIT {
             throws SQLException {
         SmallRyeConfig nonBlockingSmallRyeConfig = new SmallRyeConfigBuilder()
                 .withMapping(OutboxConfig.class)
-                .withDefaultValue("outbox.ordering.dead-blocks-aggregate", "false")
+                .withDefaultValue("quarkus.outbox.ordering.dead-blocks-aggregate", "false")
                 .build();
         OutboxConfig nonBlockingConfig = nonBlockingSmallRyeConfig.getConfigMapping(OutboxConfig.class);
-        JdbcOutboxRepository nonBlockingRepo = new JdbcOutboxRepository(dataSource, headersSerializer, nonBlockingConfig);
+        JdbcOutboxRepository nonBlockingRepo = new JdbcOutboxRepository(dataSource, headersSerializer, nonBlockingConfig, jdbcConfig);
 
         String aggregateId = UUID.randomUUID().toString();
         OutboxEvent oldEvent = buildPendingEvent("OLD-DEAD-2", aggregateId, Instant.now().minusSeconds(60));

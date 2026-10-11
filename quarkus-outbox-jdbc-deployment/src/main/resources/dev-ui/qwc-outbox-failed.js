@@ -7,7 +7,7 @@ import '@vaadin/button';
 /**
  * FAILED events (soonest-due-for-retry first, without payloads) — read-only triage, no
  * requeue action: the next polling cycle already retries these on its own
- * (outbox.retry.base-delay), unlike DEAD events which need an operator to act.
+ * (quarkus.outbox.retry.base-delay), unlike DEAD events which need an operator to act.
  */
 export class QwcOutboxFailed extends LitElement {
 

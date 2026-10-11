@@ -4,8 +4,8 @@ package io.github.damiangrudzien.outbox.core.spi;
  * Optional SPI implemented by repositories that can cheaply report backlog statistics.
  * <p>
  * {@code OutboxProcessor} looks this up via CDI {@code Instance<OutboxStatsProvider>} and calls
- * {@link #currentBacklogStats()} on its own schedule ({@code outbox.metrics.stats-interval},
- * default 30s — deliberately decoupled from {@code outbox.polling.interval}, since this is a
+ * {@link #currentBacklogStats()} on its own schedule ({@code quarkus.outbox.metrics.stats-interval},
+ * default 30s — deliberately decoupled from {@code quarkus.outbox.polling.interval}, since this is a
  * `GROUP BY` scan of the table and doesn't need to run on every claim cycle) to refresh the
  * {@code outbox.backlog.*} gauges exposed by {@code OutboxMetrics}. If no bean satisfies it, the
  * refresh is a no-op rather than an error, since not every storage backend can answer this

@@ -20,10 +20,12 @@ import io.quarkus.deployment.builditem.ServiceStartBuildItem;
 import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
 
+import java.time.Duration;
+
 /**
  * Build-time steps for the {@code quarkus-outbox-jdbc} extension: registering the
  * {@link FeatureBuildItem}, announcing {@code "jdbc"} as a recognized {@code
- * outbox.repository.type} value (see {@link OutboxStorageBuildItem}), exposing
+ * quarkus.outbox.repository.type} value (see {@link OutboxStorageBuildItem}), exposing
  * {@code JdbcOutboxRepository} to ArC, guaranteeing table creation completes before
  * {@code StartupEvent} fires, validating JDBC-specific {@code OutboxConfig} at build time, and —
  * in dev mode — the Dev UI card.
@@ -41,7 +43,7 @@ public class QuarkusJdbcBuildSteps {
     }
 
     /**
-     * Announces {@code "jdbc"} as a recognized {@code outbox.repository.type} value — see
+     * Announces {@code "jdbc"} as a recognized {@code quarkus.outbox.repository.type} value — see
      * {@code QuarkusCoreBuildSteps.validateRepositoryType}, which collects one of these from
      * every storage module on the classpath instead of each one hardcoding its own check
      * against a literal name.
@@ -56,7 +58,7 @@ public class QuarkusJdbcBuildSteps {
      * for the same reason as {@code quarkus-outbox-core}'s beans: this module also ships without
      * its own Jandex index, so ArC needs to be told about the class explicitly instead of
      * discovering it by scanning. This does not override the class's own
-     * {@code @IfBuildProperty(name = "outbox.repository.type", ...)} guard — that conditional
+     * {@code @IfBuildProperty(name = "quarkus.outbox.repository.type", ...)} guard — that conditional
      * activation still applies on top of this registration. Must run before {@link
      * #initOutboxTable} can resolve the bean, which it does implicitly by consuming a
      * {@link BeanContainerBuildItem} that Quarkus's ArC processing only produces once all
@@ -117,7 +119,7 @@ public class QuarkusJdbcBuildSteps {
     /**
      * JDBC-specific {@code OutboxConfig} sanity checks — see
      * {@code QuarkusCoreBuildSteps.validateOutboxConfig} for the storage-agnostic ones and
-     * {@code validateRepositoryType} for the {@code outbox.repository.type} selector itself.
+     * {@code validateRepositoryType} for the {@code quarkus.outbox.repository.type} selector itself.
      * Read via plain MicroProfile Config rather than injecting {@code OutboxConfig} directly,
      * since it's a runtime-phase mapping; this is a best-effort check against whatever config
      * sources are visible at build time.
@@ -127,11 +129,11 @@ public class QuarkusJdbcBuildSteps {
     public void validateJdbcConfig() {
         Config config = ConfigProvider.getConfig();
 
-        long leaseDurationSeconds = config.getOptionalValue("outbox.jdbc.lease-duration-seconds", Long.class)
-                .orElse(30L);
-        long publishTimeoutSeconds = config.getOptionalValue("outbox.publish.timeout-seconds", Long.class)
-                .orElse(10L);
+        Duration leaseDuration = config.getOptionalValue("quarkus.outbox.jdbc.lease-duration", Duration.class)
+                .orElse(Duration.ofSeconds(30));
+        Duration publishTimeout = config.getOptionalValue("quarkus.outbox.publish.timeout", Duration.class)
+                .orElse(Duration.ofSeconds(10));
 
-        JdbcConfigRules.checkLeaseLongerThanPublishTimeout(leaseDurationSeconds, publishTimeoutSeconds);
+        JdbcConfigRules.checkLeaseLongerThanPublishTimeout(leaseDuration, publishTimeout);
     }
 }

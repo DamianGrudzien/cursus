@@ -35,13 +35,16 @@ class MongoOutboxRepositoryTestIT {
     @Inject
     OutboxConfig config;
 
+    @Inject
+    OutboxMongodbConfig mongoConfig;
+
     @ConfigProperty(name = "quarkus.mongodb.database", defaultValue = "outbox")
     String databaseName;
 
     @AfterEach
     void afterEach() {
-        mongoClient.getDatabase(databaseName).getCollection(config.mongodb().collectionName()).drop();
-        mongoClient.getDatabase(databaseName).getCollection(config.mongodb().collectionName() + "_counters").drop();
+        mongoClient.getDatabase(databaseName).getCollection(mongoConfig.collectionName()).drop();
+        mongoClient.getDatabase(databaseName).getCollection(mongoConfig.collectionName() + "_counters").drop();
     }
 
     private OutboxEvent pendingEvent(String aggregateId) {
@@ -100,8 +103,8 @@ class MongoOutboxRepositoryTestIT {
 
     @Test
     void givenTwoRepositoryInstancesRacingToClaimTheSameAggregate_thenOnlyOneSucceeds() {
-        MongoOutboxRepository repoA = new MongoOutboxRepository(mongoClient, config, databaseName);
-        MongoOutboxRepository repoB = new MongoOutboxRepository(mongoClient, config, databaseName);
+        MongoOutboxRepository repoA = new MongoOutboxRepository(mongoClient, config, mongoConfig, databaseName);
+        MongoOutboxRepository repoB = new MongoOutboxRepository(mongoClient, config, mongoConfig, databaseName);
 
         String aggregateId = UUID.randomUUID().toString();
         save(pendingEvent(aggregateId));
@@ -158,7 +161,7 @@ class MongoOutboxRepositoryTestIT {
         repository.findPendingEvents(10); // claims it, sets a lease ~30s in the future
 
         // Directly expire the lease in the DB to simulate time passing / a crash.
-        mongoClient.getDatabase(databaseName).getCollection(config.mongodb().collectionName())
+        mongoClient.getDatabase(databaseName).getCollection(mongoConfig.collectionName())
                 .updateMany(com.mongodb.client.model.Filters.eq("status", "PROCESSING"),
                         com.mongodb.client.model.Updates.set("lockedUntil",
                                 java.util.Date.from(Instant.now().minusSeconds(60))));
@@ -171,7 +174,7 @@ class MongoOutboxRepositoryTestIT {
 
     @Test
     void givenInFlightLease_whenReleasingOnShutdown_thenEventIsResetToPendingImmediately() {
-        MongoOutboxRepository repo = new MongoOutboxRepository(mongoClient, config, databaseName);
+        MongoOutboxRepository repo = new MongoOutboxRepository(mongoClient, config, mongoConfig, databaseName);
         save(pendingEvent(UUID.randomUUID().toString()));
         repo.findPendingEvents(10); // leases not yet expired
 
@@ -192,13 +195,13 @@ class MongoOutboxRepositoryTestIT {
             repository.update(toPublish);
         }
         // Force publishedAt into the past so every row is eligible for cleanup.
-        mongoClient.getDatabase(databaseName).getCollection(config.mongodb().collectionName())
+        mongoClient.getDatabase(databaseName).getCollection(mongoConfig.collectionName())
                 .updateMany(com.mongodb.client.model.Filters.eq("status", "PUBLISHED"),
                         com.mongodb.client.model.Updates.set("publishedAt",
                                 java.util.Date.from(Instant.now().minusSeconds(3600 * 24 * 30))));
 
-        int firstBatch = repository.deletePublishedOlderThan(7, 3);
-        int secondBatch = repository.deletePublishedOlderThan(7, 3);
+        int firstBatch = repository.deletePublishedOlderThan(Duration.ofDays(7), 3);
+        int secondBatch = repository.deletePublishedOlderThan(Duration.ofDays(7), 3);
 
         Assertions.assertEquals(3, firstBatch);
         Assertions.assertEquals(2, secondBatch);

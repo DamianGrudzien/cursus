@@ -115,7 +115,7 @@ class OutboxProcessorTest {
         event.markFailed("boom", Duration.ZERO);
         event.markFailed("boom", Duration.ZERO);
         event.markFailed("boom", Duration.ZERO);
-        // retryCount is now 4; default outbox.retry.max-attempts is 5, so one more failure kills it.
+        // retryCount is now 4; default quarkus.outbox.retry.max-attempts is 5, so one more failure kills it.
         repository.save(event);
         publisher.setMode(OutboxEventPublisherMock.Mode.FAIL_SYNC);
 
@@ -130,7 +130,7 @@ class OutboxProcessorTest {
     }
 
     /**
-     * With {@code outbox.retry.enabled=false}, {@code OutboxProcessor} never claims {@code FAILED}
+     * With {@code quarkus.outbox.retry.enabled=false}, {@code OutboxProcessor} never claims {@code FAILED}
      * events for another attempt (see {@code OutboxConfig.Retry.enabled()}'s Javadoc) — leaving a
      * failed event in {@code FAILED} would mean it's stuck forever with no automatic retry, no
      * DEAD monitoring, and (with the default {@code dead-blocks-aggregate} ordering) its aggregate
@@ -140,7 +140,7 @@ class OutboxProcessorTest {
     void givenRetryDisabled_whenPublishFails_thenEventGoesStraightToDeadInsteadOfStuckFailed() {
         SmallRyeConfig retryDisabledConfig = new SmallRyeConfigBuilder()
                 .withMapping(OutboxConfig.class)
-                .withDefaultValue("outbox.retry.enabled", "false")
+                .withDefaultValue("quarkus.outbox.retry.enabled", "false")
                 .build();
         OutboxConfig configWithRetryDisabled = retryDisabledConfig.getConfigMapping(OutboxConfig.class);
 
@@ -182,7 +182,7 @@ class OutboxProcessorTest {
         event.markFailed("boom", Duration.ZERO);
         event.markFailed("boom", Duration.ZERO);
         event.markFailed("boom", Duration.ZERO);
-        // retryCount is now 4; default outbox.retry.max-attempts is 5, so one more failure kills it.
+        // retryCount is now 4; default quarkus.outbox.retry.max-attempts is 5, so one more failure kills it.
 
         OutboxRepositoryMock poisonedRepository = new OutboxRepositoryMock() {
             @Override
@@ -235,7 +235,7 @@ class OutboxProcessorTest {
     }
 
     // -------------------------------------------------------------------------
-    // Drain loop (outbox.polling.drain-max-duration)
+    // Drain loop (quarkus.outbox.polling.drain-max-duration)
     // -------------------------------------------------------------------------
 
     /**
@@ -264,7 +264,7 @@ class OutboxProcessorTest {
 
     @Test
     void givenDrainDisabled_whenProcessOutboxRuns_thenExactlyOneCycleRuns() {
-        config = configWith("outbox.polling.drain-max-duration", "PT0S");
+        config = configWith("quarkus.outbox.polling.drain-max-duration", "PT0S");
         OneEventPerClaimRepository cappedRepository = new OneEventPerClaimRepository();
         cappedRepository.save(OutboxRepositoryMock.pendingEvent("A"));
         cappedRepository.save(OutboxRepositoryMock.pendingEvent("B"));
@@ -296,7 +296,7 @@ class OutboxProcessorTest {
 
     @Test
     void givenEndlessBacklog_whenProcessOutboxRuns_thenDrainStopsAtItsTimeBudget() {
-        config = configWith("outbox.polling.drain-max-duration", "PT0.2S");
+        config = configWith("quarkus.outbox.polling.drain-max-duration", "PT0.2S");
         OutboxRepositoryMock endlessRepository = new OneEventPerClaimRepository() {
             @Override
             public List<OutboxEvent> findPendingEvents(int batchSize) {
@@ -376,12 +376,12 @@ class OutboxProcessorTest {
     }
 
     // -------------------------------------------------------------------------
-    // Chains (outbox.ordering.max-events-per-aggregate > 1)
+    // Chains (quarkus.outbox.ordering.max-events-per-aggregate > 1)
     // -------------------------------------------------------------------------
 
     @Test
     void givenChainsOfTwoAggregates_whenAllSucceed_thenEachChainIsPublishedInOrderOneEventPerRound() {
-        config = configWith("outbox.ordering.max-events-per-aggregate", "5");
+        config = configWith("quarkus.outbox.ordering.max-events-per-aggregate", "5");
         ChainRepository chainRepository = new ChainRepository();
         seedChain(chainRepository, "A", 3);
         seedChain(chainRepository, "B", 2);
@@ -405,7 +405,7 @@ class OutboxProcessorTest {
      */
     @Test
     void givenChainEventFails_thenEarlierArePublishedItIsFailedAndLaterAreReleasedNeverSent() {
-        config = configWith("outbox.ordering.max-events-per-aggregate", "5");
+        config = configWith("quarkus.outbox.ordering.max-events-per-aggregate", "5");
         ChainRepository chainRepository = new ChainRepository();
         seedChain(chainRepository, "A", 5);
         seedChain(chainRepository, "B", 3);
@@ -433,8 +433,8 @@ class OutboxProcessorTest {
     void givenChainEventGoesDead_thenItIsNotifiedAfterPersistingAndTheTailIsReleased() {
         config = new SmallRyeConfigBuilder()
                 .withMapping(OutboxConfig.class)
-                .withDefaultValue("outbox.ordering.max-events-per-aggregate", "5")
-                .withDefaultValue("outbox.retry.enabled", "false")
+                .withDefaultValue("quarkus.outbox.ordering.max-events-per-aggregate", "5")
+                .withDefaultValue("quarkus.outbox.retry.enabled", "false")
                 .build()
                 .getConfigMapping(OutboxConfig.class);
         ChainRepository chainRepository = new ChainRepository();
@@ -457,8 +457,8 @@ class OutboxProcessorTest {
     void givenChainEventTimesOut_thenItIsFailedAndTheTailIsReleased() {
         config = new SmallRyeConfigBuilder()
                 .withMapping(OutboxConfig.class)
-                .withDefaultValue("outbox.ordering.max-events-per-aggregate", "5")
-                .withDefaultValue("outbox.publish.timeout-seconds", "1")
+                .withDefaultValue("quarkus.outbox.ordering.max-events-per-aggregate", "5")
+                .withDefaultValue("quarkus.outbox.publish.timeout", "PT1S")
                 .build()
                 .getConfigMapping(OutboxConfig.class);
         ChainRepository chainRepository = new ChainRepository();
@@ -476,7 +476,7 @@ class OutboxProcessorTest {
 
     @Test
     void givenShutdownStarted_whenChainIsClaimed_thenOnlyTheFirstRoundIsSkippedAndAllIsReleased() {
-        config = configWith("outbox.ordering.max-events-per-aggregate", "5");
+        config = configWith("quarkus.outbox.ordering.max-events-per-aggregate", "5");
         ChainRepository chainRepository = new ChainRepository();
         seedChain(chainRepository, "A", 3);
         RecordingPublisher recordingPublisher = new RecordingPublisher();
@@ -501,9 +501,9 @@ class OutboxProcessorTest {
     void givenOneAggregateFails_whenOthersStillPublish_thenDrainingContinuesForThem() {
         config = new SmallRyeConfigBuilder()
                 .withMapping(OutboxConfig.class)
-                .withDefaultValue("outbox.retry.enabled", "false")
+                .withDefaultValue("quarkus.outbox.retry.enabled", "false")
                 // One event per aggregate per claim, so B needs a cycle per event.
-                .withDefaultValue("outbox.ordering.max-events-per-aggregate", "1")
+                .withDefaultValue("quarkus.outbox.ordering.max-events-per-aggregate", "1")
                 .build()
                 .getConfigMapping(OutboxConfig.class);
         ChainRepository chainRepository = new ChainRepository();
@@ -525,7 +525,7 @@ class OutboxProcessorTest {
     /** A custom repository that doesn't override the chain claim still works (chains of one). */
     @Test
     void givenRepositoryWithoutChainSupport_whenChainsConfigured_thenItFallsBackToOnePerClaim() {
-        config = configWith("outbox.ordering.max-events-per-aggregate", "5");
+        config = configWith("quarkus.outbox.ordering.max-events-per-aggregate", "5");
         OneEventPerClaimRepository cappedRepository = new OneEventPerClaimRepository();
         seedChain(cappedRepository, "A", 3);
 
