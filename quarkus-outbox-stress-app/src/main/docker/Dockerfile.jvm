@@ -1,6 +1,7 @@
 # Built by scripts/stress.sh (or `docker compose build`) after
 # `mvn -pl quarkus-outbox-stress-app -am package -DskipTests` from the repository root.
-FROM eclipse-temurin:17-jre
+# Newest supported runtime; the library itself is compiled for Java 17 and CI covers 17 and 21.
+FROM eclipse-temurin:25-jre
 WORKDIR /app
 COPY target/quarkus-app/lib/ /app/lib/
 COPY target/quarkus-app/*.jar /app/
