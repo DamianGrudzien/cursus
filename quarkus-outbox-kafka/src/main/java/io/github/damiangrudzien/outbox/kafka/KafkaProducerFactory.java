@@ -20,7 +20,8 @@ import java.util.concurrent.TimeUnit;
  * <p>
  * Configuration properties (prefix: {@code outbox.kafka.producer}):
  * <pre>
- * outbox.kafka.producer.bootstrap-servers=localhost:9092
+ * # default: ${kafka.bootstrap.servers:localhost:9092}
+ * outbox.kafka.producer.bootstrap-servers=broker:9092
  * outbox.kafka.producer.acks=all
  * outbox.kafka.producer.linger-ms=5
  * outbox.kafka.producer.enable-idempotence=true

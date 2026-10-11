@@ -6,16 +6,16 @@ import org.testcontainers.kafka.KafkaContainer;
 import java.util.Map;
 
 /**
- * Starts a real Kafka broker for {@link EndToEndOutboxKafkaIT}, and points this library's own
- * {@code outbox.kafka.producer.bootstrap-servers} at it directly.
+ * Starts a real Kafka broker for {@link EndToEndOutboxKafkaIT} and {@link PackagedEndToEndIT}, and
+ * publishes its address under Quarkus's standard {@code kafka.bootstrap.servers} — the same key
+ * Kafka Dev Services uses. The library's own {@code outbox.kafka.producer.bootstrap-servers} is
+ * deliberately left unset, so these tests also cover its {@code ${kafka.bootstrap.servers:...}}
+ * default. Kafka Dev Services is disabled for tests in this module's application.properties: test
+ * resources start after Dev Services, so it would otherwise start a second, unused broker.
  * <p>
- * Not Quarkus's built-in Kafka Dev Services: Dev Services publishes the broker address under the
- * standard {@code kafka.bootstrap.servers} property (for SmallRye Reactive Messaging/`@Channel`
- * consumers), but {@link io.github.damiangrudzien.outbox.kafka.KafkaProducerFactory} reads its
- * own separate {@code outbox.kafka.producer.bootstrap-servers} property — Dev Services has no
- * reason to also populate that custom key, so relying on it would leave the producer pointed at
- * its {@code localhost:9092} default. A manually-managed Testcontainer sidesteps that mismatch by
- * setting the property this library actually reads.
+ * Not Kafka Dev Services itself: {@link PackagedEndToEndIT} is a {@code @QuarkusIntegrationTest},
+ * which can't inject config from the application under test, so the test side needs the broker
+ * address from {@link #bootstrapServers()}.
  */
 public class QuarkusTestResKafka implements QuarkusTestResourceLifecycleManager {
 
@@ -34,7 +34,7 @@ public class QuarkusTestResKafka implements QuarkusTestResourceLifecycleManager 
         kafkaContainer = new KafkaContainer("apache/kafka:3.8.0");
         kafkaContainer.start();
         bootstrapServers = kafkaContainer.getBootstrapServers();
-        return Map.of("outbox.kafka.producer.bootstrap-servers", bootstrapServers);
+        return Map.of("kafka.bootstrap.servers", bootstrapServers);
     }
 
     @Override

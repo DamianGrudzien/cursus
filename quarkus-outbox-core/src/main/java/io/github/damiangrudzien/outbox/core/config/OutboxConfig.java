@@ -383,9 +383,13 @@ public interface OutboxConfig {
 
         interface Producer {
             /**
-             * Default: {@code localhost:9092}
+             * Defaults to Quarkus's standard {@code kafka.bootstrap.servers}, so the broker Kafka
+             * Dev Services starts in dev and test mode (which publishes its address under that
+             * key) is picked up without extra configuration; {@code localhost:9092} if that isn't
+             * set either.
+             * Default: {@code ${kafka.bootstrap.servers:localhost:9092}}
              */
-            @WithDefault("localhost:9092")
+            @WithDefault("${kafka.bootstrap.servers:localhost:9092}")
             @WithName("bootstrap-servers")
             String bootstrapServers();
 
