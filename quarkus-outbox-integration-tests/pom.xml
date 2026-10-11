@@ -14,6 +14,12 @@
     <packaging>jar</packaging>
     <name>Quarkus Outbox - Integration Tests</name>
 
+    <!-- Test-only module: never installed or published to Maven Central. -->
+    <properties>
+        <maven.deploy.skip>true</maven.deploy.skip>
+        <maven.install.skip>true</maven.install.skip>
+    </properties>
+
     <!--
         An external consumer, with no Jandex of its own - verifies that BOTH modules (JDBC
         storage + Kafka publisher), just like in a real deployment, wire up together through

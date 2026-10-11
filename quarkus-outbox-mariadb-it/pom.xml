@@ -14,6 +14,12 @@
     <packaging>jar</packaging>
     <name>Quarkus Outbox - MariaDB Integration Tests</name>
 
+    <!-- Test-only module: never installed or published to Maven Central. -->
+    <properties>
+        <maven.deploy.skip>true</maven.deploy.skip>
+        <maven.install.skip>true</maven.install.skip>
+    </properties>
+
     <!--
         The MySQL integration tests (quarkus-outbox-mysql-it's test sources, added below) run
         against MariaDB 11.4 with the MariaDB JDBC driver (quarkus.datasource.db-kind=mariadb). A
