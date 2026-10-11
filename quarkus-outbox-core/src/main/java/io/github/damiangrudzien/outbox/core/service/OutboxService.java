@@ -1,7 +1,6 @@
 package io.github.damiangrudzien.outbox.core.service;
 
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
-import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
 import io.github.damiangrudzien.outbox.core.spi.OutboxPayloadTransformer;
 import io.github.damiangrudzien.outbox.core.spi.OutboxRepository;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -77,59 +76,10 @@ public class OutboxService {
      */
     @Transactional(Transactional.TxType.MANDATORY)
     public void publish(OutboxEvent event) {
-        validate(event);
+        OutboxEventPreparer.validate(event);
         log.debug("Saving outbox event: type={}, aggregateType={}, aggregateId={}",
                 event.getEventType(), event.getAggregateType(), event.getAggregateId());
-        repository.save(encode(event));
+        repository.save(OutboxEventPreparer.encode(event, payloadTransformer));
         log.debug("Outbox event saved: id={}, type={}", event.getId(), event.getEventType());
-    }
-
-    // Applies the optional OutboxPayloadTransformer (e.g. encryption at rest) to a copy, after
-    // validation has checked the plaintext payload. The caller's own event object is untouched.
-    private OutboxEvent encode(OutboxEvent event) {
-        if (payloadTransformer.isUnsatisfied()) return event;
-
-        String encoded = payloadTransformer.get().encode(event);
-        if (encoded == null || encoded.isBlank()) {
-            throw new IllegalStateException("OutboxPayloadTransformer.encode() returned a null or blank payload "
-                    + "for event " + event.getId() + " (type " + event.getEventType() + ")");
-        }
-        return event.withPayload(encoded);
-    }
-
-    /**
-     * Fails fast on a required-but-blank field, rather than letting an incomplete event reach
-     * the storage layer and surface as an opaque {@code SQLException} from a {@code NOT NULL}
-     * column violation, far from where the mistake was actually made. Also fails fast on a
-     * caller-supplied {@code status}/{@code retryCount}/{@code publishedAt} that isn't the
-     * builder's own default: {@link OutboxEvent}'s generated builder exposes every field, but
-     * only {@code OutboxProcessor}'s {@code markPublished}/{@code markFailed}/{@code markDead}
-     * are supposed to ever set these — a caller passing e.g. {@code status(PUBLISHED)} would
-     * silently persist a row claiming delivery that never happened.
-     */
-    private void validate(OutboxEvent event) {
-        requireNonBlank(event.getEventType(), "eventType");
-        requireNonBlank(event.getAggregateType(), "aggregateType");
-        requireNonBlank(event.getAggregateId(), "aggregateId");
-        requireNonBlank(event.getPayload(), "payload");
-
-        if (event.getStatus() != OutboxEventStatus.PENDING) {
-            throw new IllegalArgumentException(
-                    "OutboxEvent.status must be PENDING when published, but was: " + event.getStatus()
-                            + " — only OutboxProcessor's mark*() methods are meant to change it");
-        }
-        if (event.getRetryCount() != 0) {
-            throw new IllegalArgumentException(
-                    "OutboxEvent.retryCount must be 0 when published, but was: " + event.getRetryCount());
-        }
-        if (event.getPublishedAt() != null) {
-            throw new IllegalArgumentException("OutboxEvent.publishedAt must be null when published");
-        }
-    }
-
-    private void requireNonBlank(String value, String fieldName) {
-        if (value == null || value.isBlank()) {
-            throw new IllegalArgumentException("OutboxEvent." + fieldName + " must not be null or blank");
-        }
     }
 }

@@ -21,6 +21,7 @@ import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
 
 import java.time.Duration;
+import java.util.List;
 
 /**
  * Build-time steps that turn {@code quarkus-outbox-core} into a proper Quarkus extension:
@@ -126,6 +127,43 @@ public class QuarkusCoreBuildSteps {
                                                              BeanContainerBuildItem beanContainer) {
         recorder.validate(beanContainer.getValue());
         return new ServiceStartBuildItem("outbox-config-validation");
+    }
+
+    /**
+     * Validates {@code outbox.repository.type} against whichever storage modules actually
+     * announced themselves via {@link OutboxStorageBuildItem} — avoids every storage module
+     * hardcoding its own check against a literal name, which couldn't scale to a second storage
+     * module without the two depending on each other.
+     * <p>
+     * Declaring the {@code List<OutboxStorageBuildItem>} parameter is enough for Quarkus to defer
+     * this step until every producer across the augmentation classpath (every storage module's
+     * own deployment steps) has run — no explicit ordering annotation needed for a
+     * {@code MultiBuildItem}.
+     * <p>
+     * Skips validation entirely when the list is empty: that happens in a deployment-module-only
+     * test context with no storage module on the classpath at all (e.g. this module's own
+     * {@code InvalidBatchSizeConfigTest}-style tests), where there is nothing to validate against
+     * and nothing will actually activate via {@code @IfBuildProperty} anyway — not a real app
+     * missing a storage module, which would instead fail later at CDI injection of
+     * {@code OutboxRepository} into {@code OutboxService}.
+     */
+    @BuildStep
+    @Produce(ServiceStartBuildItem.class)
+    public void validateRepositoryType(List<OutboxStorageBuildItem> storageModules) {
+        if (storageModules.isEmpty()) {
+            return;
+        }
+
+        Config config = ConfigProvider.getConfig();
+        String repositoryType = config.getOptionalValue("outbox.repository.type", String.class).orElse("jdbc");
+
+        List<String> available = storageModules.stream().map(OutboxStorageBuildItem::getName).toList();
+        if (!available.contains(repositoryType)) {
+            throw new IllegalStateException("outbox.repository.type=" + repositoryType
+                    + " is not provided by any storage module on the classpath (available: "
+                    + String.join(", ", available) + "). Add the matching "
+                    + "storage module, or fix the property.");
+        }
     }
 
     private static Duration duration(Config config, String key, Duration defaultValue) {

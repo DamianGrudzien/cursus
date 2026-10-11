@@ -1,5 +1,6 @@
 package io.github.damiangrudzien.outbox.jdbc.deployment;
 
+import io.github.damiangrudzien.outbox.core.deployment.OutboxStorageBuildItem;
 import io.github.damiangrudzien.outbox.jdbc.JdbcConfigRules;
 import io.github.damiangrudzien.outbox.jdbc.JdbcOutboxRecorder;
 import io.github.damiangrudzien.outbox.jdbc.JdbcOutboxRepository;
@@ -21,10 +22,11 @@ import org.eclipse.microprofile.config.ConfigProvider;
 
 /**
  * Build-time steps for the {@code quarkus-outbox-jdbc} extension: registering the
- * {@link FeatureBuildItem}, exposing {@code JdbcOutboxRepository} to ArC, guaranteeing table
- * creation completes before {@code StartupEvent} fires, and validating JDBC-specific
- * {@code OutboxConfig} (including the build-time {@code outbox.repository.type} storage
- * selector) at build time, and — in dev mode — the Dev UI card.
+ * {@link FeatureBuildItem}, announcing {@code "jdbc"} as a recognized {@code
+ * outbox.repository.type} value (see {@link OutboxStorageBuildItem}), exposing
+ * {@code JdbcOutboxRepository} to ArC, guaranteeing table creation completes before
+ * {@code StartupEvent} fires, validating JDBC-specific {@code OutboxConfig} at build time, and —
+ * in dev mode — the Dev UI card.
  */
 public class QuarkusJdbcBuildSteps {
 
@@ -36,6 +38,17 @@ public class QuarkusJdbcBuildSteps {
     @BuildStep
     public FeatureBuildItem buildSteps() {
         return new FeatureBuildItem("dgq-jdbc-outbox");
+    }
+
+    /**
+     * Announces {@code "jdbc"} as a recognized {@code outbox.repository.type} value — see
+     * {@code QuarkusCoreBuildSteps.validateRepositoryType}, which collects one of these from
+     * every storage module on the classpath instead of each one hardcoding its own check
+     * against a literal name.
+     */
+    @BuildStep
+    public OutboxStorageBuildItem announceStorageType() {
+        return new OutboxStorageBuildItem("jdbc");
     }
 
     /**
@@ -103,28 +116,16 @@ public class QuarkusJdbcBuildSteps {
 
     /**
      * JDBC-specific {@code OutboxConfig} sanity checks — see
-     * {@code QuarkusCoreBuildSteps.validateOutboxConfig} for the storage-agnostic ones. Read via
-     * plain MicroProfile Config rather than injecting {@code OutboxConfig} directly, since it's
-     * a runtime-phase mapping; this is a best-effort check against whatever config sources are
-     * visible at build time.
-     * <p>
-     * This is also where the {@code outbox.repository.type} build-time storage selector is
-     * enforced — today only {@code "jdbc"} (or the property being unset) is accepted. Since
-     * storage modules deliberately don't depend on each other, a second storage module would
-     * need to add its own equivalent check rather than extending this one.
+     * {@code QuarkusCoreBuildSteps.validateOutboxConfig} for the storage-agnostic ones and
+     * {@code validateRepositoryType} for the {@code outbox.repository.type} selector itself.
+     * Read via plain MicroProfile Config rather than injecting {@code OutboxConfig} directly,
+     * since it's a runtime-phase mapping; this is a best-effort check against whatever config
+     * sources are visible at build time.
      */
     @BuildStep
     @Produce(ServiceStartBuildItem.class)
     public void validateJdbcConfig() {
         Config config = ConfigProvider.getConfig();
-
-        String repositoryType = config.getOptionalValue("outbox.repository.type", String.class).orElse("jdbc");
-        if (!"jdbc".equals(repositoryType)) {
-            throw new IllegalStateException(
-                    "outbox.repository.type=" + repositoryType + ", but quarkus-outbox-jdbc-deployment only "
-                            + "recognizes 'jdbc'. Either remove the property (jdbc is the default), set it "
-                            + "to 'jdbc', or add the storage module that implements '" + repositoryType + "'.");
-        }
 
         long leaseDurationSeconds = config.getOptionalValue("outbox.jdbc.lease-duration-seconds", Long.class)
                 .orElse(30L);

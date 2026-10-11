@@ -16,9 +16,11 @@
         <module>quarkus-outbox-core</module>
         <module>quarkus-outbox-jdbc</module>
         <module>quarkus-outbox-kafka</module>
+        <module>quarkus-outbox-mongodb</module>
         <module>quarkus-outbox-core-deployment</module>
         <module>quarkus-outbox-jdbc-deployment</module>
         <module>quarkus-outbox-kafka-deployment</module>
+        <module>quarkus-outbox-mongodb-deployment</module>
         <module>quarkus-outbox-integration-tests</module>
         <module>quarkus-outbox-mysql-it</module>
         <module>quarkus-outbox-mariadb-it</module>
@@ -64,6 +66,11 @@
             <dependency>
                 <groupId>io.github.damiangrudzien</groupId>
                 <artifactId>quarkus-outbox-kafka</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.damiangrudzien</groupId>
+                <artifactId>quarkus-outbox-mongodb</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

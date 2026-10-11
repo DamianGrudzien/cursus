@@ -77,6 +77,11 @@ public interface OutboxConfig {
     Jdbc jdbc();
 
     /**
+     * MongoDB-specific configuration.
+     */
+    Mongodb mongodb();
+
+    /**
      * Repository selection configuration.
      */
     Repository repository();
@@ -472,6 +477,35 @@ public interface OutboxConfig {
         int leaseDurationSeconds();
     }
 
+    interface Mongodb {
+        /**
+         * Whether {@code MongoOutboxRepository} auto-creates the outbox collection and its
+         * indexes at startup.
+         * Default: {@code true}
+         */
+        @WithDefault("true")
+        @WithName("auto-create-collection")
+        boolean autoCreateCollection();
+
+        /**
+         * Name of the MongoDB collection outbox events are stored in.
+         * Default: {@code outbox_events}
+         */
+        @WithDefault("outbox_events")
+        @WithName("collection-name")
+        String collectionName();
+
+        /**
+         * How long, in seconds, a claimed event's {@code lockedUntil} lease is held before it
+         * becomes eligible for stale-lock recovery — same semantics as {@link
+         * Jdbc#leaseDurationSeconds()}, see there for the full explanation.
+         * Default: {@code 30}
+         */
+        @WithDefault("30")
+        @WithName("lease-duration-seconds")
+        int leaseDurationSeconds();
+    }
+
     /**
      * Selects which built-in {@code OutboxRepository} implementation is activated when more
      * than one storage module is on the classpath.
@@ -485,10 +519,10 @@ public interface OutboxConfig {
     interface Repository {
 
         /**
-         * Storage backend to use. Only {@code jdbc} is validated/recognized today (see
-         * {@code QuarkusJdbcBuildSteps}); a future second storage module would need to extend
-         * that build-time check itself, since storage modules deliberately don't depend on
-         * each other.
+         * Storage backend to use — {@code jdbc}, {@code mongodb}, or whatever name a storage
+         * module on the classpath announces via {@code OutboxStorageBuildItem}, validated by
+         * {@code QuarkusCoreBuildSteps.validateRepositoryType} against the storage modules
+         * actually present, without them needing to depend on each other.
          * Default: {@code jdbc}
          */
         @WithDefault("jdbc")

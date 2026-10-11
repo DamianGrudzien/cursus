@@ -16,7 +16,7 @@ public class InvalidRepositoryTypeConfigTest {
             .setArchiveProducer(() -> ShrinkWrap.create(JavaArchive.class))
             .overrideConfigKey("outbox.repository.type", "mongo")
             .assertException(t -> assertTrue(
-                    t.getMessage().contains("quarkus-outbox-jdbc-deployment only recognizes 'jdbc'"),
+                    t.getMessage().contains("is not provided by any storage module on the classpath"),
                     "Unexpected failure: " + t));
 
     @Test
