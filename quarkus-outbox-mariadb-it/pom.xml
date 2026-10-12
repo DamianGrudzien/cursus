@@ -65,6 +65,12 @@
             <artifactId>flyway-mysql</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- MySqlMigrationScriptsIT applies the library's Liquibase changelog as well. -->
+        <dependency>
+            <groupId>org.liquibase</groupId>
+            <artifactId>liquibase-core</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
     <build>
         <plugins>

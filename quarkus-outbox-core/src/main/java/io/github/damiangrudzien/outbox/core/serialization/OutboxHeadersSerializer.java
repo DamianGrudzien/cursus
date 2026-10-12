@@ -8,7 +8,6 @@ import jakarta.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.Map;
 
 /**
@@ -16,21 +15,16 @@ import java.util.Map;
  * by the JDBC storage schema. Used by {@code JdbcOutboxRepository} on every {@code save} and on
  * every row read back from the database.
  *
- * <h2>Why JSON instead of key=value?</h2>
- * The legacy {@code key1=value1;key2=value2} format broke whenever a header value itself
- * contained a {@code =} or {@code ;} character (e.g. a value like {@code a=b;c}). JSON supports
- * arbitrary text values without that ambiguity.
- *
  * <h2>On-disk format</h2>
+ * A JSON object, which carries arbitrary text values (including {@code =}, {@code ;} or quotes):
  * <pre>
  * {"Content-Type":"application/json","X-Correlation-Id":"abc-123"}
  * </pre>
  *
- * <h2>Backward compatibility</h2>
- * On read, a value is only attempted as JSON if its first character is an opening curly brace.
- * If it isn't — or if parsing as JSON fails — {@link #deserialize(String)} falls back to
- * parsing the legacy {@code key=value;} format and logs a warning, so rows written before the
- * migration to JSON remain readable without a data migration.
+ * <h2>Unreadable values</h2>
+ * A value that isn't a valid JSON object (only possible if the column was edited by hand) is read
+ * as an empty map with a warning, never as an exception: headers are read while claiming, and a
+ * throwing read would make one bad row fail every claim of the batch it lands in.
  *
  * <h2>Null safety</h2>
  * {@link #serialize(Map)} maps {@code null} and an empty map to {@code null} (no column value
@@ -72,61 +66,28 @@ public class OutboxHeadersSerializer {
     }
 
     /**
-     * Deserializes the raw value of the headers column back to a headers map. A value starting
-     * with an opening curly brace is parsed as JSON; anything else — or a value that starts
-     * with one but fails to parse as JSON — falls back to the legacy {@code key=value;} format
-     * for backward compatibility with rows written before this serializer existed.
+     * Deserializes the raw value of the headers column (a JSON object) back to a headers map.
      *
      * @param raw raw value of the headers column; {@code null} or blank yields an empty map
-     * @return an unmodifiable headers map; never {@code null}
+     * @return an unmodifiable headers map; never {@code null} — an empty map, with a warning, if
+     *         {@code raw} isn't a valid JSON object (see the class Javadoc)
      */
     public Map<String, String> deserialize(String raw) {
         if (raw == null || raw.isBlank()) {
             return Collections.emptyMap();
         }
 
-        if (raw.startsWith("{")) {
-            try {
-                Map<String, String> parsed = objectMapper.readValue(raw, MAP_TYPE);
-                return Collections.unmodifiableMap(parsed);
-            } catch (JsonProcessingException e) {
-                // Never logs the raw value: headers commonly carry values an application wants
-                // treated as sensitive (e.g. an Authorization header), and a WARN-level log is
-                // far more likely to be enabled in production than the storage layer's own access
-                // controls on the headers column — logging it here would be a second, easily
-                // overlooked place secrets leak from.
-                log.warn("Failed to parse headers as JSON ({} chars), attempting legacy format.", raw.length());
-            }
+        try {
+            Map<String, String> parsed = objectMapper.readValue(raw, MAP_TYPE);
+            return parsed == null ? Collections.emptyMap() : Collections.unmodifiableMap(parsed);
+        } catch (JsonProcessingException e) {
+            // Never logs the raw value: headers commonly carry values an application wants
+            // treated as sensitive (e.g. an Authorization header), and a WARN-level log is far
+            // more likely to be enabled in production than the storage layer's own access
+            // controls on the headers column — logging it here would be a second, easily
+            // overlooked place secrets leak from.
+            log.warn("Outbox headers are not a valid JSON object ({} chars); reading them as empty.", raw.length());
+            return Collections.emptyMap();
         }
-
-        return parseLegacyFormat(raw);
-    }
-
-    // -------------------------------------------------------------------------
-    // Internal
-    // -------------------------------------------------------------------------
-
-    /**
-     * Parses the legacy {@code key1=value1;key2=value2} format used before headers were
-     * serialized as JSON. Pairs without an {@code =} are skipped and logged at debug level
-     * rather than failing the whole deserialization.
-     */
-    private Map<String, String> parseLegacyFormat(String raw) {
-        // Not logging the raw value here either — same reasoning as deserialize()'s JSON-parse
-        // failure log above.
-        log.warn("Parsing outbox headers using legacy format (key=value;). " +
-                 "Consider migrating existing rows to JSON format.");
-
-        Map<String, String> map = new HashMap<>();
-        for (String pair : raw.split(";")) {
-            if (pair.isBlank()) continue;
-            int eq = pair.indexOf('=');
-            if (eq > 0) {
-                map.put(pair.substring(0, eq).trim(), pair.substring(eq + 1));
-            } else {
-                log.debug("Skipping malformed header pair: [{}]", pair);
-            }
-        }
-        return Collections.unmodifiableMap(map);
     }
 }

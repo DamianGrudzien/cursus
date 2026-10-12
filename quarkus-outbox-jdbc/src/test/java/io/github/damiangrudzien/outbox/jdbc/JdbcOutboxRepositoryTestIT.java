@@ -429,30 +429,12 @@ class JdbcOutboxRepositoryTestIT {
 
     /**
      * Auto-create must produce the same timezone-aware timestamp columns as the Flyway
-     * scripts (TIMESTAMPTZ on PostgreSQL), and a table auto-created by an older version with
-     * naive TIMESTAMP columns must be converted in place without shifting any stored instant.
+     * script (TIMESTAMPTZ on PostgreSQL), and store instants unshifted.
      */
     @Test
-    void givenNaiveTimestampColumns_whenAutoCreateRuns_thenTheyBecomeTimestamptzAndKeepTheirInstants()
-            throws SQLException {
-        Instant nextRetryAt = Instant.parse("2031-05-06T07:08:09.123Z");
+    void givenAutoCreatedTable_thenTimestampColumnsAreTimestamptzAndKeepTheirInstants() throws SQLException {
         OutboxEvent event = buildPendingEvent("TZ-1", UUID.randomUUID().toString(), Instant.parse("2026-01-02T03:04:05.678Z"));
-        try (Connection connection = dataSource.getConnection();
-             Statement stmt = connection.createStatement()) {
-            stmt.execute("TRUNCATE TABLE outbox_events");
-            for (String column : List.of("created_at", "published_at", "locked_until", "next_retry_at")) {
-                stmt.execute("ALTER TABLE outbox_events ALTER COLUMN " + column
-                        + " TYPE TIMESTAMP(3) USING " + column + " AT TIME ZONE 'UTC'");
-            }
-        }
         jdbcOutboxRepository.save(event);
-        try (Connection connection = dataSource.getConnection();
-             PreparedStatement ps = connection.prepareStatement("UPDATE outbox_events SET next_retry_at = ? WHERE id = 'TZ-1'")) {
-            ps.setTimestamp(1, Timestamp.from(nextRetryAt), Calendar.getInstance(TimeZone.getTimeZone("UTC")));
-            ps.executeUpdate();
-        }
-
-        jdbcOutboxRepository.createTableIfNotExists();
 
         try (Connection connection = dataSource.getConnection();
              Statement stmt = connection.createStatement()) {
@@ -466,15 +448,14 @@ class JdbcOutboxRepositoryTestIT {
                 }
                 Assertions.assertEquals(4, columns);
             }
-            try (ResultSet rs = stmt.executeQuery("SELECT created_at, next_retry_at FROM outbox_events WHERE id = 'TZ-1'")) {
+            try (ResultSet rs = stmt.executeQuery("SELECT created_at FROM outbox_events WHERE id = 'TZ-1'")) {
                 Assertions.assertTrue(rs.next());
                 Assertions.assertEquals(event.getCreatedAt(), rs.getObject(1, java.time.OffsetDateTime.class).toInstant());
-                Assertions.assertEquals(nextRetryAt, rs.getObject(2, java.time.OffsetDateTime.class).toInstant());
             }
         }
     }
 
-    /** Auto-create must produce the same aggregate-seq index the V7 migration adds. */
+    /** Auto-create must produce the same aggregate-seq index the Flyway script creates. */
     @Test
     void givenAutoCreatedTable_thenAggregateSeqIndexExists() throws SQLException {
         try (Connection connection = dataSource.getConnection();
@@ -486,51 +467,6 @@ class JdbcOutboxRepositoryTestIT {
             Assertions.assertTrue(rs.getString(1).contains("(aggregate_id, status, seq)"),
                     "Unexpected index definition: " + rs.getString(1));
         }
-    }
-
-    /**
-     * A table auto-created by a version without seq must be upgraded in place by
-     * createTableIfNotExists(): existing rows numbered in their old (created_at, id) order, and
-     * new inserts continuing above them.
-     */
-    @Test
-    void givenTableWithoutSeqColumn_whenAutoCreateRuns_thenSeqIsAddedInOldOrderAndKeepsIncrementing()
-            throws SQLException {
-        try (Connection connection = dataSource.getConnection();
-             Statement stmt = connection.createStatement()) {
-            stmt.execute("TRUNCATE TABLE outbox_events");
-            stmt.execute("ALTER TABLE outbox_events DROP COLUMN seq");
-        }
-        String aggregateId = UUID.randomUUID().toString();
-        Instant now = Instant.now();
-        try (Connection connection = dataSource.getConnection();
-             PreparedStatement ps = connection.prepareStatement(
-                     "INSERT INTO outbox_events (id, event_type, aggregate_type, aggregate_id, payload, status, created_at) "
-                             + "VALUES (?, 'E', 'A', ?, '{}', 'PENDING', ?)")) {
-            // Inserted in reverse: the upgrade must number by created_at, like the old order.
-            for (int i = 3; i >= 1; i--) {
-                ps.setString(1, "UP-" + i);
-                ps.setString(2, aggregateId);
-                ps.setTimestamp(3, Timestamp.from(now.plusSeconds(i)), Calendar.getInstance(TimeZone.getTimeZone("UTC")));
-                ps.executeUpdate();
-            }
-        }
-
-        jdbcOutboxRepository.createTableIfNotExists();
-        jdbcOutboxRepository.save(buildPendingEvent("UP-4", aggregateId, now));
-
-        List<String> bySeq = new ArrayList<>();
-        try (Connection connection = dataSource.getConnection();
-             PreparedStatement ps = connection.prepareStatement(
-                     "SELECT id FROM outbox_events WHERE aggregate_id = ? ORDER BY seq");) {
-            ps.setString(1, aggregateId);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    bySeq.add(rs.getString(1));
-                }
-            }
-        }
-        Assertions.assertEquals(List.of("UP-1", "UP-2", "UP-3", "UP-4"), bySeq);
     }
 
     private String currentStatus(String id) throws SQLException {

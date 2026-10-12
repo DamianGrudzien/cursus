@@ -45,7 +45,7 @@ class OutboxMetricsTest {
 
         @Test
         @DisplayName("the 4-argument stats constructor reports zero blocked aggregates")
-        void legacyConstructorReportsZeroBlocked() {
+        void fourArgumentConstructorReportsZeroBlocked() {
             metrics.recordBacklogStats(new io.github.damiangrudzien.outbox.core.spi.OutboxBacklogStats(10, 2, 1, 42));
 
             assertThat(gauge(OutboxMetrics.METRIC_BACKLOG_BLOCKED_AGGREGATES)).isZero();

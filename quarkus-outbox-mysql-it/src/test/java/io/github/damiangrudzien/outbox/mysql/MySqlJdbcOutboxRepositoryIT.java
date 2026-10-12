@@ -64,6 +64,8 @@ class MySqlJdbcOutboxRepositoryIT {
         for (String column : List.of("created_at", "published_at", "locked_until", "next_retry_at")) {
             Assertions.assertEquals("datetime(3)", types.get(column), column);
         }
+        // Same as the Flyway script: TEXT would cap payloads at 64 KB on MySQL/MariaDB.
+        Assertions.assertEquals("mediumtext", types.get("payload"));
         // "bigint" on MySQL 8, "bigint(20)" on MariaDB (display width still reported there).
         Assertions.assertTrue(types.get("seq").startsWith("bigint"), types.get("seq"));
         Assertions.assertEquals("auto_increment", scalar(
@@ -75,42 +77,6 @@ class MySqlJdbcOutboxRepositoryIT {
         Assertions.assertTrue(indexes.contains("idx_outbox_aggregate_seq"), indexes.toString());
         Assertions.assertTrue(indexes.contains("idx_outbox_status_next_retry_at"), indexes.toString());
         Assertions.assertFalse(indexes.contains("idx_outbox_aggregate_status"), indexes.toString());
-    }
-
-    /**
-     * A table auto-created by an older version: TIMESTAMP(3) columns (MySQL's auto-converting,
-     * 2038-limited type) and no seq. Auto-create must convert the columns to DATETIME(3) without
-     * shifting any value, and add seq numbered by the old (created_at, id) order.
-     */
-    @Test
-    void tableFromOlderVersion_isUpgradedInPlace() throws SQLException {
-        // Older tables had neither the column nor its index. (MySQL keeps an index alive, minus
-        // the dropped column, when a column is dropped — so drop the index first.)
-        execute("DROP INDEX idx_outbox_aggregate_seq ON outbox_events");
-        execute("ALTER TABLE outbox_events DROP COLUMN seq");
-        for (String column : List.of("published_at", "locked_until", "next_retry_at")) {
-            execute("ALTER TABLE outbox_events MODIFY " + column + " TIMESTAMP(3) NULL");
-        }
-        execute("ALTER TABLE outbox_events MODIFY created_at TIMESTAMP(3) NOT NULL");
-
-        String aggregateId = UUID.randomUUID().toString();
-        Instant base = Instant.parse("2026-01-02T03:04:05.678Z");
-        // Inserted in reverse, so seq must come from created_at, not from insertion order.
-        for (int i = 3; i >= 1; i--) {
-            repository.save(event("UP-" + i, aggregateId, base.plusSeconds(i)));
-        }
-
-        repository.createTableIfNotExists();
-
-        Map<String, String> types = columnTypes();
-        for (String column : List.of("created_at", "published_at", "locked_until", "next_retry_at")) {
-            Assertions.assertEquals("datetime(3)", types.get(column), column);
-        }
-        Assertions.assertEquals(List.of("UP-1", "UP-2", "UP-3"), idsBySeq(aggregateId));
-        Assertions.assertEquals(base.plusSeconds(1), createdAt("UP-1"));
-
-        repository.save(event("UP-4", aggregateId, base));
-        Assertions.assertEquals(List.of("UP-1", "UP-2", "UP-3", "UP-4"), idsBySeq(aggregateId));
     }
 
     // -------------------------------------------------------------------------
@@ -314,32 +280,6 @@ class MySqlJdbcOutboxRepositoryIT {
 
     private String status(String id) throws SQLException {
         return scalar("SELECT status FROM outbox_events WHERE id = '" + id + "'");
-    }
-
-    private Instant createdAt(String id) throws SQLException {
-        try (Connection connection = dataSource.getConnection();
-             PreparedStatement ps = connection.prepareStatement("SELECT created_at FROM outbox_events WHERE id = ?")) {
-            ps.setString(1, id);
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getTimestamp(1, UTC).toInstant();
-            }
-        }
-    }
-
-    private List<String> idsBySeq(String aggregateId) throws SQLException {
-        List<String> ids = new ArrayList<>();
-        try (Connection connection = dataSource.getConnection();
-             PreparedStatement ps = connection.prepareStatement(
-                     "SELECT id FROM outbox_events WHERE aggregate_id = ? ORDER BY seq")) {
-            ps.setString(1, aggregateId);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    ids.add(rs.getString(1));
-                }
-            }
-        }
-        return ids;
     }
 
     private Map<String, String> columnTypes() throws SQLException {

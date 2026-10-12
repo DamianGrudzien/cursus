@@ -47,6 +47,23 @@
             <version>1.21.4</version>
             <scope>test</scope>
         </dependency>
+        <!-- PostgresMigrationScriptsIT: plain Flyway and Liquibase (not the Quarkus extensions)
+             apply the library's PostgreSQL scripts directly. -->
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-database-postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.liquibase</groupId>
+            <artifactId>liquibase-core</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

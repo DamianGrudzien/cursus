@@ -1,5 +1,5 @@
 -- =============================================================================
--- Quarkus Outbox Pattern — initial schema
+-- Quarkus Outbox Pattern — schema
 -- DB:      MySQL 8.0+ / MariaDB 10.6+
 -- Tool:    Flyway
 -- Version: V1
@@ -9,11 +9,17 @@
 --
 --   quarkus.flyway.migrate-at-start=true
 --   quarkus.flyway.locations=classpath:db/flyway/mysql
---   outbox.jdbc.auto-create-table=false
+--   quarkus.outbox.jdbc.auto-create-table=false
+--
+-- Without Flyway (schema owned by a DBA), this file is the complete schema: run it as-is.
+-- Keep it in sync with OutboxSql.CREATE_TABLE_SQL (the auto-create path) and the Liquibase
+-- changelog under db/liquibase.
 --
 -- NOTE: SELECT ... FOR UPDATE SKIP LOCKED requires MySQL 8.0+ or MariaDB 10.6+.
 --       On older versions, multi-instance safety is not guaranteed.
 --
+-- No "IF NOT EXISTS" on CREATE INDEX: MySQL 8.x rejects it (a MariaDB-only extension), and
+-- Flyway already runs this script at most once.
 -- =============================================================================
 
 CREATE TABLE IF NOT EXISTS outbox_events
@@ -34,7 +40,7 @@ CREATE TABLE IF NOT EXISTS outbox_events
     -- MEDIUMTEXT for payloads up to 16MB; switch to TEXT (64KB) if that's enough
     payload        MEDIUMTEXT    NOT NULL,
 
-    -- Headers as JSON (e.g. {"X-Correlation-Id":"abc"})
+    -- Headers as a JSON object (e.g. {"X-Correlation-Id":"abc"})
     headers        TEXT,
 
     -- Lifecycle: PENDING → PROCESSING → PUBLISHED | FAILED → DEAD
@@ -48,8 +54,12 @@ CREATE TABLE IF NOT EXISTS outbox_events
     -- Error message from the most recent failed attempt
     last_error     TEXT,
 
-    -- Event creation timestamp
-    -- DATETIME(3) — millisecond precision (a bare MySQL DATETIME loses sub-second precision)
+    -- Timestamps are DATETIME(3), never TIMESTAMP: MySQL's TIMESTAMP converts through the session
+    -- time zone on every read/write and ends in 2038 (a long retry backoff can already compute
+    -- next_retry_at past that). The library writes and reads them as UTC.
+
+    -- Event creation timestamp. Metadata only: it orders aggregates against each other in a
+    -- claim, never the events within one aggregate (that is seq)
     created_at     DATETIME(3)   NOT NULL DEFAULT NOW(3),
 
     -- Timestamp of successful publication
@@ -61,7 +71,16 @@ CREATE TABLE IF NOT EXISTS outbox_events
     -- Multi-instance: UUID of the JVM instance that claimed the event
     locked_by      VARCHAR(255),
 
-    CONSTRAINT pk_outbox_events PRIMARY KEY (id)
+    -- Earliest time a FAILED event may be retried (exponential backoff)
+    next_retry_at  DATETIME(3),
+
+    -- Database-assigned ordering key: an aggregate's events are delivered in seq order, i.e.
+    -- insertion order — never the application-supplied created_at, which clock skew between
+    -- instances could reorder. AUTO_INCREMENT must be a key, hence the unique key below.
+    seq            BIGINT        NOT NULL AUTO_INCREMENT,
+
+    CONSTRAINT pk_outbox_events PRIMARY KEY (id),
+    CONSTRAINT uk_outbox_events_seq UNIQUE (seq)
 
 ) ENGINE=InnoDB
   DEFAULT CHARSET=utf8mb4
@@ -69,19 +88,26 @@ CREATE TABLE IF NOT EXISTS outbox_events
   ROW_FORMAT=DYNAMIC;
 
 -- =============================================================================
--- Indexes
+-- Indexes (MySQL has no partial indexes — composite indexes led by status instead)
 -- =============================================================================
 
 -- Main polling index (status, created_at)
--- MySQL doesn't support partial indexes — a full index on both columns instead
 CREATE INDEX idx_outbox_status_created
     ON outbox_events (status, created_at);
 
--- Index for crash recovery — PROCESSING rows with an expired lease
--- MySQL has no partial indexes; an index on (status, locked_until) serves the same purpose
+-- Every per-aggregate claim predicate: the "nothing earlier still blocking" check, the earliest
+-- FAILED event of an aggregate, and the chain tail (seq > ? ORDER BY seq)
+CREATE INDEX idx_outbox_aggregate_seq
+    ON outbox_events (aggregate_id, status, seq);
+
+-- Crash recovery — PROCESSING rows with an expired lease
 CREATE INDEX idx_outbox_status_locked_until
     ON outbox_events (status, locked_until);
 
--- Index for the cleanup job
+-- Retry claims — FAILED events whose backoff has elapsed
+CREATE INDEX idx_outbox_status_next_retry_at
+    ON outbox_events (status, next_retry_at);
+
+-- Cleanup job — deleting old PUBLISHED events
 CREATE INDEX idx_outbox_published_at
     ON outbox_events (status, published_at);

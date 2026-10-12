@@ -147,33 +147,25 @@ class OutboxHeadersSerializerTest {
                     .isInstanceOf(UnsupportedOperationException.class);
         }
 
-        // ---- Legacy format backwards compatibility ----
+        // ---- Unreadable values never fail the read ----
 
         @Test
-        @DisplayName("legacy: parses simple key=value; pairs")
-        void legacySimplePairs() {
-            Map<String, String> result = serializer.deserialize("Content-Type=application/json;X-Id=123;");
-            assertThat(result)
-                    .containsEntry("Content-Type", "application/json")
-                    .containsEntry("X-Id", "123");
+        @DisplayName("a value that is not JSON is read as an empty map")
+        void nonJsonValueIsEmpty() {
+            assertThat(serializer.deserialize("Content-Type=application/json;X-Id=123;")).isEmpty();
         }
 
         @Test
-        @DisplayName("legacy: handles trailing semicolon gracefully")
-        void legacyTrailingSemicolon() {
-            Map<String, String> result = serializer.deserialize("key=value;");
-            assertThat(result).containsEntry("key", "value");
+        @DisplayName("malformed JSON is read as an empty map")
+        void malformedJsonIsEmpty() {
+            assertThat(serializer.deserialize("{\"k\":")).isEmpty();
         }
 
         @Test
-        @DisplayName("legacy: skips malformed pairs without crashing")
-        void legacyMalformedPairIsSkipped() {
-            // "noequalssign" has no '=' — should be silently skipped
-            Map<String, String> result = serializer.deserialize("good=value;noequalssign;other=ok");
-            assertThat(result)
-                    .containsEntry("good", "value")
-                    .containsEntry("other", "ok")
-                    .doesNotContainKey("noequalssign");
+        @DisplayName("JSON that is not an object is read as an empty map")
+        void jsonNonObjectIsEmpty() {
+            assertThat(serializer.deserialize("[\"a\",\"b\"]")).isEmpty();
+            assertThat(serializer.deserialize("null")).isEmpty();
         }
     }
 

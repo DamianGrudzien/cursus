@@ -66,8 +66,7 @@ import java.util.UUID;
  *
  * <h2>Header serialization</h2>
  * The {@code headers} {@code TEXT} column is populated by the injected
- * {@link OutboxHeadersSerializer} (JSON, e.g. {@code {"X-Correlation-Id":"abc-123"}}, with the
- * legacy {@code key=value;} format still readable on read for backwards compatibility). This
+ * {@link OutboxHeadersSerializer} (JSON, e.g. {@code {"X-Correlation-Id":"abc-123"}}). This
  * column is plaintext, with no encryption or access control beyond the database's own — avoid
  * putting anything header-worthy-but-sensitive (an auth token, a signed URL, ...) into
  * {@code OutboxEvent.headers} unless the table itself is treated as holding secrets.
@@ -119,8 +118,7 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
     private final Duration leaseDuration;
 
     // Timestamp columns are TIMESTAMPTZ on PostgreSQL but timezone-naive DATETIME(3) on MySQL/
-    // MariaDB (and naive TIMESTAMP(3) in tables auto-created by older versions until they're
-    // upgraded, see createTableIfNotExists()). Binding every setTimestamp/getTimestamp
+    // MariaDB (TIMESTAMP(3) on other databases). Binding every setTimestamp/getTimestamp
     // call through this UTC Calendar makes the JDBC driver always read/write those columns as
     // "wall-clock value == UTC representation of the Instant", regardless of the JVM's or
     // session's default timezone — otherwise two instances running with different TZ (or one
@@ -674,8 +672,6 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
 
             OutboxSql.Dialect dialect = dialect(conn);
             stmt.execute(OutboxSql.createTableSql(dialect));
-            addSeqColumnIfMissing(conn, dialect == OutboxSql.Dialect.MYSQL);
-            alignTimestampColumns(conn, dialect);
             createIndexIfMissing(conn, "idx_outbox_status_created", OutboxSql.CREATE_INDEX_SQL);
             createIndexIfMissing(conn, "idx_outbox_published_at", OutboxSql.CREATE_PUBLISHED_AT_INDEX_SQL);
             createIndexIfMissing(conn, "idx_outbox_status_next_retry_at", OutboxSql.CREATE_NEXT_RETRY_AT_INDEX_SQL);
@@ -701,56 +697,6 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
         if (product.contains("postgresql")) return OutboxSql.Dialect.POSTGRESQL;
         if (product.contains("mysql") || product.contains("mariadb")) return OutboxSql.Dialect.MYSQL;
         return OutboxSql.Dialect.OTHER;
-    }
-
-    // Tables auto-created by older versions have timezone-naive TIMESTAMP(3) columns on every
-    // dialect; convert them to what the current DDL (and the Flyway/Liquibase scripts) use — see
-    // OutboxSql.ALTER_TIMESTAMP_TO_*. A no-op for columns that already have the right type.
-    private void alignTimestampColumns(Connection conn, OutboxSql.Dialect dialect) throws SQLException {
-        if (dialect == OutboxSql.Dialect.OTHER) return;
-
-        Map<String, String[]> columns = new HashMap<>();
-        try (ResultSet rs = conn.getMetaData().getColumns(conn.getCatalog(), null, "outbox_events", null)) {
-            while (rs.next()) {
-                columns.put(rs.getString("COLUMN_NAME").toLowerCase(Locale.ROOT),
-                        new String[]{rs.getString("TYPE_NAME").toLowerCase(Locale.ROOT), rs.getString("IS_NULLABLE")});
-            }
-        }
-        try (Statement stmt = conn.createStatement()) {
-            for (String column : OutboxSql.TIMESTAMP_COLUMNS) {
-                String[] info = columns.get(column);
-                if (info == null) continue;
-                String type = info[0];
-                if (dialect == OutboxSql.Dialect.POSTGRESQL && type.equals("timestamp")) {
-                    log.warn("Converting outbox_events.{} from TIMESTAMP to TIMESTAMPTZ (table created by an older version).", column);
-                    stmt.execute(OutboxSql.ALTER_TIMESTAMP_TO_TIMESTAMPTZ_POSTGRESQL.formatted(column));
-                } else if (dialect == OutboxSql.Dialect.MYSQL && type.equals("timestamp")) {
-                    log.warn("Converting outbox_events.{} from TIMESTAMP to DATETIME(3) (table created by an older version).", column);
-                    stmt.execute(OutboxSql.ALTER_TIMESTAMP_TO_DATETIME_MYSQL.formatted(
-                            column, "NO".equals(info[1]) ? "NOT NULL" : "NULL"));
-                }
-            }
-        }
-    }
-
-    // A table auto-created by a version without seq survives CREATE TABLE IF NOT EXISTS
-    // unchanged, and every claim query now needs seq — so upgrade it in place, with the same
-    // steps as the Flyway V7 migration (see OutboxSql.ADD_SEQ_COLUMN_*).
-    private void addSeqColumnIfMissing(Connection conn, boolean mysql) throws SQLException {
-        try (ResultSet rs = conn.getMetaData().getColumns(conn.getCatalog(), null, "outbox_events", null)) {
-            while (rs.next()) {
-                if ("seq".equalsIgnoreCase(rs.getString("COLUMN_NAME"))) {
-                    return;
-                }
-            }
-        }
-        log.warn("outbox_events has no seq column (created by an older version); adding it and " +
-                "numbering existing rows by (created_at, id).");
-        try (Statement stmt = conn.createStatement()) {
-            for (String sql : mysql ? OutboxSql.ADD_SEQ_COLUMN_MYSQL : OutboxSql.ADD_SEQ_COLUMN_POSTGRESQL) {
-                stmt.execute(sql);
-            }
-        }
     }
 
     // DatabaseMetaData.getIndexInfo(), not "CREATE INDEX IF NOT EXISTS": that syntax is a

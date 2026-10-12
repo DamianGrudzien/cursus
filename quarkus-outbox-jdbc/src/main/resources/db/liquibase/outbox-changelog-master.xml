@@ -15,38 +15,14 @@
 
       quarkus.liquibase.migrate-at-start=true
       quarkus.liquibase.change-log=db/liquibase/outbox-changelog-master.xml
-      outbox.jdbc.auto-create-table=false
+      quarkus.outbox.jdbc.auto-create-table=false
 
-    Liquibase automatically detects the database dialect (dbms="postgresql"
-    or dbms="mysql") and runs the matching changesets.
+    Liquibase automatically detects the database dialect (dbms="postgresql",
+    "mysql" or "mariadb") and runs the matching changesets.
     =========================================================================
     -->
 
-    <!-- V1: Create the outbox_events table -->
     <include file="db/liquibase/changes/0001-create-outbox-events.xml"
-             relativeToChangelogFile="false"/>
-
-    <!-- V2: Migrate headers from key=value; format to JSON -->
-    <!-- Run this only if you used an earlier version of the library -->
-    <include file="db/liquibase/changes/0002-migrate-headers-to-json.xml"
-             relativeToChangelogFile="false"/>
-
-    <include file="db/liquibase/changes/0003-add-next-retry-at.xml"
-             relativeToChangelogFile="false"/>
-
-    <include file="db/liquibase/changes/0004-add-aggregate-status-index.xml"
-             relativeToChangelogFile="false"/>
-
-    <include file="db/liquibase/changes/0005-add-next-retry-at-index.xml"
-             relativeToChangelogFile="false"/>
-
-    <include file="db/liquibase/changes/0006-add-aggregate-order-index.xml"
-             relativeToChangelogFile="false"/>
-
-    <include file="db/liquibase/changes/0007-add-seq-ordering-key.xml"
-             relativeToChangelogFile="false"/>
-
-    <include file="db/liquibase/changes/0008-drop-aggregate-status-index.xml"
              relativeToChangelogFile="false"/>
 
 </databaseChangeLog>

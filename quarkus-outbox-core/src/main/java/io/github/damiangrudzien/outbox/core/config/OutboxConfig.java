@@ -178,10 +178,10 @@ public interface OutboxConfig {
          * This also means a requeued event can never be reordered behind newer same-aggregate
          * events that already published, since those were blocked the whole time it was DEAD.
          * <p>
-         * Setting this to {@code false} restores the pre-1.0 behavior: a {@code DEAD} event no
-         * longer blocks its aggregate, so later events of the same aggregate keep flowing —
-         * trading the ordering guarantee for throughput when a single permanently-failed event
-         * shouldn't be allowed to stall everything else for that aggregate. Do not requeue a DEAD
+         * Setting this to {@code false} means a {@code DEAD} event no longer blocks its
+         * aggregate, so later events of the same aggregate keep flowing — trading the ordering
+         * guarantee for throughput when a single permanently-failed event shouldn't be allowed to
+         * stall everything else for that aggregate. Do not requeue a DEAD
          * event by hand with this set to {@code false} without checking whether newer events of
          * the same aggregate already published — a manual requeue at that point delivers the
          * requeued event out of order.

@@ -56,8 +56,8 @@
             <version>1.21.4</version>
             <scope>test</scope>
         </dependency>
-        <!-- Plain Flyway (not the Quarkus extension): MySqlFlywayMigrationIT drives the library's
-             MySQL scripts step by step against a separate database. -->
+        <!-- Plain Flyway (not the Quarkus extension): MySqlMigrationScriptsIT applies the library's
+             MySQL script directly. -->
         <dependency>
             <groupId>org.flywaydb</groupId>
             <artifactId>flyway-core</artifactId>
@@ -66,6 +66,12 @@
         <dependency>
             <groupId>org.flywaydb</groupId>
             <artifactId>flyway-mysql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- MySqlMigrationScriptsIT applies the library's Liquibase changelog as well. -->
+        <dependency>
+            <groupId>org.liquibase</groupId>
+            <artifactId>liquibase-core</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>

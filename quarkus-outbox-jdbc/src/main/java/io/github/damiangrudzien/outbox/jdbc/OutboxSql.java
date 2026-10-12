@@ -30,8 +30,7 @@ final class OutboxSql {
     // takes two rows of the same aggregate (chains add those deliberately, see
     // LOCK_PENDING_TAIL_SQL).
     //
-    // "Earliest" is by seq, a database-assigned, auto-incremented column (Flyway V7 / Liquibase
-    // 0007), not by created_at: created_at comes from the application's clock and can be skewed
+    // "Earliest" is by seq, a database-assigned, auto-incremented column, not by created_at: created_at comes from the application's clock and can be skewed
     // between instances or set by the caller, which would reorder an aggregate's events. seq reflects insertion order, which within one aggregate equals commit order as long
     // as the application serializes writes per aggregate (e.g. by locking the aggregate row in the
     // same transaction) — the same assumption Debezium's outbox router makes. seq is unique, so
@@ -52,13 +51,13 @@ final class OutboxSql {
     // scanning every PENDING row per candidate. Measured on MySQL 8.4 with a sudden 30k-row
     // backlog: 22 s for the PENDING claim without hints, 20 ms with them (5 ms vs 341 ms for
     // FAILED); MySqlJdbcOutboxRepositoryIT keeps it that way. Unlike FORCE INDEX, a hint naming
-    // a missing index is only a warning, so a schema without V7's index still works.
+    // a missing index is only a warning, so a schema without idx_outbox_aggregate_seq still works.
     //
     // Two variants, selected once at construction time by JdbcOutboxRepository based on
     // quarkus.outbox.ordering.dead-blocks-aggregate: the DEAD-blocking one adds 'DEAD' to the NOT EXISTS
     // status list so a permanently-failed event keeps blocking its aggregate (preserving ordering
-    // through a DEAD transition) until an operator resolves it; the non-blocking one is the
-    // pre-1.0 behavior, trading that guarantee for throughput. See OutboxConfig.Ordering's
+    // through a DEAD transition) until an operator resolves it; the non-blocking one trades that
+    // guarantee for throughput. See OutboxConfig.Ordering's
     // Javadoc for the full trade-off.
     static final String LOCK_PENDING_SQL_DEAD_BLOCKS = """
             SELECT id FROM outbox_events o
@@ -497,12 +496,13 @@ final class OutboxSql {
     // schema definition for consumers who disable quarkus.outbox.jdbc.auto-create-table, and must not
     // drift from what this auto-create path produces.
     //
-    // Dialect-specific in two places, filled in by createTableSql() — the same column types the
+    // Dialect-specific in three places, filled in by createTableSql() — the same column types the
     // Flyway/Liquibase scripts use, so a table doesn't differ depending on how it was created:
-    // - {TS}: TIMESTAMPTZ on PostgreSQL (V1); DATETIME(3) on MySQL/MariaDB (V1) — never MySQL's
+    // - {TS}: TIMESTAMPTZ on PostgreSQL; DATETIME(3) on MySQL/MariaDB — never MySQL's
     //   TIMESTAMP, which converts through the session time zone and ends in 2038 (a long retry
     //   backoff can already compute next_retry_at past that); TIMESTAMP(3) elsewhere. Values are
     //   written and read through a UTC Calendar either way (JdbcOutboxRepository.utcCalendar()).
+    // - {PAYLOAD}: MEDIUMTEXT (16 MB) on MySQL/MariaDB, where TEXT stops at 64 KB; TEXT elsewhere.
     // - {SEQ_COLUMN}: see SEQ_COLUMN_* below.
     static final String CREATE_TABLE_SQL = """
             CREATE TABLE IF NOT EXISTS outbox_events (
@@ -510,7 +510,7 @@ final class OutboxSql {
                 event_type     VARCHAR(255)    NOT NULL,
                 aggregate_type VARCHAR(255)    NOT NULL,
                 aggregate_id   VARCHAR(255)    NOT NULL,
-                payload        TEXT            NOT NULL,
+                payload        {PAYLOAD}       NOT NULL,
                 headers        TEXT,
                 status         VARCHAR(20)     NOT NULL DEFAULT 'PENDING',
                 retry_count    INT             NOT NULL DEFAULT 0,
@@ -537,51 +537,14 @@ final class OutboxSql {
                     case MYSQL -> "DATETIME(3)";
                     case OTHER -> "TIMESTAMP(3)";
                 })
+                .replace("{PAYLOAD}", dialect == Dialect.MYSQL ? "MEDIUMTEXT" : "TEXT")
                 .replace("{SEQ_COLUMN}", dialect == Dialect.MYSQL ? SEQ_COLUMN_MYSQL : SEQ_COLUMN_STANDARD);
     }
 
     enum Dialect { POSTGRESQL, MYSQL, OTHER }
 
-    static final String[] TIMESTAMP_COLUMNS = {"created_at", "published_at", "locked_until", "next_retry_at"};
-
-    // Upgrade path for timestamp columns of tables auto-created before the DDL above became
-    // dialect-specific (all were TIMESTAMP(3)). Values were written as UTC wall-clock time
-    // (UTC Calendar), so PostgreSQL reinterprets them AT TIME ZONE 'UTC'. MySQL's TIMESTAMP
-    // -> DATETIME conversion renders each value in the session time zone — the same zone the
-    // original literal was interpreted in when written — so it round-trips the UTC wall-clock
-    // literal unchanged. "%s" is the column name.
-    static final String ALTER_TIMESTAMP_TO_TIMESTAMPTZ_POSTGRESQL =
-            "ALTER TABLE outbox_events ALTER COLUMN %1$s TYPE TIMESTAMPTZ USING %1$s AT TIME ZONE 'UTC'";
-    static final String ALTER_TIMESTAMP_TO_DATETIME_MYSQL = "ALTER TABLE outbox_events MODIFY %s DATETIME(3) %s";
-
-    // Upgrade path for tables auto-created before seq existed (same steps as Flyway V7): add the
-    // column, number existing rows in their old (created_at, id) order so in-flight PENDING
-    // backlogs keep their order, then make it auto-incrementing from there on.
-    static final String[] ADD_SEQ_COLUMN_POSTGRESQL = {
-            "ALTER TABLE outbox_events ADD COLUMN seq BIGINT",
-            """
-            UPDATE outbox_events o SET seq = r.rn
-            FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY created_at, id) AS rn FROM outbox_events) r
-            WHERE o.id = r.id
-            """,
-            "ALTER TABLE outbox_events ALTER COLUMN seq SET NOT NULL",
-            "ALTER TABLE outbox_events ADD CONSTRAINT uk_outbox_events_seq UNIQUE (seq)",
-            "ALTER TABLE outbox_events ALTER COLUMN seq ADD GENERATED BY DEFAULT AS IDENTITY",
-            "SELECT setval(pg_get_serial_sequence('outbox_events', 'seq'), COALESCE((SELECT MAX(seq) FROM outbox_events), 0) + 1, false)"
-    };
-
-    static final String[] ADD_SEQ_COLUMN_MYSQL = {
-            "ALTER TABLE outbox_events ADD COLUMN seq BIGINT NULL",
-            """
-            UPDATE outbox_events o
-            JOIN (SELECT id, ROW_NUMBER() OVER (ORDER BY created_at, id) AS rn FROM outbox_events) r ON o.id = r.id
-            SET o.seq = r.rn
-            """,
-            "ALTER TABLE outbox_events MODIFY seq BIGINT NOT NULL AUTO_INCREMENT, ADD UNIQUE KEY uk_outbox_events_seq (seq)"
-    };
-
     // No "IF NOT EXISTS": MySQL 8.x doesn't support it on CREATE INDEX (MariaDB-only extension;
-    // see the MySQL Flyway V4 migration for the same issue). JdbcOutboxRepository.createTableIfNotExists()
+    // see the MySQL Flyway script for the same issue). JdbcOutboxRepository.createTableIfNotExists()
     // checks for the index's existence via DatabaseMetaData before running this, instead of
     // relying on dialect-specific SQL syntax to make it idempotent.
     static final String CREATE_INDEX_SQL = """
@@ -614,11 +577,8 @@ final class OutboxSql {
     // Serves the per-aggregate predicates of every claim query straight off the index: the
     // NOT EXISTS (... status IN (...)) blocker and the earlier-PENDING check (e3.seq < o.seq) on
     // PENDING, the earliest-FAILED subquery (ORDER BY seq LIMIT 1), and the chain tail query
-    // (seq > ? ORDER BY seq). Replaces idx_outbox_aggregate_order (created_at, id) from V6, which
-    // stopped matching any query once ordering moved to seq. It also supersedes
-    // idx_outbox_aggregate_status (aggregate_id, status) from V4, a strict prefix of it, which V8
-    // drops and auto-create no longer creates. Same "IF NOT EXISTS" caveat as CREATE_INDEX_SQL
-    // above.
+    // (seq > ? ORDER BY seq); its (aggregate_id, status) prefix also covers every query that only
+    // filters by aggregate and status. Same "IF NOT EXISTS" caveat as CREATE_INDEX_SQL above.
     static final String CREATE_AGGREGATE_SEQ_INDEX_SQL = """
             CREATE INDEX idx_outbox_aggregate_seq
             ON outbox_events(aggregate_id, status, seq)
