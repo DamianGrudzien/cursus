@@ -77,7 +77,7 @@ until the outbox drains, prints the report and saves it to
 
 Every scenario ends like an operator would: if anything is `DEAD`, the script marks it as fixed
 on all replicas (poison events are let through from then on), requeues it through the library's
-`JdbcOutboxRepository.requeueDeadEvent` (`POST /stress/dead/requeue`), and waits for the drain.
+`OutboxAdministration.requeueDeadEvent` (`POST /stress/dead/requeue`), and waits for the drain.
 The verifier then checks that each requeued event still arrives before the later events of its
 aggregate it was blocking. The pre-requeue numbers are saved to
 `target/stress-dead-<scenario>.json`.

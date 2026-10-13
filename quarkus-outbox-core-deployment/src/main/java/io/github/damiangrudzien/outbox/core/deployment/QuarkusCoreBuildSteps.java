@@ -3,6 +3,7 @@ package io.github.damiangrudzien.outbox.core.deployment;
 import io.github.damiangrudzien.outbox.core.config.OutboxBuildTimeConfig;
 import io.github.damiangrudzien.outbox.core.config.OutboxConfigRecorder;
 import io.github.damiangrudzien.outbox.core.config.OutboxConfigRules;
+import io.github.damiangrudzien.outbox.core.devui.OutboxJsonRpcService;
 import io.github.damiangrudzien.outbox.core.monitoring.OutboxMetrics;
 import io.github.damiangrudzien.outbox.core.serialization.OutboxHeadersSerializer;
 import io.github.damiangrudzien.outbox.core.service.OutboxDisabledSkipPredicate;
@@ -11,6 +12,7 @@ import io.github.damiangrudzien.outbox.core.service.OutboxProcessor;
 import io.github.damiangrudzien.outbox.core.service.OutboxService;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.arc.deployment.BeanContainerBuildItem;
+import io.quarkus.deployment.IsDevelopment;
 import io.quarkus.deployment.annotations.BuildStep;
 import io.quarkus.deployment.annotations.ExecutionTime;
 import io.quarkus.deployment.annotations.Produce;
@@ -18,6 +20,9 @@ import io.quarkus.deployment.annotations.Record;
 import io.quarkus.deployment.builditem.FeatureBuildItem;
 import io.quarkus.deployment.builditem.IndexDependencyBuildItem;
 import io.quarkus.deployment.builditem.ServiceStartBuildItem;
+import io.quarkus.devui.spi.JsonRPCProvidersBuildItem;
+import io.quarkus.devui.spi.page.CardPageBuildItem;
+import io.quarkus.devui.spi.page.Page;
 import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
 
@@ -27,8 +32,9 @@ import java.util.List;
 /**
  * Build-time steps that turn {@code quarkus-outbox-core} into a proper Quarkus extension:
  * registering the extension's {@link FeatureBuildItem}, exposing its runtime CDI beans to ArC,
- * making the runtime jar visible to sibling extensions' own Jandex-based build-time scans, and
- * validating storage-agnostic {@code OutboxConfig} rules at build time and again at startup.
+ * making the runtime jar visible to sibling extensions' own Jandex-based build-time scans,
+ * validating storage-agnostic {@code OutboxConfig} rules at build time and again at startup, and
+ * — in dev mode — the Dev UI card.
  */
 public class QuarkusCoreBuildSteps {
 
@@ -113,6 +119,38 @@ public class QuarkusCoreBuildSteps {
         OutboxConfigRules.checkDrainMaxDuration(
                 duration(config, "quarkus.outbox.polling.drain-max-duration", Duration.ofSeconds(5)));
         OutboxConfigRules.checkPublishTimeout(duration(config, "quarkus.outbox.publish.timeout", Duration.ofSeconds(10)));
+    }
+
+    /**
+     * Dev UI card (dev mode only): a "Backlog" page with the {@code outbox.backlog.*} numbers, a
+     * "FAILED events" page to see what's still due for retry, and a "DEAD events" page to inspect
+     * and requeue DEAD events — all backed by {@link OutboxJsonRpcService}, which only talks to the
+     * {@code OutboxAdministration}/{@code OutboxStatsProvider} SPIs, so the card works with every
+     * storage module. The web components live in this module's {@code src/main/resources/dev-ui}.
+     */
+    @BuildStep(onlyIf = IsDevelopment.class)
+    public CardPageBuildItem devUiCard() {
+        CardPageBuildItem card = new CardPageBuildItem();
+        card.addPage(Page.webComponentPageBuilder()
+                .title("Backlog")
+                .icon("font-awesome-solid:inbox")
+                .componentLink("qwc-outbox-backlog.js"));
+        card.addPage(Page.webComponentPageBuilder()
+                .title("FAILED events")
+                .icon("font-awesome-solid:triangle-exclamation")
+                .componentLink("qwc-outbox-failed.js")
+                .dynamicLabelJsonRPCMethodName("getFailedCount"));
+        card.addPage(Page.webComponentPageBuilder()
+                .title("DEAD events")
+                .icon("font-awesome-solid:skull")
+                .componentLink("qwc-outbox-dead.js")
+                .dynamicLabelJsonRPCMethodName("getDeadCount"));
+        return card;
+    }
+
+    @BuildStep(onlyIf = IsDevelopment.class)
+    public JsonRPCProvidersBuildItem devUiJsonRpc() {
+        return new JsonRPCProvidersBuildItem(OutboxJsonRpcService.class);
     }
 
     /**

@@ -6,7 +6,7 @@ import '@vaadin/button';
 
 /**
  * DEAD events (oldest first, without payloads) with a per-row Requeue action, which resets the
- * event to PENDING with a fresh set of attempts (JdbcOutboxRepository.requeueDeadEvent).
+ * event to PENDING with a fresh set of attempts (OutboxAdministration.requeueDeadEvent).
  */
 export class QwcOutboxDead extends LitElement {
 

@@ -1,22 +1,19 @@
 package io.github.damiangrudzien.outbox.stress.verify;
 
-import io.agroal.api.AgroalDataSource;
-import io.github.damiangrudzien.outbox.jdbc.JdbcOutboxRepository;
+import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
+import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
+import io.github.damiangrudzien.outbox.core.spi.OutboxAdministration;
 import io.github.damiangrudzien.outbox.stress.chaos.ChaosSettings;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
-import java.sql.Connection;
-import java.sql.ResultSet;
-import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * Plays the operator: "fixes" every DEAD event and puts it back through the library's own
- * {@link JdbcOutboxRepository#requeueDeadEvent(String)}. With
+ * {@link OutboxAdministration#requeueDeadEvent(String)}. With
  * {@code quarkus.outbox.ordering.dead-blocks-aggregate=true} the requeued event must be delivered
  * before the later events of its aggregate it was blocking, which the verifier checks.
  */
@@ -26,11 +23,10 @@ public class DeadEventRequeuer {
     public record Result(int dead, int requeued) {
     }
 
-    @Inject
-    AgroalDataSource dataSource;
+    private static final int PAGE_SIZE = 500;
 
     @Inject
-    JdbcOutboxRepository repository;
+    OutboxAdministration administration;
 
     @Inject
     ChaosSettings chaos;
@@ -48,24 +44,22 @@ public class DeadEventRequeuer {
         }
         int requeued = 0;
         for (String id : ids) {
-            if (QuarkusTransaction.requiringNew().call(() -> repository.requeueDeadEvent(id))) {
+            if (QuarkusTransaction.requiringNew().call(() -> administration.requeueDeadEvent(id))) {
                 requeued++;
             }
         }
         return new Result(ids.size(), requeued);
     }
 
+    // Through the library's own browse API, like an operator tool would: all ids first, since
+    // requeuing while paging would shift the pages.
     private List<String> deadEventIds() {
         List<String> ids = new ArrayList<>();
-        try (Connection c = dataSource.getConnection();
-             Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery("SELECT id FROM outbox_events WHERE status = 'DEAD'")) {
-            while (rs.next()) {
-                ids.add(rs.getString(1));
-            }
-        } catch (SQLException e) {
-            throw new IllegalStateException("Cannot list DEAD events", e);
-        }
+        List<OutboxEvent> page;
+        do {
+            page = administration.findByStatus(OutboxEventStatus.DEAD, ids.size(), PAGE_SIZE);
+            page.forEach(event -> ids.add(event.getId()));
+        } while (page.size() == PAGE_SIZE);
         return ids;
     }
 }

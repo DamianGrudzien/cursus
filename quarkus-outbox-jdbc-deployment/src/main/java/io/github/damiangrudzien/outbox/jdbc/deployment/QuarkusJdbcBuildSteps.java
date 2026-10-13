@@ -4,11 +4,6 @@ import io.github.damiangrudzien.outbox.core.deployment.OutboxStorageBuildItem;
 import io.github.damiangrudzien.outbox.jdbc.JdbcConfigRules;
 import io.github.damiangrudzien.outbox.jdbc.JdbcOutboxRecorder;
 import io.github.damiangrudzien.outbox.jdbc.JdbcOutboxRepository;
-import io.github.damiangrudzien.outbox.jdbc.devui.OutboxJdbcJsonRpcService;
-import io.quarkus.deployment.IsDevelopment;
-import io.quarkus.devui.spi.JsonRPCProvidersBuildItem;
-import io.quarkus.devui.spi.page.CardPageBuildItem;
-import io.quarkus.devui.spi.page.Page;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.arc.deployment.BeanContainerBuildItem;
 import io.quarkus.deployment.annotations.BuildStep;
@@ -27,8 +22,8 @@ import java.time.Duration;
  * {@link FeatureBuildItem}, announcing {@code "jdbc"} as a recognized {@code
  * quarkus.outbox.repository.type} value (see {@link OutboxStorageBuildItem}), exposing
  * {@code JdbcOutboxRepository} to ArC, guaranteeing table creation completes before
- * {@code StartupEvent} fires, validating JDBC-specific {@code OutboxConfig} at build time, and —
- * in dev mode — the Dev UI card.
+ * {@code StartupEvent} fires, and validating JDBC-specific config at build time. The Dev UI card
+ * is storage-agnostic and lives in {@code quarkus-outbox-core-deployment}.
  */
 public class QuarkusJdbcBuildSteps {
 
@@ -67,37 +62,6 @@ public class QuarkusJdbcBuildSteps {
     @BuildStep
     public AdditionalBeanBuildItem additionalBuildStep() {
         return new AdditionalBeanBuildItem(JdbcOutboxRepository.class);
-    }
-
-    /**
-     * Dev UI card (dev mode only): a "Backlog" page with the {@code outbox.backlog.*} numbers, a
-     * "FAILED events" page to see what's still due for retry, and a "DEAD events" page to inspect
-     * and requeue DEAD events — all backed by {@link OutboxJdbcJsonRpcService}. The web components
-     * live in this module's {@code src/main/resources/dev-ui}.
-     */
-    @BuildStep(onlyIf = IsDevelopment.class)
-    public CardPageBuildItem devUiCard() {
-        CardPageBuildItem card = new CardPageBuildItem();
-        card.addPage(Page.webComponentPageBuilder()
-                .title("Backlog")
-                .icon("font-awesome-solid:inbox")
-                .componentLink("qwc-outbox-backlog.js"));
-        card.addPage(Page.webComponentPageBuilder()
-                .title("FAILED events")
-                .icon("font-awesome-solid:triangle-exclamation")
-                .componentLink("qwc-outbox-failed.js")
-                .dynamicLabelJsonRPCMethodName("getFailedCount"));
-        card.addPage(Page.webComponentPageBuilder()
-                .title("DEAD events")
-                .icon("font-awesome-solid:skull")
-                .componentLink("qwc-outbox-dead.js")
-                .dynamicLabelJsonRPCMethodName("getDeadCount"));
-        return card;
-    }
-
-    @BuildStep(onlyIf = IsDevelopment.class)
-    public JsonRPCProvidersBuildItem devUiJsonRpc() {
-        return new JsonRPCProvidersBuildItem(OutboxJdbcJsonRpcService.class);
     }
 
     /**

@@ -35,9 +35,11 @@ export class QwcOutboxBacklog extends LitElement {
             .catch(error => { this._error = error?.error?.message ?? String(error); });
     }
 
+    // Missing (null on the server, dropped by JSON-RPC): the storage module has no
+    // OutboxStatsProvider, so this number isn't available.
     _tile(label, value, warn = false) {
         return html`<div class="tile ${warn && value > 0 ? 'warn' : ''}">
-            <div class="value">${value}</div><div class="label">${label}</div></div>`;
+            <div class="value">${value ?? 'n/a'}</div><div class="label">${label}</div></div>`;
     }
 
     render() {

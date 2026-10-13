@@ -22,7 +22,7 @@ import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
  *       (e.g. when consumers decrypt end to end).</li>
  * </ul>
  * Everything else sees the stored (encoded) form: {@code OutboxDeadEvent} observers,
- * {@code JdbcOutboxRepository.findDeadEvents}, and anyone reading the table directly. Only the
+ * {@code OutboxAdministration.findByStatus}, and anyone reading the table directly. Only the
  * payload is transformed — {@code headers} are stored as given, so don't put secrets there.
  * Implementations must be thread-safe; {@code decode} runs on the scheduler thread for every
  * published event, so keep it cheap.

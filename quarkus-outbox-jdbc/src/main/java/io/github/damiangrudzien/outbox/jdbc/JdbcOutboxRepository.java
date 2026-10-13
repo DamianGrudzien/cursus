@@ -5,6 +5,7 @@ import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
 import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
 import io.github.damiangrudzien.outbox.core.serialization.OutboxHeadersSerializer;
+import io.github.damiangrudzien.outbox.core.spi.OutboxAdministration;
 import io.github.damiangrudzien.outbox.core.spi.OutboxBacklogStats;
 import io.github.damiangrudzien.outbox.core.spi.OutboxPersistenceException;
 import io.github.damiangrudzien.outbox.core.spi.OutboxRepository;
@@ -41,8 +42,9 @@ import java.util.UUID;
  * JDBC-based implementation of {@link OutboxRepository} safe for multi-instance deployments,
  * targeting PostgreSQL, MySQL and MariaDB through an injected {@link AgroalDataSource}. Also
  * implements the optional {@link StaleLockRecoverable} and {@link StaleLockRelease} SPIs, since
- * this repository's multi-instance safety is built on lease-based locking, and the optional
- * {@link OutboxStatsProvider} SPI, since a backlog snapshot here is one cheap grouped query.
+ * this repository's multi-instance safety is built on lease-based locking, the optional
+ * {@link OutboxStatsProvider} SPI, since a backlog snapshot here is one cheap grouped query, and
+ * {@link OutboxAdministration} (count, browse and requeue for operators and the Dev UI).
  *
  * <h2>Multi-instance safety mechanisms</h2>
  * <ol>
@@ -107,7 +109,8 @@ import java.util.UUID;
 @Slf4j
 @ApplicationScoped
 @IfBuildProperty(name = "quarkus.outbox.repository.type", stringValue = "jdbc", enableIfMissing = true)
-public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecoverable, StaleLockRelease, OutboxStatsProvider {
+public class JdbcOutboxRepository
+        implements OutboxRepository, StaleLockRecoverable, StaleLockRelease, OutboxStatsProvider, OutboxAdministration {
 
     // -------------------------------------------------------------------------
     // Fields
@@ -508,98 +511,38 @@ public class JdbcOutboxRepository implements OutboxRepository, StaleLockRecovera
                 event.getId(), event.getStatus(), instanceId);
     }
 
-    /**
-     * Resets a {@code DEAD} event back to {@code PENDING} for a fresh publish attempt: clears
-     * {@code retryCount}, {@code lastError}, {@code nextRetryAt}, and any lingering lease fields.
-     * A no-op (returns {@code false}) for any id that isn't currently {@code DEAD} — including
-     * one that was already requeued and moved on since the caller last checked.
-     * <p>
-     * Not part of {@link OutboxRepository} — this is an operator-recovery affordance specific to
-     * this JDBC implementation, meant to replace hand-written SQL (see the README's "Manually
-     * retrying a DEAD event" section). With {@code quarkus.outbox.ordering.dead-blocks-aggregate=true}
-     * (the default), the DEAD row was already blocking every later PENDING event of the same
-     * aggregate, so requeuing it here can never reorder it behind them the way a raw
-     * {@code UPDATE ... SET status='PENDING'} that skips clearing {@code retry_count}/
-     * {@code next_retry_at} does not guarantee.
-     *
-     * @param id the {@code OutboxEvent} id to requeue
-     * @return {@code true} if a DEAD row was found and reset, {@code false} otherwise
-     */
+    @Override
     public boolean requeueDeadEvent(String id) {
         int updated = executeUpdate(OutboxSql.REQUEUE_DEAD_SQL, "Failed to requeue dead outbox event: " + id,
                 ps -> ps.setString(1, id));
         return updated > 0;
     }
 
-    /**
-     * Returns a page of {@code DEAD} events, ordered by {@code createdAt} ascending (oldest
-     * first — the order an operator would typically want to triage them in). Not part of
-     * {@link OutboxRepository}, same as {@link #requeueDeadEvent}: an operator-facing browse
-     * affordance for building an admin endpoint or Dev UI around, meant to replace ad hoc
-     * {@code SELECT * FROM outbox_events WHERE status = 'DEAD'} queries.
-     *
-     * @param offset number of DEAD events to skip (0-based)
-     * @param limit  maximum number of events to return
-     * @return the requested page of DEAD events; empty if {@code offset} is past the end
-     * @throws OutboxPersistenceException if the query could not be performed
-     */
-    public List<OutboxEvent> findDeadEvents(int offset, int limit) {
+    @Override
+    public List<OutboxEvent> findByStatus(OutboxEventStatus status, int offset, int limit) {
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit must be at least 1, but was: " + limit);
+        }
+        String sql = status == OutboxEventStatus.FAILED ? OutboxSql.SELECT_FAILED_PAGE_SQL : OutboxSql.SELECT_BY_STATUS_PAGE_SQL;
         List<OutboxEvent> events = new ArrayList<>();
         try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(OutboxSql.SELECT_DEAD_PAGE_SQL)) {
+             PreparedStatement ps = conn.prepareStatement(sql)) {
 
-            ps.setInt(1, limit);
-            ps.setInt(2, offset);
+            ps.setString(1, status.name());
+            ps.setInt(2, limit);
+            ps.setInt(3, Math.max(0, offset));
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     events.add(mapRow(rs));
                 }
             }
         } catch (SQLException e) {
-            throw new OutboxPersistenceException("Failed to load dead outbox events", e);
+            throw new OutboxPersistenceException("Failed to load " + status + " outbox events", e);
         }
         return events;
     }
 
-    /**
-     * Returns a page of {@code FAILED} events, ordered by {@code nextRetryAt} ascending (soonest
-     * due first). Unlike {@link #findFailedEvents(int, int)}, this never claims/locks a row — it's
-     * a read-only browse affordance, same purpose as {@link #findDeadEvents} but for events that
-     * haven't exhausted their retries yet. Not part of {@link OutboxRepository}.
-     *
-     * @param offset number of FAILED events to skip (0-based)
-     * @param limit  maximum number of events to return
-     * @return the requested page of FAILED events; empty if {@code offset} is past the end
-     * @throws OutboxPersistenceException if the query could not be performed
-     */
-    public List<OutboxEvent> findFailedEventsPage(int offset, int limit) {
-        List<OutboxEvent> events = new ArrayList<>();
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(OutboxSql.SELECT_FAILED_PAGE_SQL)) {
-
-            ps.setInt(1, limit);
-            ps.setInt(2, offset);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    events.add(mapRow(rs));
-                }
-            }
-        } catch (SQLException e) {
-            throw new OutboxPersistenceException("Failed to load failed outbox events", e);
-        }
-        return events;
-    }
-
-    /**
-     * Returns the current number of events in the given status — a cheap, single-purpose
-     * alternative to {@link #currentBacklogStats()} when only one status is needed (e.g. a
-     * lightweight health/readiness check, or paginating {@link #findDeadEvents} without loading
-     * every page first). Not part of {@link OutboxRepository}, same as {@link #requeueDeadEvent}.
-     *
-     * @param status the status to count
-     * @return number of events currently in {@code status}
-     * @throws OutboxPersistenceException if the query could not be performed
-     */
+    @Override
     public long countByStatus(OutboxEventStatus status) {
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(OutboxSql.COUNT_BY_STATUS_SQL)) {

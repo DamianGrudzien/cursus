@@ -17,10 +17,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The outbox Dev UI backend ({@code OutboxJdbcJsonRpcService}) in a real dev-mode application
+ * The outbox Dev UI backend ({@code OutboxJsonRpcService}, registered by
+ * {@code quarkus-outbox-core-deployment}) on JDBC storage, in a real dev-mode application
  * (PostgreSQL via Dev Services), called through Dev UI's own JSON-RPC channel — the same path the
- * {@code qwc-outbox-*.js} pages use. Verifies the provider is registered under the extension's
- * namespace and every method the pages call answers with the shape they expect.
+ * {@code qwc-outbox-*.js} pages use. Verifies the provider is registered under the core
+ * extension's namespace and every method the pages call answers with the shape they expect; the
+ * MongoDB counterpart lives in {@code quarkus-outbox-mongodb-deployment}.
  */
 public class DevUiJsonRpcTest extends DevUIJsonRPCTest {
 
@@ -31,7 +33,7 @@ public class DevUiJsonRpcTest extends DevUIJsonRPCTest {
                     .addAsResource(new StringAsset("quarkus.outbox.enabled=false\n"), "application.properties"));
 
     public DevUiJsonRpcTest() {
-        super("quarkus-outbox-jdbc");
+        super("quarkus-outbox-core");
     }
 
     @Test

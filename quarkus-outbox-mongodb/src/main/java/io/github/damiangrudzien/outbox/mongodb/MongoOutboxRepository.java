@@ -18,6 +18,7 @@ import com.mongodb.client.result.UpdateResult;
 import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
 import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
+import io.github.damiangrudzien.outbox.core.spi.OutboxAdministration;
 import io.github.damiangrudzien.outbox.core.spi.OutboxPersistenceException;
 import io.github.damiangrudzien.outbox.core.spi.OutboxRepository;
 import io.github.damiangrudzien.outbox.core.spi.StaleLockRecoverable;
@@ -46,7 +47,8 @@ import java.util.UUID;
  * (required for the multi-document transactions this repository's claim algorithm relies on —
  * a standalone {@code mongod} does not support transactions at all; even a single-node replica
  * set does). Also implements the optional {@link StaleLockRecoverable} and {@link
- * StaleLockRelease} SPIs, mirroring {@code JdbcOutboxRepository}'s lease-based locking.
+ * StaleLockRelease} SPIs, mirroring {@code JdbcOutboxRepository}'s lease-based locking, and
+ * {@link OutboxAdministration} (count, browse and requeue for operators and the Dev UI).
  * <p>
  * MongoDB has no JTA/XA participation, so unlike {@code JdbcOutboxRepository}, {@link #save}
  * cannot give {@code OutboxService.publish()}'s {@code @Transactional(MANDATORY)} ambient-
@@ -71,7 +73,8 @@ import java.util.UUID;
 @Slf4j
 @ApplicationScoped
 @IfBuildProperty(name = "quarkus.outbox.repository.type", stringValue = "mongodb")
-public class MongoOutboxRepository implements OutboxRepository, StaleLockRecoverable, StaleLockRelease {
+public class MongoOutboxRepository
+        implements OutboxRepository, StaleLockRecoverable, StaleLockRelease, OutboxAdministration {
 
     private final MongoClient mongoClient;
     private final OutboxConfig config;
@@ -137,8 +140,7 @@ public class MongoOutboxRepository implements OutboxRepository, StaleLockRecover
     }
 
     /**
-     * Mongo-specific publish affordance (not part of {@link OutboxRepository}, same pattern as
-     * {@code JdbcOutboxRepository.requeueDeadEvent} — a storage-specific extra method), used by
+     * Mongo-specific publish affordance (not part of {@link OutboxRepository}), used by
      * {@code MongoOutboxService.publish(event, session)}. Allocates {@code seq} and inserts
      * within the caller's own session/transaction.
      */
@@ -337,6 +339,55 @@ public class MongoOutboxRepository implements OutboxRepository, StaleLockRecover
             return (int) collection().deleteMany(Filters.in("_id", ids)).getDeletedCount();
         } catch (RuntimeException e) {
             throw new OutboxPersistenceException("Failed to delete " + status + " outbox events", e);
+        }
+    }
+
+    @Override
+    public long countByStatus(OutboxEventStatus status) {
+        try {
+            return collection().countDocuments(Filters.eq("status", status.name()));
+        } catch (RuntimeException e) {
+            throw new OutboxPersistenceException("Failed to count outbox events by status", e);
+        }
+    }
+
+    @Override
+    public List<OutboxEvent> findByStatus(OutboxEventStatus status, int offset, int limit) {
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit must be at least 1, but was: " + limit);
+        }
+        // Same order as JdbcOutboxRepository.findByStatus (see OutboxAdministration), served by the
+        // (status, nextRetryAt) and (status, createdAt) indexes; _id breaks ties for stable pages.
+        Bson order = status == OutboxEventStatus.FAILED
+                ? Sorts.ascending("nextRetryAt", "_id")
+                : Sorts.ascending("createdAt", "_id");
+        try {
+            return collection().find(Filters.eq("status", status.name()))
+                    .sort(order)
+                    .skip(Math.max(0, offset))
+                    .limit(limit)
+                    .map(this::toEvent)
+                    .into(new ArrayList<>());
+        } catch (RuntimeException e) {
+            throw new OutboxPersistenceException("Failed to load " + status + " outbox events", e);
+        }
+    }
+
+    @Override
+    public boolean requeueDeadEvent(String id) {
+        try {
+            UpdateResult result = collection().updateOne(
+                    Filters.and(Filters.eq("_id", id), Filters.eq("status", OutboxEventStatus.DEAD.name())),
+                    Updates.combine(
+                            Updates.set("status", OutboxEventStatus.PENDING.name()),
+                            Updates.set("retryCount", 0),
+                            Updates.set("lastError", null),
+                            Updates.set("nextRetryAt", null),
+                            Updates.set("lockedBy", null),
+                            Updates.set("lockedUntil", null)));
+            return result.getModifiedCount() > 0;
+        } catch (RuntimeException e) {
+            throw new OutboxPersistenceException("Failed to requeue dead outbox event: " + id, e);
         }
     }
 

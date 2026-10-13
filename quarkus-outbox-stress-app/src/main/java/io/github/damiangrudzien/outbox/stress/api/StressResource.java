@@ -97,7 +97,7 @@ public class StressResource {
     /**
      * Marks every DEAD event as fixed (poison events are let through on this replica from now on)
      * and, unless {@code requeue=false}, requeues it through the library's
-     * {@code JdbcOutboxRepository.requeueDeadEvent}.
+     * {@code OutboxAdministration.requeueDeadEvent}.
      */
     @POST
     @Path("/dead/requeue")

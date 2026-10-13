@@ -336,29 +336,23 @@ final class OutboxSql {
 
     static final String SELECT_BY_IDS_PREFIX = "SELECT * FROM outbox_events WHERE id IN (";
 
-    // Backs JdbcOutboxRepository.findDeadEvents(offset, limit) — a browse/triage page, not a
-    // claim: no FOR UPDATE, ordered oldest-first (the order an operator would typically want to
-    // work through them in).
-    // "id ASC" as a tiebreaker: without it, two DEAD rows sharing the same created_at (a real
-    // possibility at whole-millisecond-or-coarser precision — see the comment on LOCK_PENDING_SQL
-    // for the same issue) would sort in an unspecified order across repeated calls, making
-    // pagination unstable (a row could be skipped or repeated across two calls with different
-    // offsets).
-    static final String SELECT_DEAD_PAGE_SQL = """
+    // Back JdbcOutboxRepository.findByStatus(status, offset, limit) (OutboxAdministration) — a
+    // browse/triage page, not a claim: no FOR UPDATE, so it never competes with OutboxProcessor
+    // for a row. FAILED is ordered by next_retry_at (soonest retry first, what an operator wants to
+    // see coming up), every other status by created_at (oldest first). "id ASC" as a tiebreaker:
+    // without it, rows sharing the same timestamp (a real possibility at millisecond precision)
+    // would sort in an unspecified order across calls, so an event could be skipped or repeated
+    // between two pages.
+    static final String SELECT_BY_STATUS_PAGE_SQL = """
             SELECT * FROM outbox_events
-            WHERE status = 'DEAD'
+            WHERE status = ?
             ORDER BY created_at ASC, id ASC
             LIMIT ? OFFSET ?
             """;
 
-    // Backs JdbcOutboxRepository.findFailedEventsPage(offset, limit) — a browse/triage page, not
-    // a claim: no FOR UPDATE, unlike findFailedEvents(batchSize, maxRetryCount) which locks rows
-    // for retry. Ordered by next_retry_at (soonest-due first, the order an operator would want to
-    // see what's coming up next); "id ASC" tiebreaker for the same pagination-stability reason as
-    // SELECT_DEAD_PAGE_SQL.
     static final String SELECT_FAILED_PAGE_SQL = """
             SELECT * FROM outbox_events
-            WHERE status = 'FAILED'
+            WHERE status = ?
             ORDER BY next_retry_at ASC, id ASC
             LIMIT ? OFFSET ?
             """;

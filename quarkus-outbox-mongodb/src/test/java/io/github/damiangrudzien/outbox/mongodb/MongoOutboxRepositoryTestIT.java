@@ -232,4 +232,45 @@ class MongoOutboxRepositoryTestIT {
         Assertions.assertEquals(1, claimed.size());
         Assertions.assertEquals(event.getId(), claimed.get(0).getId());
     }
+
+    // -------------------------------------------------------------------------
+    // OutboxAdministration
+    // -------------------------------------------------------------------------
+
+    @Test
+    void givenDeadEvents_whenBrowsingCountingAndRequeuing_thenAdministrationMatchesTheJdbcContract() {
+        Instant base = Instant.parse("2026-01-01T00:00:00Z");
+        for (int i = 3; i >= 1; i--) {
+            // Saved newest first: the page order must come from createdAt, not from insertion.
+            save(OutboxEvent.builder().id("D-" + i).eventType("E").aggregateType("A")
+                    .aggregateId("agg-" + i).payload("{}").createdAt(base.plusSeconds(i)).build());
+        }
+        for (OutboxEvent claimed : repository.findPendingEvents(10)) {
+            claimed.markFailed("boom", Duration.ZERO);
+            claimed.markDead();
+            repository.update(claimed);
+        }
+
+        Assertions.assertEquals(3, repository.countByStatus(OutboxEventStatus.DEAD));
+        Assertions.assertEquals(List.of("D-1", "D-2"), ids(repository.findByStatus(OutboxEventStatus.DEAD, 0, 2)));
+        Assertions.assertEquals(List.of("D-3"), ids(repository.findByStatus(OutboxEventStatus.DEAD, 2, 2)));
+        Assertions.assertTrue(repository.findByStatus(OutboxEventStatus.DEAD, 3, 2).isEmpty());
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> repository.findByStatus(OutboxEventStatus.DEAD, 0, 0));
+
+        Assertions.assertTrue(repository.requeueDeadEvent("D-1"));
+        Assertions.assertFalse(repository.requeueDeadEvent("D-1"), "only a DEAD event can be requeued");
+        Assertions.assertFalse(repository.requeueDeadEvent("no-such-event"));
+
+        Assertions.assertEquals(2, repository.countByStatus(OutboxEventStatus.DEAD));
+        List<OutboxEvent> pending = repository.findByStatus(OutboxEventStatus.PENDING, 0, 10);
+        Assertions.assertEquals(List.of("D-1"), ids(pending));
+        Assertions.assertEquals(0, pending.get(0).getRetryCount());
+        Assertions.assertNull(pending.get(0).getLastError());
+        Assertions.assertNull(pending.get(0).getNextRetryAt());
+    }
+
+    private static List<String> ids(List<OutboxEvent> events) {
+        return events.stream().map(OutboxEvent::getId).toList();
+    }
 }

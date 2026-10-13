@@ -174,7 +174,7 @@ public interface OutboxConfig {
          * {@code true} (the default) preserves this library's per-aggregate ordering guarantee
          * all the way through a permanent failure: once an event of a given aggregate goes
          * {@code DEAD}, every later PENDING event of that same aggregate stays unclaimed until an
-         * operator resolves it (e.g. via a requeue — see {@code JdbcOutboxRepository.requeueDeadEvent}).
+         * operator resolves it (e.g. via a requeue — see {@code OutboxAdministration.requeueDeadEvent}).
          * This also means a requeued event can never be reordered behind newer same-aggregate
          * events that already published, since those were blocked the whole time it was DEAD.
          * <p>

@@ -640,12 +640,12 @@ class JdbcOutboxRepositoryTestIT {
             jdbcOutboxRepository.update(event);
         }
 
-        List<OutboxEvent> page1 = jdbcOutboxRepository.findDeadEvents(0, 2);
-        List<OutboxEvent> page2 = jdbcOutboxRepository.findDeadEvents(2, 2);
+        List<OutboxEvent> page1 = jdbcOutboxRepository.findByStatus(OutboxEventStatus.DEAD, 0, 2);
+        List<OutboxEvent> page2 = jdbcOutboxRepository.findByStatus(OutboxEventStatus.DEAD, 2, 2);
 
         Assertions.assertEquals(List.of("D1", "D2"), page1.stream().map(OutboxEvent::getId).toList());
         Assertions.assertEquals(List.of("D3"), page2.stream().map(OutboxEvent::getId).toList());
-        Assertions.assertTrue(jdbcOutboxRepository.findDeadEvents(3, 2).isEmpty());
+        Assertions.assertTrue(jdbcOutboxRepository.findByStatus(OutboxEventStatus.DEAD, 3, 2).isEmpty());
     }
 
     @Test
@@ -662,12 +662,12 @@ class JdbcOutboxRepositoryTestIT {
             jdbcOutboxRepository.update(event);
         }
 
-        List<OutboxEvent> page1 = jdbcOutboxRepository.findFailedEventsPage(0, 2);
-        List<OutboxEvent> page2 = jdbcOutboxRepository.findFailedEventsPage(2, 2);
+        List<OutboxEvent> page1 = jdbcOutboxRepository.findByStatus(OutboxEventStatus.FAILED, 0, 2);
+        List<OutboxEvent> page2 = jdbcOutboxRepository.findByStatus(OutboxEventStatus.FAILED, 2, 2);
 
         Assertions.assertEquals(List.of("F2", "F3"), page1.stream().map(OutboxEvent::getId).toList());
         Assertions.assertEquals(List.of("F1"), page2.stream().map(OutboxEvent::getId).toList());
-        Assertions.assertTrue(jdbcOutboxRepository.findFailedEventsPage(3, 2).isEmpty());
+        Assertions.assertTrue(jdbcOutboxRepository.findByStatus(OutboxEventStatus.FAILED, 3, 2).isEmpty());
     }
 
     @Test
