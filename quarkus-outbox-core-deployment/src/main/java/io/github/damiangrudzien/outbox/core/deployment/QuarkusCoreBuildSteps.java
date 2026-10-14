@@ -139,12 +139,12 @@ public class QuarkusCoreBuildSteps {
                 .title("FAILED events")
                 .icon("font-awesome-solid:triangle-exclamation")
                 .componentLink("qwc-outbox-failed.js")
-                .dynamicLabelJsonRPCMethodName("getFailedCount"));
+                .streamingLabelJsonRPCMethodName("streamFailedCount"));
         card.addPage(Page.webComponentPageBuilder()
                 .title("DEAD events")
                 .icon("font-awesome-solid:skull")
                 .componentLink("qwc-outbox-dead.js")
-                .dynamicLabelJsonRPCMethodName("getDeadCount"));
+                .streamingLabelJsonRPCMethodName("streamDeadCount"));
         return card;
     }
 

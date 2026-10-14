@@ -5,9 +5,12 @@ import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
 import io.github.damiangrudzien.outbox.core.spi.OutboxAdministration;
 import io.github.damiangrudzien.outbox.core.spi.OutboxBacklogStats;
 import io.github.damiangrudzien.outbox.core.spi.OutboxStatsProvider;
+import io.smallrye.mutiny.Multi;
+import io.smallrye.mutiny.infrastructure.Infrastructure;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -30,6 +33,9 @@ public class OutboxJsonRpcService {
 
     // The pages ask for 200; anything above this is capped rather than loading a huge page.
     private static final int MAX_PAGE_SIZE = 500;
+
+    // How often the card's FAILED/DEAD labels re-count while Dev UI is open.
+    private static final Duration LABEL_REFRESH = Duration.ofSeconds(2);
 
     @Inject
     Instance<OutboxAdministration> administration;
@@ -64,9 +70,18 @@ public class OutboxJsonRpcService {
         return backlog;
     }
 
-    /** Number of DEAD events — the label on the Dev UI card's "DEAD events" page. */
+    /** Current number of DEAD events. */
     public String getDeadCount() {
         return String.valueOf(administration().countByStatus(OutboxEventStatus.DEAD));
+    }
+
+    /**
+     * The live label of the card's "DEAD events" page: the DEAD count, re-read every
+     * {@link #LABEL_REFRESH} and pushed only when it changes — a one-off label would keep showing
+     * the old number after a requeue or after new events go DEAD.
+     */
+    public Multi<String> streamDeadCount() {
+        return liveCount(OutboxEventStatus.DEAD);
     }
 
     /** One page of DEAD events, oldest first, without payloads. */
@@ -84,9 +99,14 @@ public class OutboxJsonRpcService {
         return administration().requeueDeadEvent(id);
     }
 
-    /** Number of FAILED events — the label on the Dev UI card's "FAILED events" page. */
+    /** Current number of FAILED events. */
     public String getFailedCount() {
         return String.valueOf(administration().countByStatus(OutboxEventStatus.FAILED));
+    }
+
+    /** The live label of the card's "FAILED events" page, like {@link #streamDeadCount()}. */
+    public Multi<String> streamFailedCount() {
+        return liveCount(OutboxEventStatus.FAILED);
     }
 
     /**
@@ -95,6 +115,16 @@ public class OutboxJsonRpcService {
      */
     public List<Map<String, Object>> getFailedEvents(int offset, int limit) {
         return page(OutboxEventStatus.FAILED, offset, limit);
+    }
+
+    // One count right away, then one per LABEL_REFRESH. Counting blocks on the storage, so it runs
+    // on a worker thread, not on the ticker's.
+    private Multi<String> liveCount(OutboxEventStatus status) {
+        return Multi.createBy().concatenating()
+                .streams(Multi.createFrom().item(0L), Multi.createFrom().ticks().every(LABEL_REFRESH))
+                .emitOn(Infrastructure.getDefaultWorkerPool())
+                .map(tick -> String.valueOf(administration().countByStatus(status)))
+                .skip().repetitions();
     }
 
     private List<Map<String, Object>> page(OutboxEventStatus status, int offset, int limit) {
