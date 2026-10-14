@@ -1,7 +1,7 @@
 package io.github.damiangrudzien.outbox.kafka.deployment;
 
 import io.github.damiangrudzien.outbox.kafka.KafkaOutboxEventPublisher;
-import io.github.damiangrudzien.outbox.kafka.KafkaProducerFactory;
+import io.github.damiangrudzien.outbox.kafka.internal.KafkaProducerFactory;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.deployment.annotations.BuildStep;
 import io.quarkus.deployment.annotations.Produce;

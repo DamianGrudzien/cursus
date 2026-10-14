@@ -1,5 +1,6 @@
-package io.github.damiangrudzien.outbox.core.config;
+package io.github.damiangrudzien.outbox.core.internal.config;
 
+import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
 import io.quarkus.arc.runtime.BeanContainer;
 import io.quarkus.runtime.annotations.Recorder;
 

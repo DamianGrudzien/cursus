@@ -1,8 +1,8 @@
 package io.github.damiangrudzien.outbox.jdbc.deployment;
 
 import io.github.damiangrudzien.outbox.core.deployment.OutboxStorageBuildItem;
-import io.github.damiangrudzien.outbox.jdbc.JdbcConfigRules;
-import io.github.damiangrudzien.outbox.jdbc.JdbcOutboxRecorder;
+import io.github.damiangrudzien.outbox.jdbc.internal.JdbcConfigRules;
+import io.github.damiangrudzien.outbox.jdbc.internal.JdbcOutboxRecorder;
 import io.github.damiangrudzien.outbox.jdbc.JdbcOutboxRepository;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.arc.deployment.BeanContainerBuildItem;

@@ -1,6 +1,8 @@
-package io.github.damiangrudzien.outbox.kafka;
+package io.github.damiangrudzien.outbox.kafka.internal;
 
 import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
+import io.github.damiangrudzien.outbox.kafka.KafkaOutboxEventPublisher;
+import io.github.damiangrudzien.outbox.kafka.OutboxKafkaConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Disposes;
 import jakarta.enterprise.inject.Produces;

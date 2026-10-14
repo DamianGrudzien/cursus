@@ -1,4 +1,4 @@
-package io.github.damiangrudzien.outbox.core.serialization;
+package io.github.damiangrudzien.outbox.core.internal;
 
 /**
  * Thrown when serialization of outbox event data fails.

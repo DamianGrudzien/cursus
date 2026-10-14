@@ -1,5 +1,6 @@
-package io.github.damiangrudzien.outbox.core.config;
+package io.github.damiangrudzien.outbox.core.internal.config;
 
+import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
 import io.quarkus.runtime.configuration.DurationConverter;
 
 import java.time.Duration;

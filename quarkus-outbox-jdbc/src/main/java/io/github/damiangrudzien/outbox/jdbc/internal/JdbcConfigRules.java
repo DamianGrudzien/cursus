@@ -1,4 +1,4 @@
-package io.github.damiangrudzien.outbox.jdbc;
+package io.github.damiangrudzien.outbox.jdbc.internal;
 
 import java.time.Duration;
 

@@ -1,4 +1,4 @@
-package io.github.damiangrudzien.outbox.mongodb;
+package io.github.damiangrudzien.outbox.mongodb.internal;
 
 import java.time.Duration;
 

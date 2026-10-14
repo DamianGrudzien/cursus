@@ -4,7 +4,7 @@ import io.agroal.api.AgroalDataSource;
 import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
 import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
-import io.github.damiangrudzien.outbox.core.serialization.OutboxHeadersSerializer;
+import io.github.damiangrudzien.outbox.core.internal.OutboxHeadersSerializer;
 import io.github.damiangrudzien.outbox.core.spi.OutboxAdministration;
 import io.github.damiangrudzien.outbox.core.spi.OutboxBacklogStats;
 import io.github.damiangrudzien.outbox.core.spi.OutboxPersistenceException;
@@ -68,7 +68,7 @@ import java.util.UUID;
  *
  * <h2>Header serialization</h2>
  * The {@code headers} {@code TEXT} column is populated by the injected
- * {@link OutboxHeadersSerializer} (JSON, e.g. {@code {"X-Correlation-Id":"abc-123"}}). This
+ * {@code OutboxHeadersSerializer} (JSON, e.g. {@code {"X-Correlation-Id":"abc-123"}}). This
  * column is plaintext, with no encryption or access control beyond the database's own — avoid
  * putting anything header-worthy-but-sensitive (an auth token, a signed URL, ...) into
  * {@code OutboxEvent.headers} unless the table itself is treated as holding secrets.

@@ -1,6 +1,8 @@
-package io.github.damiangrudzien.outbox.mongodb;
+package io.github.damiangrudzien.outbox.mongodb.internal;
 
 import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
+import io.github.damiangrudzien.outbox.mongodb.MongoOutboxRepository;
+import io.github.damiangrudzien.outbox.mongodb.OutboxMongodbConfig;
 import io.quarkus.arc.runtime.BeanContainer;
 import io.quarkus.runtime.annotations.Recorder;
 import lombok.extern.slf4j.Slf4j;

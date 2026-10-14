@@ -10,7 +10,7 @@ import java.time.Duration;
 
 /**
  * Configuration of the JDBC storage module ({@code quarkus.outbox.jdbc.*}), consumed by
- * {@link JdbcOutboxRepository} and {@link JdbcOutboxRecorder}.
+ * {@link JdbcOutboxRepository} and {@code JdbcOutboxRecorder}.
  */
 @ConfigMapping(prefix = "quarkus.outbox.jdbc")
 @ConfigRoot(phase = ConfigPhase.RUN_TIME)

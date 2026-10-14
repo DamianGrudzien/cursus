@@ -1,4 +1,4 @@
-package io.github.damiangrudzien.outbox.core.devui;
+package io.github.damiangrudzien.outbox.core.internal.devui;
 
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
 import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;

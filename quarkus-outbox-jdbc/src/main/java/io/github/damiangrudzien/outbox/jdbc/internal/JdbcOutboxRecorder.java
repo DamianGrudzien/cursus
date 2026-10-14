@@ -1,6 +1,8 @@
-package io.github.damiangrudzien.outbox.jdbc;
+package io.github.damiangrudzien.outbox.jdbc.internal;
 
 import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
+import io.github.damiangrudzien.outbox.jdbc.JdbcOutboxRepository;
+import io.github.damiangrudzien.outbox.jdbc.OutboxJdbcConfig;
 import io.quarkus.arc.runtime.BeanContainer;
 import io.quarkus.runtime.annotations.Recorder;
 import lombok.extern.slf4j.Slf4j;

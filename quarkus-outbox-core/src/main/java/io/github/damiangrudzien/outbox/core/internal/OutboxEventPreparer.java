@@ -1,4 +1,4 @@
-package io.github.damiangrudzien.outbox.core.service;
+package io.github.damiangrudzien.outbox.core.internal;
 
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
 import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;

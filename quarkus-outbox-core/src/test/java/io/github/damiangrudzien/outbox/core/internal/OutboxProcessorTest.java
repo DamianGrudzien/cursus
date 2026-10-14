@@ -1,10 +1,14 @@
-package io.github.damiangrudzien.outbox.core.service;
+package io.github.damiangrudzien.outbox.core.internal;
 
 import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
+import io.github.damiangrudzien.outbox.core.internal.OutboxMetrics;
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
 import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
 import io.github.damiangrudzien.outbox.core.monitoring.OutboxDeadEvent;
-import io.github.damiangrudzien.outbox.core.monitoring.OutboxMetrics;
+import io.github.damiangrudzien.outbox.core.service.InstanceMocks;
+import io.github.damiangrudzien.outbox.core.service.OutboxEventPublisherMock;
+import io.github.damiangrudzien.outbox.core.service.OutboxRepositoryMock;
+import io.github.damiangrudzien.outbox.core.service.ReversingPayloadTransformer;
 import io.github.damiangrudzien.outbox.core.spi.OutboxEventPublisher;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -661,7 +665,7 @@ class OutboxProcessorTest {
         OutboxEvent stored = OutboxRepositoryMock.pendingEvent("A").withPayload("}1:\"terces\"{");
         repository.save(stored);
 
-        newProcessor(repository, capturing, new OutboxServiceTest.ReversingTransformer()).processOutbox();
+        newProcessor(repository, capturing, new ReversingPayloadTransformer()).processOutbox();
 
         assertThat(publishedPayloads).containsExactly("{\"secret\":1}");
         assertThat(repository.get("A").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);

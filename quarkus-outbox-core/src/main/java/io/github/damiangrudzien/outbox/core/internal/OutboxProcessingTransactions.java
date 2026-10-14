@@ -1,8 +1,8 @@
-package io.github.damiangrudzien.outbox.core.service;
+package io.github.damiangrudzien.outbox.core.internal;
 
 import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
-import io.github.damiangrudzien.outbox.core.monitoring.OutboxMetrics;
+import io.github.damiangrudzien.outbox.core.internal.OutboxMetrics;
 import io.github.damiangrudzien.outbox.core.spi.OutboxRepository;
 import io.github.damiangrudzien.outbox.core.spi.StaleLockRecoverable;
 import jakarta.enterprise.context.ApplicationScoped;

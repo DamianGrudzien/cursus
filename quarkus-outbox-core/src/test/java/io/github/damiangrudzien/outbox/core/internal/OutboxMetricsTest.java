@@ -1,4 +1,4 @@
-package io.github.damiangrudzien.outbox.core.monitoring;
+package io.github.damiangrudzien.outbox.core.internal;
 
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;

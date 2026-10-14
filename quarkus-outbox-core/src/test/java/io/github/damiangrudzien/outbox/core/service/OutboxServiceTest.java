@@ -88,7 +88,7 @@ class OutboxServiceTest {
 
     @Test
     void givenPayloadTransformer_whenPublishing_thenTheEncodedPayloadIsStoredAndTheCallersEventIsUntouched() {
-        service = new OutboxService(repository, InstanceMocks.of(new ReversingTransformer()));
+        service = new OutboxService(repository, InstanceMocks.of(new ReversingPayloadTransformer()));
         OutboxEvent event = validEvent().id("E1").payload("{\"secret\":1}").build();
 
         service.publish(event);
@@ -107,18 +107,5 @@ class OutboxServiceTest {
         assertThatThrownBy(() -> service.publish(validEvent().build()))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("null or blank");
-    }
-
-    /** Reverses the payload: trivially reversible, and obviously different from the input. */
-    static class ReversingTransformer implements io.github.damiangrudzien.outbox.core.spi.OutboxPayloadTransformer {
-        @Override
-        public String encode(OutboxEvent event) {
-            return new StringBuilder(event.getPayload()).reverse().toString();
-        }
-
-        @Override
-        public String decode(OutboxEvent storedEvent) {
-            return new StringBuilder(storedEvent.getPayload()).reverse().toString();
-        }
     }
 }

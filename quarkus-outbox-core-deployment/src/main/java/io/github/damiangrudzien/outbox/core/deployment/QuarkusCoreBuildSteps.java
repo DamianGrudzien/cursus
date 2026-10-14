@@ -1,14 +1,14 @@
 package io.github.damiangrudzien.outbox.core.deployment;
 
 import io.github.damiangrudzien.outbox.core.config.OutboxBuildTimeConfig;
-import io.github.damiangrudzien.outbox.core.config.OutboxConfigRecorder;
-import io.github.damiangrudzien.outbox.core.config.OutboxConfigRules;
-import io.github.damiangrudzien.outbox.core.devui.OutboxJsonRpcService;
-import io.github.damiangrudzien.outbox.core.monitoring.OutboxMetrics;
-import io.github.damiangrudzien.outbox.core.serialization.OutboxHeadersSerializer;
-import io.github.damiangrudzien.outbox.core.service.OutboxDisabledSkipPredicate;
-import io.github.damiangrudzien.outbox.core.service.OutboxProcessingTransactions;
-import io.github.damiangrudzien.outbox.core.service.OutboxProcessor;
+import io.github.damiangrudzien.outbox.core.internal.config.OutboxConfigRecorder;
+import io.github.damiangrudzien.outbox.core.internal.config.OutboxConfigRules;
+import io.github.damiangrudzien.outbox.core.internal.devui.OutboxJsonRpcService;
+import io.github.damiangrudzien.outbox.core.internal.OutboxMetrics;
+import io.github.damiangrudzien.outbox.core.internal.OutboxHeadersSerializer;
+import io.github.damiangrudzien.outbox.core.internal.OutboxDisabledSkipPredicate;
+import io.github.damiangrudzien.outbox.core.internal.OutboxProcessingTransactions;
+import io.github.damiangrudzien.outbox.core.internal.OutboxProcessor;
 import io.github.damiangrudzien.outbox.core.service.OutboxService;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.arc.deployment.BeanContainerBuildItem;

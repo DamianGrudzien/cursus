@@ -27,7 +27,7 @@ import java.util.regex.Pattern;
  * Kafka implementation of {@link OutboxEventPublisher}. Registered as an {@code @ApplicationScoped}
  * CDI bean and driven by {@code OutboxProcessor}, which sends every claimed event through
  * {@link #publishAsync(OutboxEvent)} using the shared {@link KafkaProducer} produced by
- * {@link KafkaProducerFactory}.
+ * {@code KafkaProducerFactory}.
  * <p>
  * Topic resolution ({@link #resolveTopic(OutboxEvent)}), checked in this order:
  * <ol>

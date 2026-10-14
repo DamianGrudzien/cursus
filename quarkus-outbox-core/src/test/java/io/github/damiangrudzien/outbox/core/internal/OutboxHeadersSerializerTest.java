@@ -1,4 +1,4 @@
-package io.github.damiangrudzien.outbox.core.serialization;
+package io.github.damiangrudzien.outbox.core.internal;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;

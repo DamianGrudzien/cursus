@@ -12,7 +12,7 @@ import java.util.Optional;
 
 /**
  * Configuration of the Kafka publisher ({@code quarkus.outbox.kafka.*}): topic resolution for
- * {@link KafkaOutboxEventPublisher} and the producer {@link KafkaProducerFactory} creates.
+ * {@link KafkaOutboxEventPublisher} and the producer {@code KafkaProducerFactory} creates.
  * The publish timeout shared with the processor is {@code quarkus.outbox.publish.timeout}
  * ({@code OutboxConfig}).
  */

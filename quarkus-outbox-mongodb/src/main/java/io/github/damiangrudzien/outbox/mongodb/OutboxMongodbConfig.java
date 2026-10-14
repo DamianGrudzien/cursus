@@ -10,7 +10,7 @@ import java.time.Duration;
 
 /**
  * Configuration of the MongoDB storage module ({@code quarkus.outbox.mongodb.*}), consumed by
- * {@link MongoOutboxRepository} and {@link MongoOutboxRecorder}. The database itself is
+ * {@link MongoOutboxRepository} and {@code MongoOutboxRecorder}. The database itself is
  * {@code quarkus.mongodb.database}.
  */
 @ConfigMapping(prefix = "quarkus.outbox.mongodb")

@@ -1,5 +1,6 @@
 package io.github.damiangrudzien.outbox.core.service;
 
+import io.github.damiangrudzien.outbox.core.internal.OutboxEventPreparer;
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
 import io.github.damiangrudzien.outbox.core.spi.OutboxPayloadTransformer;
 import io.github.damiangrudzien.outbox.core.spi.OutboxRepository;
@@ -57,7 +58,7 @@ public class OutboxService {
     /**
      * Validates and saves an {@link OutboxEvent} to the outbox store within the caller's
      * active transaction. The event will be picked up and published asynchronously by the
-     * {@link OutboxProcessor}'s polling job — this method never talks to the broker itself.
+     * {@code OutboxProcessor}'s polling job — this method never talks to the broker itself.
      *
      * @param event the event to enqueue; {@code eventType}, {@code aggregateType},
      *              {@code aggregateId} and {@code payload} must all be non-blank

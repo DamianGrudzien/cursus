@@ -2,7 +2,7 @@ package io.github.damiangrudzien.outbox.mongodb;
 
 import com.mongodb.client.ClientSession;
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
-import io.github.damiangrudzien.outbox.core.service.OutboxEventPreparer;
+import io.github.damiangrudzien.outbox.core.internal.OutboxEventPreparer;
 import io.github.damiangrudzien.outbox.core.spi.OutboxPayloadTransformer;
 import io.quarkus.arc.properties.IfBuildProperty;
 import jakarta.enterprise.context.ApplicationScoped;

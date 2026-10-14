@@ -1,10 +1,10 @@
-package io.github.damiangrudzien.outbox.core.service;
+package io.github.damiangrudzien.outbox.core.internal;
 
 import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
 import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
 import io.github.damiangrudzien.outbox.core.monitoring.OutboxDeadEvent;
-import io.github.damiangrudzien.outbox.core.monitoring.OutboxMetrics;
+import io.github.damiangrudzien.outbox.core.internal.OutboxMetrics;
 import io.github.damiangrudzien.outbox.core.spi.OutboxEventPublisher;
 import io.github.damiangrudzien.outbox.core.spi.OutboxPayloadTransformer;
 import io.github.damiangrudzien.outbox.core.spi.OutboxRepository;

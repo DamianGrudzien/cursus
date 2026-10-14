@@ -6,7 +6,7 @@ import lombok.Getter;
 import java.time.Instant;
 
 /**
- * CDI event fired by {@link io.github.damiangrudzien.outbox.core.service.OutboxProcessor}
+ * CDI event fired by {@code OutboxProcessor}
  * whenever an {@link OutboxEvent} is marked as {@code DEAD} (exceeded {@code
  * quarkus.outbox.retry.max-attempts}).
  * <p>
