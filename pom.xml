@@ -22,6 +22,7 @@
         <module>quarkus-outbox-kafka-deployment</module>
         <module>quarkus-outbox-mongodb-deployment</module>
         <module>quarkus-outbox-integration-tests</module>
+        <module>quarkus-outbox-mongodb-integration-tests</module>
         <module>quarkus-outbox-mysql-it</module>
         <module>quarkus-outbox-mariadb-it</module>
         <module>quarkus-outbox-stress-app</module>

@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.damiangrudzien</groupId>
+        <artifactId>quarkus-outbox-parent</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>quarkus-outbox-mongodb-integration-tests</artifactId>
+    <packaging>jar</packaging>
+    <name>Quarkus Outbox - MongoDB Integration Tests</name>
+
+    <!-- Test-only module: never installed or published to Maven Central. -->
+    <properties>
+        <maven.deploy.skip>true</maven.deploy.skip>
+        <maven.install.skip>true</maven.install.skip>
+    </properties>
+
+    <!--
+        The MongoDB counterpart of quarkus-outbox-integration-tests: an external consumer with
+        MongoDB storage and Kafka publishing, packaged as a jar (and, with -Dnative, as a native
+        executable) and driven black-box by PackagedEndToEndIT. A separate module because the
+        storage is a build-time choice (quarkus.outbox.repository.type).
+    -->
+    <dependencies>
+        <!-- Declared before the outbox extensions, like in quarkus-outbox-integration-tests: with
+             them first, quarkus-vertx-http's non-application routes (incl. Dev UI) can fail to
+             register in dev mode. -->
+        <dependency>
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-rest-jackson</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.damiangrudzien</groupId>
+            <artifactId>quarkus-outbox-mongodb</artifactId>
+            <version>${project.parent.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.github.damiangrudzien</groupId>
+            <artifactId>quarkus-outbox-kafka</artifactId>
+            <version>${project.parent.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-junit5</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>kafka</artifactId>
+            <version>1.21.4</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+    <build>
+        <plugins>
+            <!-- Packages the module as a Quarkus application (runnable jar, or native executable
+                 with -Dnative), which PackagedEndToEndIT (@QuarkusIntegrationTest) then runs. -->
+            <plugin>
+                <groupId>io.quarkus</groupId>
+                <artifactId>quarkus-maven-plugin</artifactId>
+                <extensions>true</extensions>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>build</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <configuration>
+                    <systemPropertyVariables>
+                        <native.image.path>${project.build.directory}/${project.build.finalName}-runner</native.image.path>
+                        <java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager>
+                        <maven.home>${maven.home}</maven.home>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
+    <profiles>
+        <!-- mvn verify -Dnative -pl quarkus-outbox-mongodb-integration-tests -am: builds the native
+             executable and runs PackagedEndToEndIT against it, like quarkus-outbox-integration-tests. -->
+        <profile>
+            <id>native</id>
+            <activation>
+                <property>
+                    <name>native</name>
+                </property>
+            </activation>
+            <properties>
+                <quarkus.native.enabled>true</quarkus.native.enabled>
+            </properties>
+        </profile>
+    </profiles>
+
+</project>

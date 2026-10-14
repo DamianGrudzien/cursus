@@ -32,8 +32,9 @@ jobs:
       - name: Build and test
         run: mvn -B verify
 
-  # Builds quarkus-outbox-integration-tests as a native executable and runs
-  # PackagedEndToEndIT against it (HTTP in, Kafka out, PostgreSQL via Dev Services) — catches what
+  # Builds quarkus-outbox-integration-tests (JDBC + Kafka) and
+  # quarkus-outbox-mongodb-integration-tests (MongoDB + Kafka) as native executables and runs each
+  # one's PackagedEndToEndIT against it (HTTP in, Kafka out, storage via Dev Services) — catches what
   # native compilation breaks (reflection, resources, class initialization) that no JVM test sees.
   native:
     runs-on: ubuntu-latest
@@ -53,4 +54,4 @@ jobs:
           cache: 'maven'
 
       - name: Native build and packaged end-to-end test
-        run: mvn -B verify -Dnative -pl quarkus-outbox-integration-tests -am
+        run: mvn -B verify -Dnative -pl quarkus-outbox-integration-tests,quarkus-outbox-mongodb-integration-tests -am
