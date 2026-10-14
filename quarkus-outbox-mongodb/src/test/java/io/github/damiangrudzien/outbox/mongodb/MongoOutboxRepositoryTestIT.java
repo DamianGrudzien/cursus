@@ -5,6 +5,7 @@ import com.mongodb.client.MongoClient;
 import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
 import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
+import io.github.damiangrudzien.outbox.core.spi.OutboxBacklogStats;
 import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -268,6 +269,41 @@ class MongoOutboxRepositoryTestIT {
         Assertions.assertEquals(0, pending.get(0).getRetryCount());
         Assertions.assertNull(pending.get(0).getLastError());
         Assertions.assertNull(pending.get(0).getNextRetryAt());
+    }
+
+    @Test
+    void givenFailedDeadAndPendingEvents_whenComputingBacklogStats_thenCountsMatchTheJdbcDefinition() {
+        // A1 goes FAILED and B1 DEAD (dead-blocks-aggregate=true here); A2 and B2 then wait behind
+        // them, C1 doesn't.
+        OutboxEvent a1 = pendingEvent("agg-A");
+        OutboxEvent b1 = pendingEvent("agg-B");
+        save(a1);
+        save(b1);
+        for (OutboxEvent claimed : repository.findPendingEvents(10)) {
+            claimed.markFailed("boom", Duration.ofHours(1));
+            if (claimed.getId().equals(b1.getId())) {
+                claimed.markDead();
+            }
+            repository.update(claimed);
+        }
+        save(pendingEvent("agg-A"));
+        save(pendingEvent("agg-B"));
+        save(OutboxEvent.builder().eventType("E").aggregateType("A").aggregateId("agg-C").payload("{}")
+                .createdAt(Instant.now().minusSeconds(120)).build());
+
+        OutboxBacklogStats stats = repository.currentBacklogStats();
+
+        Assertions.assertEquals(3, stats.pendingCount());
+        Assertions.assertEquals(1, stats.failedCount());
+        Assertions.assertEquals(1, stats.deadCount());
+        Assertions.assertEquals(2, stats.blockedAggregates());
+        Assertions.assertEquals(2, stats.blockedPendingCount());
+        Assertions.assertTrue(stats.oldestPendingAgeSeconds() >= 119, "oldest PENDING age: " + stats.oldestPendingAgeSeconds());
+    }
+
+    @Test
+    void givenEmptyOutbox_whenComputingBacklogStats_thenEverythingIsZero() {
+        Assertions.assertEquals(OutboxBacklogStats.EMPTY, repository.currentBacklogStats());
     }
 
     private static List<String> ids(List<OutboxEvent> events) {

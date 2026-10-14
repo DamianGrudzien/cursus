@@ -19,8 +19,10 @@ import io.github.damiangrudzien.outbox.core.config.OutboxConfig;
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
 import io.github.damiangrudzien.outbox.core.model.OutboxEventStatus;
 import io.github.damiangrudzien.outbox.core.spi.OutboxAdministration;
+import io.github.damiangrudzien.outbox.core.spi.OutboxBacklogStats;
 import io.github.damiangrudzien.outbox.core.spi.OutboxPersistenceException;
 import io.github.damiangrudzien.outbox.core.spi.OutboxRepository;
+import io.github.damiangrudzien.outbox.core.spi.OutboxStatsProvider;
 import io.github.damiangrudzien.outbox.core.spi.StaleLockRecoverable;
 import io.github.damiangrudzien.outbox.core.spi.StaleLockRelease;
 import io.quarkus.arc.properties.IfBuildProperty;
@@ -47,7 +49,8 @@ import java.util.UUID;
  * (required for the multi-document transactions this repository's claim algorithm relies on —
  * a standalone {@code mongod} does not support transactions at all; even a single-node replica
  * set does). Also implements the optional {@link StaleLockRecoverable} and {@link
- * StaleLockRelease} SPIs, mirroring {@code JdbcOutboxRepository}'s lease-based locking, and
+ * StaleLockRelease} SPIs, mirroring {@code JdbcOutboxRepository}'s lease-based locking,
+ * {@link OutboxStatsProvider} (the {@code outbox.backlog.*} gauges) and
  * {@link OutboxAdministration} (count, browse and requeue for operators and the Dev UI).
  * <p>
  * MongoDB has no JTA/XA participation, so unlike {@code JdbcOutboxRepository}, {@link #save}
@@ -74,7 +77,7 @@ import java.util.UUID;
 @ApplicationScoped
 @IfBuildProperty(name = "quarkus.outbox.repository.type", stringValue = "mongodb")
 public class MongoOutboxRepository
-        implements OutboxRepository, StaleLockRecoverable, StaleLockRelease, OutboxAdministration {
+        implements OutboxRepository, StaleLockRecoverable, StaleLockRelease, OutboxStatsProvider, OutboxAdministration {
 
     private final MongoClient mongoClient;
     private final OutboxConfig config;
@@ -339,6 +342,60 @@ public class MongoOutboxRepository
             return (int) collection().deleteMany(Filters.in("_id", ids)).getDeletedCount();
         } catch (RuntimeException e) {
             throw new OutboxPersistenceException("Failed to delete " + status + " outbox events", e);
+        }
+    }
+
+    @Override
+    public OutboxBacklogStats currentBacklogStats() {
+        try {
+            long pending = 0;
+            long failed = 0;
+            long dead = 0;
+            Date oldestPendingCreatedAt = null;
+            for (Document group : collection().aggregate(List.of(
+                    Aggregates.match(Filters.in("status", OutboxEventStatus.PENDING.name(),
+                            OutboxEventStatus.FAILED.name(), OutboxEventStatus.DEAD.name())),
+                    Aggregates.group("$status", Accumulators.sum("count", 1L),
+                            Accumulators.min("oldestCreatedAt", "$createdAt"))))) {
+                long count = ((Number) group.get("count")).longValue();
+                switch (OutboxEventStatus.valueOf(group.getString("_id"))) {
+                    case PENDING -> {
+                        pending = count;
+                        oldestPendingCreatedAt = group.getDate("oldestCreatedAt");
+                    }
+                    case FAILED -> failed = count;
+                    case DEAD -> dead = count;
+                    default -> { }
+                }
+            }
+
+            // Same definition as JdbcOutboxRepository: PENDING events whose aggregate has a FAILED
+            // (or, with dead-blocks-aggregate, DEAD) event. One pass grouped by aggregate, over the
+            // (aggregateId, status) index, instead of one lookup per PENDING event.
+            List<String> blocking = config.ordering().deadBlocksAggregate()
+                    ? List.of(OutboxEventStatus.FAILED.name(), OutboxEventStatus.DEAD.name())
+                    : List.of(OutboxEventStatus.FAILED.name());
+            List<String> statuses = new ArrayList<>(blocking);
+            statuses.add(OutboxEventStatus.PENDING.name());
+            Document blocked = collection().aggregate(List.of(
+                    Aggregates.match(Filters.in("status", statuses)),
+                    Aggregates.group("$aggregateId",
+                            Accumulators.sum("pending", new Document("$cond",
+                                    List.of(new Document("$eq", List.of("$status", OutboxEventStatus.PENDING.name())), 1L, 0L))),
+                            Accumulators.sum("blocking", new Document("$cond",
+                                    List.of(new Document("$in", List.of("$status", blocking)), 1L, 0L)))),
+                    Aggregates.match(Filters.and(Filters.gt("pending", 0), Filters.gt("blocking", 0))),
+                    Aggregates.group(null, Accumulators.sum("aggregates", 1L), Accumulators.sum("pending", "$pending"))))
+                    .first();
+            long blockedAggregates = blocked != null ? ((Number) blocked.get("aggregates")).longValue() : 0;
+            long blockedPending = blocked != null ? ((Number) blocked.get("pending")).longValue() : 0;
+
+            long oldestPendingAgeSeconds = oldestPendingCreatedAt != null
+                    ? Math.max(0, Duration.between(oldestPendingCreatedAt.toInstant(), Instant.now()).getSeconds())
+                    : 0;
+            return new OutboxBacklogStats(pending, failed, dead, oldestPendingAgeSeconds, blockedAggregates, blockedPending);
+        } catch (RuntimeException e) {
+            throw new OutboxPersistenceException("Failed to compute outbox backlog stats", e);
         }
     }
 

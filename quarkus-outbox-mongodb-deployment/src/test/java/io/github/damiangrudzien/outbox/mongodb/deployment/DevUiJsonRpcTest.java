@@ -18,10 +18,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The outbox Dev UI backend ({@code OutboxJsonRpcService}) on MongoDB storage, in a real dev-mode
- * application (MongoDB via Dev Services), called through Dev UI's own JSON-RPC channel. Same
- * checks as the JDBC module's {@code DevUiJsonRpcTest}, plus the backlog fallback: MongoDB storage
- * has no {@code OutboxStatsProvider}, so the counts come from {@code OutboxAdministration} and
- * the numbers only a stats provider computes are left out.
+ * application (MongoDB via Dev Services), called through Dev UI's own JSON-RPC channel — same
+ * checks as the JDBC module's {@code DevUiJsonRpcTest}. (The backlog fallback for a storage
+ * without {@code OutboxStatsProvider} is unit-tested in core, {@code OutboxJsonRpcServiceTest}.)
  */
 public class DevUiJsonRpcTest extends DevUIJsonRPCTest {
 
@@ -39,15 +38,13 @@ public class DevUiJsonRpcTest extends DevUIJsonRPCTest {
     }
 
     @Test
-    void backlogFallsBackToCountsWithoutAStatsProvider() throws Exception {
+    void backlogReportsEveryNumberThePageShows() throws Exception {
         JsonNode backlog = executeJsonRPCMethod("getBacklog");
 
-        assertEquals(0, backlog.get("pending").asLong());
-        assertEquals(0, backlog.get("failed").asLong());
-        assertEquals(0, backlog.get("dead").asLong());
-        for (String key : new String[]{"oldestPendingAgeSeconds", "blockedAggregates", "blockedPending"}) {
-            // Dev UI's JSON-RPC drops null entries; the page shows a missing value as "n/a".
-            assertFalse(backlog.hasNonNull(key), key + " should be missing or null in " + backlog);
+        for (String key : new String[]{"pending", "failed", "dead", "oldestPendingAgeSeconds",
+                "blockedAggregates", "blockedPending"}) {
+            assertTrue(backlog.hasNonNull(key), "missing " + key + " in " + backlog);
+            assertEquals(0, backlog.get(key).asLong(), key);
         }
     }
 
