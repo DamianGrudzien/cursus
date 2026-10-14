@@ -17,7 +17,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
-import lombok.extern.slf4j.Slf4j;
+import org.jboss.logging.Logger;
 import org.slf4j.MDC;
 
 import java.time.Duration;
@@ -89,9 +89,10 @@ import java.util.concurrent.TimeoutException;
  * via CDI {@link Instance}: a repository that doesn't use lease-based locking simply doesn't
  * implement them, and the corresponding step becomes a no-op rather than failing.
  */
-@Slf4j
 @ApplicationScoped
 public class OutboxProcessor {
+
+    private static final Logger log = Logger.getLogger(OutboxProcessor.class);
 
     // MDC keys used in structured logs for DEAD events
     private static final String MDC_EVENT_ID = "outbox.eventId";
@@ -176,7 +177,7 @@ public class OutboxProcessor {
         if (claimedAnything) {
             metrics.recordDrainIterations(iterations);
             if (iterations > 1) {
-                log.debug("Outbox drain run finished after {} cycle(s).", iterations);
+                log.debugf("Outbox drain run finished after %s cycle(s).", iterations);
             }
         }
     }
@@ -218,7 +219,7 @@ public class OutboxProcessor {
             return CycleResult.EMPTY;
         }
 
-        log.debug("Processing {} outbox event(s).", events.size());
+        log.debugf("Processing %s outbox event(s).", events.size());
 
         // One deadline shared by the whole cycle, not restarted per event: sends of different
         // aggregates race each other rather than queue up, so an independent per-event timeout
@@ -368,9 +369,9 @@ public class OutboxProcessor {
                 handlePublishFailure(event, e);
             }
         } catch (RuntimeException unexpected) {
-            log.error("Unexpected error while finalizing outbox event; skipping it for this " +
-                            "cycle: id={}, type={}, aggregateId={}",
-                    event.getId(), event.getEventType(), event.getAggregateId(), unexpected);
+            log.errorf(unexpected, "Unexpected error while finalizing outbox event; skipping it for this " +
+                            "cycle: id=%s, type=%s, aggregateId=%s",
+                    event.getId(), event.getEventType(), event.getAggregateId());
         }
         return false;
     }
@@ -397,8 +398,8 @@ public class OutboxProcessor {
             outcomes.forEach(this::recordPersisted);
             return true;
         } catch (RuntimeException batchFailure) {
-            log.warn("Persisting {} outbox event outcome(s) in one transaction failed; " +
-                    "falling back to one transaction per event.", outcomes.size(), batchFailure);
+            log.warnf(batchFailure, "Persisting %s outbox event outcome(s) in one transaction failed; " +
+                    "falling back to one transaction per event.", outcomes.size());
         }
 
         for (OutboxEvent event : outcomes) {
@@ -406,10 +407,9 @@ public class OutboxProcessor {
                 transactions.persist(event);
                 recordPersisted(event);
             } catch (RuntimeException unexpected) {
-                log.error("Failed to persist {} status of outbox event; it stays PROCESSING " +
-                                "until its lease expires: id={}, type={}, aggregateId={}",
-                        event.getStatus(), event.getId(), event.getEventType(), event.getAggregateId(),
-                        unexpected);
+                log.errorf(unexpected, "Failed to persist %s status of outbox event; it stays PROCESSING " +
+                                "until its lease expires: id=%s, type=%s, aggregateId=%s",
+                        event.getStatus(), event.getId(), event.getEventType(), event.getAggregateId());
             }
         }
         return false;
@@ -425,7 +425,7 @@ public class OutboxProcessor {
         metrics.recordPublished(event.getEventType(), event.getAggregateType());
         metrics.recordPublishLatency(event.getEventType(), event.getAggregateType(),
                 Duration.between(event.getCreatedAt(), Instant.now()));
-        log.debug("Outbox event published: id={}, type={}, aggregateId={}",
+        log.debugf("Outbox event published: id=%s, type=%s, aggregateId=%s",
                 event.getId(), event.getEventType(), event.getAggregateId());
     }
 
@@ -479,7 +479,7 @@ public class OutboxProcessor {
             deletedInBatch = transactions.deletePublishedBatch(config.cleanup().retention(), batchSize);
             totalPublished += deletedInBatch;
         } while (deletedInBatch == batchSize);
-        log.info("Outbox cleanup: deleted {} published event(s) older than {}.",
+        log.infof("Outbox cleanup: deleted %s published event(s) older than %s.",
                 totalPublished, config.cleanup().retention());
 
         if (config.cleanup().deadEnabled()) {
@@ -489,7 +489,7 @@ public class OutboxProcessor {
                 deletedDeadInBatch = transactions.deleteDeadBatch(config.cleanup().deadRetention(), batchSize);
                 totalDead += deletedDeadInBatch;
             } while (deletedDeadInBatch == batchSize);
-            log.info("Outbox cleanup: deleted {} dead event(s) older than {}.",
+            log.infof("Outbox cleanup: deleted %s dead event(s) older than %s.",
                     totalDead, config.cleanup().deadRetention());
         }
     }
@@ -528,13 +528,13 @@ public class OutboxProcessor {
      */
     private CompletableFuture<Void> processAsyncEvent(OutboxEvent event) {
         try {
-            log.debug("Publishing async outbox event: id={}, type={}, aggregateId={}",
+            log.debugf("Publishing async outbox event: id=%s, type=%s, aggregateId=%s",
                     event.getId(), event.getEventType(), event.getAggregateId());
 
             return publisher.publishAsync(decodeForPublishing(event));
         } catch (Exception ex) {
-            log.debug("Publisher threw synchronously for outbox event: id={}, type={}",
-                    event.getId(), event.getEventType(), ex);
+            log.debugf(ex, "Publisher threw synchronously for outbox event: id=%s, type=%s",
+                    event.getId(), event.getEventType());
             return CompletableFuture.failedFuture(ex);
         }
     }
@@ -552,7 +552,7 @@ public class OutboxProcessor {
         event.markFailed(ex.getMessage(), config.retry().baseDelay());
         int attempts = event.getRetryCount();
 
-        log.warn("Failed to publish outbox event: id={}, type={}, aggregateId={}, attempt={}, error={}",
+        log.warnf("Failed to publish outbox event: id=%s, type=%s, aggregateId=%s, attempt=%s, error=%s",
                 event.getId(), event.getEventType(), event.getAggregateId(), attempts, ex.getMessage());
 
         metrics.recordFailed(event.getEventType(), event.getAggregateType());
@@ -595,9 +595,8 @@ public class OutboxProcessor {
             MDC.put(MDC_RETRY_COUNT, String.valueOf(event.getRetryCount()));
             MDC.put(MDC_LAST_ERROR, event.getLastError());
 
-            log.error(
-                    "[OUTBOX-DEAD] Event exceeded max retry attempts and requires manual intervention. " +
-                            "eventId={}, eventType={}, aggregateType={}, aggregateId={}, attempts={}, lastError={}",
+            log.errorf("[OUTBOX-DEAD] Event exceeded max retry attempts and requires manual intervention. " +
+                            "eventId=%s, eventType=%s, aggregateType=%s, aggregateId=%s, attempts=%s, lastError=%s",
                     event.getId(),
                     event.getEventType(),
                     event.getAggregateType(),
@@ -619,9 +618,9 @@ public class OutboxProcessor {
         // fireAsync(), not fire(): reaches @ObservesAsync handlers without blocking this thread.
         deadEventBus.fireAsync(new OutboxDeadEvent(event, event.getRetryCount()))
                 .exceptionally(ex -> {
-                    log.error("OutboxDeadEvent observer threw an exception. " +
-                                    "The event is still marked DEAD in the database. Error: {}",
-                            ex.getMessage(), ex);
+                    log.errorf(ex, "OutboxDeadEvent observer threw an exception. " +
+                                    "The event is still marked DEAD in the database. Error: %s",
+                            ex.getMessage());
                     return null;
                 });
     }

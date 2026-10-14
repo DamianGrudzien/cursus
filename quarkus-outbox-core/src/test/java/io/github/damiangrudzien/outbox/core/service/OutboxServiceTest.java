@@ -33,7 +33,7 @@ class OutboxServiceTest {
         service = new OutboxService(repository, InstanceMocks.of(null));
     }
 
-    private OutboxEvent.OutboxEventBuilder validEvent() {
+    private OutboxEvent.Builder validEvent() {
         return OutboxEvent.builder()
                 .eventType("OrderCreated")
                 .aggregateType("Order")

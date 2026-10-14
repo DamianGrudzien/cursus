@@ -8,7 +8,7 @@ import io.quarkus.arc.properties.IfBuildProperty;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
-import lombok.extern.slf4j.Slf4j;
+import org.jboss.logging.Logger;
 
 /**
  * MongoDB-specific entry point for application code to publish outbox events — the counterpart
@@ -44,10 +44,11 @@ import lombok.extern.slf4j.Slf4j;
  * enlist a {@code ClientSession} into — the caller manages the session's transaction boundary
  * directly instead.
  */
-@Slf4j
 @ApplicationScoped
 @IfBuildProperty(name = "quarkus.outbox.repository.type", stringValue = "mongodb")
 public class MongoOutboxService {
+
+    private static final Logger log = Logger.getLogger(MongoOutboxService.class);
 
     private final MongoOutboxRepository repository;
     private final Instance<OutboxPayloadTransformer> payloadTransformer;
@@ -73,9 +74,9 @@ public class MongoOutboxService {
      */
     public void publish(OutboxEvent event, ClientSession session) {
         OutboxEventPreparer.validate(event);
-        log.debug("Saving outbox event: type={}, aggregateType={}, aggregateId={}",
+        log.debugf("Saving outbox event: type=%s, aggregateType=%s, aggregateId=%s",
                 event.getEventType(), event.getAggregateType(), event.getAggregateId());
         repository.saveWithSession(OutboxEventPreparer.encode(event, payloadTransformer), session);
-        log.debug("Outbox event saved: id={}, type={}", event.getId(), event.getEventType());
+        log.debugf("Outbox event saved: id=%s, type=%s", event.getId(), event.getEventType());
     }
 }

@@ -11,7 +11,6 @@ import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
-import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.NewTopic;
@@ -25,6 +24,7 @@ import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jboss.logging.Logger;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -43,9 +43,10 @@ import java.util.concurrent.TimeUnit;
  * with manual commits (not the producer side's config or any library code) to stay an
  * unbiased observer.
  */
-@Slf4j
 @ApplicationScoped
 public class EventVerifier {
+
+    private static final Logger log = Logger.getLogger(EventVerifier.class);
 
     public static final Set<String> TOPICS = Set.of(OrderService.TOPIC, InventoryService.TOPIC);
 
@@ -122,7 +123,7 @@ public class EventVerifier {
                     violations.increment(result.orderingViolations());
                     kafkaConsumer.commitSync();
                 } catch (RuntimeException e) {
-                    log.warn("Verifier could not store a batch, re-reading it: {}", e.getMessage());
+                    log.warnf("Verifier could not store a batch, re-reading it: %s", e.getMessage());
                     for (TopicPartition partition : records.partitions()) {
                         kafkaConsumer.seek(partition, records.records(partition).get(0).offset());
                     }
@@ -144,7 +145,7 @@ public class EventVerifier {
         String seq = header(record, DomainEventPublisher.HEADER_SEQ);
         String createdAt = header(record, DomainEventPublisher.HEADER_CREATED_AT_MS);
         if (eventId == null || aggregateType == null || seq == null || createdAt == null) {
-            log.warn("Skipping record without outbox headers: {}-{}@{}", record.topic(), record.partition(), record.offset());
+            log.warnf("Skipping record without outbox headers: %s-%s@%s", record.topic(), record.partition(), record.offset());
             return null;
         }
         return new ReceivedEvent(record.topic(), record.partition(), record.offset(), eventId, aggregateType,
@@ -168,16 +169,16 @@ public class EventVerifier {
                         .toList();
                 if (!missing.isEmpty()) {
                     admin.createTopics(missing).all().get(10, TimeUnit.SECONDS);
-                    log.info("Created topics {}", missing);
+                    log.infof("Created topics %s", missing);
                 }
                 return;
             } catch (ExecutionException e) {
                 if (e.getCause() instanceof TopicExistsException) {
                     return;
                 }
-                log.warn("Cannot create verifier topics yet: {}", e.getMessage());
+                log.warnf("Cannot create verifier topics yet: %s", e.getMessage());
             } catch (Exception e) {
-                log.warn("Cannot create verifier topics yet: {}", e.getMessage());
+                log.warnf("Cannot create verifier topics yet: %s", e.getMessage());
             }
             sleep(2000);
         }

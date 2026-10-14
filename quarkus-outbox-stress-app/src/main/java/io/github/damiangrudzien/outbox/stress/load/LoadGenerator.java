@@ -9,7 +9,7 @@ import io.quarkus.runtime.ShutdownEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
-import lombok.extern.slf4j.Slf4j;
+import org.jboss.logging.Logger;
 
 import java.time.Instant;
 import java.util.Map;
@@ -28,9 +28,10 @@ import java.util.concurrent.locks.LockSupport;
  * Orders go through CREATED -> PAID -> SHIPPED, so every order aggregate emits a sequence of
  * events whose order the verifier checks; a share of the traffic hammers a few hot SKUs.
  */
-@Slf4j
 @ApplicationScoped
 public class LoadGenerator {
+
+    private static final Logger log = Logger.getLogger(LoadGenerator.class);
 
     public record Status(boolean running, LoadProfile profile, Instant startedAt, Instant finishedAt,
                          long committed, long intentionalRollbacks, long errors,
@@ -67,7 +68,7 @@ public class LoadGenerator {
         Thread watcher = new Thread(() -> awaitFinish(run, workers), "stress-load-watch");
         watcher.setDaemon(true);
         watcher.start();
-        log.info("Load run started: {}", profile);
+        log.infof("Load run started: %s", profile);
         return run.status();
     }
 
@@ -94,7 +95,7 @@ public class LoadGenerator {
             Thread.currentThread().interrupt();
         }
         run.finishedAt = Instant.now();
-        log.info("Load run finished: {}", run.status());
+        log.infof("Load run finished: %s", run.status());
     }
 
     private final class Run {

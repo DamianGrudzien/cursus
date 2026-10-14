@@ -7,8 +7,8 @@ import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.ObservesAsync;
 import jakarta.inject.Inject;
-import lombok.extern.slf4j.Slf4j;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jboss.logging.Logger;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -21,9 +21,10 @@ import java.time.Instant;
  * into {@code dead_letter}. The report compares it with the number of DEAD outbox rows, which
  * checks that the async CDI notification actually reaches observers under load.
  */
-@Slf4j
 @ApplicationScoped
 public class DeadLetterRecorder {
+
+    private static final Logger log = Logger.getLogger(DeadLetterRecorder.class);
 
     private static final String INSERT_SQL = """
             INSERT INTO dead_letter (event_id, event_type, aggregate_type, aggregate_id, attempts,

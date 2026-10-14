@@ -8,10 +8,10 @@ import jakarta.enterprise.inject.Disposes;
 import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
-import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.common.serialization.StringSerializer;
+import org.jboss.logging.Logger;
 
 import java.time.Duration;
 import java.util.Properties;
@@ -36,9 +36,10 @@ import java.util.Properties;
  * cover can be set via {@code quarkus.outbox.kafka.producer.properties.*} (see
  * {@link OutboxKafkaConfig.Producer#properties()}).
  */
-@Slf4j
 @ApplicationScoped
 public class KafkaProducerFactory {
+
+    private static final Logger log = Logger.getLogger(KafkaProducerFactory.class);
 
     private final OutboxKafkaConfig.Producer config;
     private final Duration publishTimeout;
@@ -84,7 +85,7 @@ public class KafkaProducerFactory {
         long maxBlockMillis = publishTimeout.toMillis();
         props.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, maxBlockMillis);
 
-        log.info("Creating Kafka producer for outbox: bootstrapServers={}, acks={}, idempotence={}, maxBlockMs={}",
+        log.infof("Creating Kafka producer for outbox: bootstrapServers=%s, acks=%s, idempotence=%s, maxBlockMs=%s",
                 config.bootstrapServers(), config.acks(), config.enableIdempotence(), maxBlockMillis);
 
         return new KafkaProducer<>(props);
@@ -101,18 +102,18 @@ public class KafkaProducerFactory {
      */
     void closeProducer(@Disposes KafkaProducer<String, String> producer) {
         Duration closeTimeout = config.closeTimeout();
-        log.info("Closing outbox Kafka producer (flushing buffered records, timeout={})...",
+        log.infof("Closing outbox Kafka producer (flushing buffered records, timeout=%s)...",
                 closeTimeout);
         try {
             producer.flush();
         } catch (Exception e) {
-            log.warn("Failed to flush outbox Kafka producer during shutdown: {}", e.getMessage(), e);
+            log.warnf(e, "Failed to flush outbox Kafka producer during shutdown: %s", e.getMessage());
         }
         try {
             producer.close(closeTimeout);
             log.info("Outbox Kafka producer closed.");
         } catch (Exception e) {
-            log.warn("Failed to close outbox Kafka producer cleanly: {}", e.getMessage(), e);
+            log.warnf(e, "Failed to close outbox Kafka producer cleanly: %s", e.getMessage());
         }
     }
 }

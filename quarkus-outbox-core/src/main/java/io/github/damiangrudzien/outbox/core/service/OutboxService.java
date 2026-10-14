@@ -8,7 +8,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
-import lombok.extern.slf4j.Slf4j;
+import org.jboss.logging.Logger;
 
 /**
  * Primary entry point for application code to publish outbox events.
@@ -42,9 +42,10 @@ import lombok.extern.slf4j.Slf4j;
  * }
  * </pre>
  */
-@Slf4j
 @ApplicationScoped
 public class OutboxService {
+
+    private static final Logger log = Logger.getLogger(OutboxService.class);
 
     private final OutboxRepository repository;
     private final Instance<OutboxPayloadTransformer> payloadTransformer;
@@ -78,9 +79,9 @@ public class OutboxService {
     @Transactional(Transactional.TxType.MANDATORY)
     public void publish(OutboxEvent event) {
         OutboxEventPreparer.validate(event);
-        log.debug("Saving outbox event: type={}, aggregateType={}, aggregateId={}",
+        log.debugf("Saving outbox event: type=%s, aggregateType=%s, aggregateId=%s",
                 event.getEventType(), event.getAggregateType(), event.getAggregateId());
         repository.save(OutboxEventPreparer.encode(event, payloadTransformer));
-        log.debug("Outbox event saved: id={}, type={}", event.getId(), event.getEventType());
+        log.debugf("Outbox event saved: id=%s, type=%s", event.getId(), event.getEventType());
     }
 }

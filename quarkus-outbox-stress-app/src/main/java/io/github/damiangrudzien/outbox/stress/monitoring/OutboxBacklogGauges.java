@@ -8,7 +8,7 @@ import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
-import lombok.extern.slf4j.Slf4j;
+import org.jboss.logging.Logger;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -26,9 +26,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * Exposes what the library itself doesn't: the outbox backlog per status and the age of the
  * oldest undelivered event (the real "outbox lag"), as Prometheus gauges.
  */
-@Slf4j
 @ApplicationScoped
 public class OutboxBacklogGauges {
+
+    private static final Logger log = Logger.getLogger(OutboxBacklogGauges.class);
 
     private static final List<String> STATUSES = List.of("PENDING", "PROCESSING", "PUBLISHED", "FAILED", "DEAD");
 
@@ -72,7 +73,7 @@ public class OutboxBacklogGauges {
                 oldestUndeliveredAgeMs.set(oldest == null ? 0 : Duration.between(oldest.toInstant(), Instant.now()).toMillis());
             }
         } catch (SQLException e) {
-            log.warn("Cannot refresh outbox backlog gauges: {}", e.getMessage());
+            log.warnf("Cannot refresh outbox backlog gauges: %s", e.getMessage());
         }
     }
 }

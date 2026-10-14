@@ -10,7 +10,7 @@ import io.micrometer.core.instrument.Tags;
 import io.micrometer.core.instrument.Timer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import lombok.extern.slf4j.Slf4j;
+import org.jboss.logging.Logger;
 
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicLong;
@@ -61,9 +61,10 @@ import java.util.concurrent.atomic.AtomicLong;
  *   summary: "Outbox DEAD events detected — manual intervention required"
  * </pre>
  */
-@Slf4j
 @ApplicationScoped
 public class OutboxMetrics {
+
+    private static final Logger log = Logger.getLogger(OutboxMetrics.class);
 
     // Metric names
     public static final String METRIC_PUBLISHED  = "outbox.events.published";

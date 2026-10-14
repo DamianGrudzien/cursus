@@ -103,7 +103,7 @@ public interface OutboxConfig {
          * After a claim-publish-persist cycle, {@code OutboxProcessor} immediately starts another
          * one as long as the previous cycle made progress — it claimed and published at least one
          * event, persisted the outcomes without falling back to per-event transactions, and its
-         * sends didn't run into {@link Publish#timeoutSeconds()} — this budget hasn't elapsed,
+         * sends didn't run into {@link Publish#timeout()} — this budget hasn't elapsed,
          * and the application isn't shutting down. The loop continues on <em>any</em> non-empty
          * claim, not only on a full batch: a handful of hot aggregates never fill a batch (each
          * contributes at most one event per claim), yet are exactly the backlog draining exists
@@ -208,7 +208,7 @@ public interface OutboxConfig {
          * always a chain of one. {@code 1} restores the one-event-per-aggregate-per-claim
          * behavior. Must be at least {@code 1}; values above {@link Polling#batchSize()} are
          * allowed and simply can't take effect (a claim never returns more than a batch). A chain
-         * is bounded by {@link Publish#timeoutSeconds()} as a whole — events not yet handed off
+         * is bounded by {@link Publish#timeout()} as a whole — events not yet handed off
          * when that budget runs out are released, not failed — so {@code K * broker round-trip}
          * should stay comfortably below it.
          * <p>

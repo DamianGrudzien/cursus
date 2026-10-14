@@ -4,7 +4,7 @@ import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
-import lombok.extern.slf4j.Slf4j;
+import org.jboss.logging.Logger;
 
 /**
  * Test-only stand-in for what real consumers get from {@code JdbcOutboxRecorder} at
@@ -19,9 +19,10 @@ import lombok.extern.slf4j.Slf4j;
  * it racing against anything (see {@code JdbcOutboxRecorder} for why the equivalent production bean used to race
  * against Quarkus Scheduler's own {@code @Observes @Priority(PLATFORM_BEFORE) StartupEvent}).
  */
-@Slf4j
 @ApplicationScoped
 public class TestOutboxTableInitializer {
+
+    private static final Logger log = Logger.getLogger(TestOutboxTableInitializer.class);
 
     private final boolean autoCreateTable;
 

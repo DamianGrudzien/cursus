@@ -15,7 +15,7 @@ import io.github.damiangrudzien.outbox.core.spi.StaleLockRelease;
 import io.quarkus.arc.properties.IfBuildProperty;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import lombok.extern.slf4j.Slf4j;
+import org.jboss.logging.Logger;
 
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
@@ -106,11 +106,12 @@ import java.util.UUID;
  * quarkus.outbox.jdbc.lease-duration=30
  * </pre>
  */
-@Slf4j
 @ApplicationScoped
 @IfBuildProperty(name = "quarkus.outbox.repository.type", stringValue = "jdbc", enableIfMissing = true)
 public class JdbcOutboxRepository
         implements OutboxRepository, StaleLockRecoverable, StaleLockRelease, OutboxStatsProvider, OutboxAdministration {
+
+    private static final Logger log = Logger.getLogger(JdbcOutboxRepository.class);
 
     // -------------------------------------------------------------------------
     // Fields
@@ -326,7 +327,7 @@ public class JdbcOutboxRepository
                 claimPs.executeUpdate();
             }
 
-            log.debug("Claimed {} event(s) in {} chain(s) for processing (instanceId={}).",
+            log.debugf("Claimed %s event(s) in %s chain(s) for processing (instanceId=%s).",
                     claimedIds.size(), heads.size(), instanceId);
 
         } catch (SQLException e) {
@@ -398,7 +399,7 @@ public class JdbcOutboxRepository
             prefix++;
         }
         if (prefix < locked.size()) {
-            log.debug("Chain tail of aggregate {} cut from {} to {} event(s): a row in between is " +
+            log.debugf("Chain tail of aggregate %s cut from %s to %s event(s): a row in between is " +
                     "locked by another transaction.", head.aggregateId(), locked.size(), prefix);
         }
         return locked.subList(0, prefix);
@@ -505,8 +506,8 @@ public class JdbcOutboxRepository
     }
 
     private void warnUpdateSkipped(OutboxEvent event) {
-        log.warn("Outbox event update skipped: lease no longer owned by this instance " +
-                        "(id={}, attemptedStatus={}, instanceId={}). The event was likely " +
+        log.warnf("Outbox event update skipped: lease no longer owned by this instance " +
+                        "(id=%s, attemptedStatus=%s, instanceId=%s). The event was likely " +
                         "reclaimed by another instance after a stale-lock recovery.",
                 event.getId(), event.getStatus(), instanceId);
     }
@@ -582,7 +583,7 @@ public class JdbcOutboxRepository
                 ps -> ps.setTimestamp(1, Timestamp.from(Instant.now()), utcCalendar()));
 
         if (recovered > 0) {
-            log.warn("Recovered {} stale-locked outbox event(s) back to PENDING (instanceId={}).",
+            log.warnf("Recovered %s stale-locked outbox event(s) back to PENDING (instanceId=%s).",
                     recovered, instanceId);
         }
         return recovered;
@@ -619,7 +620,7 @@ public class JdbcOutboxRepository
             createIndexIfMissing(conn, "idx_outbox_published_at", OutboxSql.CREATE_PUBLISHED_AT_INDEX_SQL);
             createIndexIfMissing(conn, "idx_outbox_status_next_retry_at", OutboxSql.CREATE_NEXT_RETRY_AT_INDEX_SQL);
             createIndexIfMissing(conn, "idx_outbox_aggregate_seq", OutboxSql.CREATE_AGGREGATE_SEQ_INDEX_SQL);
-            log.info("Outbox JDBC table initialized (instanceId={}).", instanceId);
+            log.infof("Outbox JDBC table initialized (instanceId=%s).", instanceId);
 
         } catch (SQLException e) {
             throw new OutboxPersistenceException("Failed to create outbox table", e);
@@ -658,8 +659,8 @@ public class JdbcOutboxRepository
         try (Statement stmt = conn.createStatement()) {
             stmt.execute(createIndexSql);
         } catch (SQLException ex) {
-            log.warn("Failed to create index {} on outbox_events (may already exist from a " +
-                    "concurrent startup, or the schema is Flyway/Liquibase-managed): {}",
+            log.warnf("Failed to create index %s on outbox_events (may already exist from a " +
+                    "concurrent startup, or the schema is Flyway/Liquibase-managed): %s",
                     indexName, ex.getMessage());
         }
     }
@@ -670,7 +671,7 @@ public class JdbcOutboxRepository
                 ps -> ps.setString(1, instanceId));
 
         if (released > 0) {
-            log.warn("Released {} locked outbox event(s) back to PENDING (instanceId={}).",
+            log.warnf("Released %s locked outbox event(s) back to PENDING (instanceId=%s).",
                     released, instanceId);
         }
         return released;
@@ -771,7 +772,7 @@ public class JdbcOutboxRepository
                 claimPs.executeUpdate();
             }
 
-            log.debug("Claimed {} event(s) for processing (instanceId={}).",
+            log.debugf("Claimed %s event(s) for processing (instanceId=%s).",
                     claimedIds.size(), instanceId);
 
         } catch (SQLException e) {

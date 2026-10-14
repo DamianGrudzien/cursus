@@ -5,7 +5,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import lombok.extern.slf4j.Slf4j;
+import org.jboss.logging.Logger;
 
 import java.util.Collections;
 import java.util.Map;
@@ -31,9 +31,10 @@ import java.util.Map;
  * persisted). {@link #deserialize(String)} maps {@code null} and a blank string to an empty,
  * unmodifiable map — never {@code null}.
  */
-@Slf4j
 @ApplicationScoped
 public class OutboxHeadersSerializer {
+
+    private static final Logger log = Logger.getLogger(OutboxHeadersSerializer.class);
 
     private static final TypeReference<Map<String, String>> MAP_TYPE =
             new TypeReference<>() {};
@@ -86,7 +87,7 @@ public class OutboxHeadersSerializer {
             // more likely to be enabled in production than the storage layer's own access
             // controls on the headers column — logging it here would be a second, easily
             // overlooked place secrets leak from.
-            log.warn("Outbox headers are not a valid JSON object ({} chars); reading them as empty.", raw.length());
+            log.warnf("Outbox headers are not a valid JSON object (%s chars); reading them as empty.", raw.length());
             return Collections.emptyMap();
         }
     }

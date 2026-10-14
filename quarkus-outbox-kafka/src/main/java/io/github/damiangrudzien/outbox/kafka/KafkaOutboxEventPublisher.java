@@ -6,12 +6,12 @@ import io.github.damiangrudzien.outbox.core.spi.OutboxEventPublisher;
 import io.github.damiangrudzien.outbox.core.spi.OutboxPublishException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.producer.Callback;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.header.internals.RecordHeaders;
+import org.jboss.logging.Logger;
 import org.jspecify.annotations.NonNull;
 
 import java.nio.charset.StandardCharsets;
@@ -50,9 +50,10 @@ import java.util.regex.Pattern;
  * The Kafka message key is always the event's {@code aggregateId}, which keeps every event for
  * a given aggregate in the same partition and therefore delivered in order.
  */
-@Slf4j
 @ApplicationScoped
 public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
+
+    private static final Logger log = Logger.getLogger(KafkaOutboxEventPublisher.class);
 
     /**
      * Header name that allows an individual event to override the destination topic. Only
@@ -95,7 +96,7 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
         try {
             Future<RecordMetadata> future = producer.send(record);
             RecordMetadata metadata = future.get(publishTimeout.toNanos(), TimeUnit.NANOSECONDS);
-            log.debug("Kafka ack: topic={}, partition={}, offset={}",
+            log.debugf("Kafka ack: topic=%s, partition=%s, offset=%s",
                     metadata.topic(), metadata.partition(), metadata.offset());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -152,7 +153,7 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
         RecordHeaders kafkaHeaders = buildHeaders(event);
         ProducerRecord<String, String> record = new ProducerRecord<>(topic, null, key, value, kafkaHeaders);
 
-        log.debug("Sending outbox event to Kafka: topic={}, key={}, eventId={}",
+        log.debugf("Sending outbox event to Kafka: topic=%s, key=%s, eventId=%s",
                 topic, key, event.getId());
         return record;
     }

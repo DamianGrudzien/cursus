@@ -28,10 +28,10 @@ import io.github.damiangrudzien.outbox.core.spi.StaleLockRelease;
 import io.quarkus.arc.properties.IfBuildProperty;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import lombok.extern.slf4j.Slf4j;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jboss.logging.Logger;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -73,11 +73,12 @@ import java.util.UUID;
  * seq} eligible event(s) per remaining aggregate, then atomically mark them {@code PROCESSING} —
  * all within one transaction, so no other instance can observe or act on a partial result.
  */
-@Slf4j
 @ApplicationScoped
 @IfBuildProperty(name = "quarkus.outbox.repository.type", stringValue = "mongodb")
 public class MongoOutboxRepository
         implements OutboxRepository, StaleLockRecoverable, StaleLockRelease, OutboxStatsProvider, OutboxAdministration {
+
+    private static final Logger log = Logger.getLogger(MongoOutboxRepository.class);
 
     private final MongoClient mongoClient;
     private final OutboxConfig config;
@@ -130,7 +131,7 @@ public class MongoOutboxRepository
         coll.createIndex(Indexes.ascending("status", "nextRetryAt"));
         coll.createIndex(Indexes.ascending("status", "publishedAt"));
         coll.createIndex(Indexes.ascending("status", "createdAt"));
-        log.info("Outbox MongoDB collection initialized (instanceId={}).", instanceId);
+        log.infof("Outbox MongoDB collection initialized (instanceId=%s).", instanceId);
     }
 
     @Override
@@ -304,8 +305,8 @@ public class MongoOutboxRepository
     }
 
     private void warnUpdateSkipped(OutboxEvent event) {
-        log.warn("Outbox event update skipped: lease no longer owned by this instance " +
-                        "(id={}, attemptedStatus={}, instanceId={}). The event was likely " +
+        log.warnf("Outbox event update skipped: lease no longer owned by this instance " +
+                        "(id=%s, attemptedStatus=%s, instanceId=%s). The event was likely " +
                         "reclaimed by another instance after a stale-lock recovery.",
                 event.getId(), event.getStatus(), instanceId);
     }
@@ -457,7 +458,7 @@ public class MongoOutboxRepository
                         Updates.set("lockedBy", null), Updates.set("lockedUntil", null)));
         long recovered = result.getModifiedCount();
         if (recovered > 0) {
-            log.warn("Recovered {} stale-locked outbox event(s) back to PENDING (instanceId={}).",
+            log.warnf("Recovered %s stale-locked outbox event(s) back to PENDING (instanceId=%s).",
                     recovered, instanceId);
         }
         return recovered;

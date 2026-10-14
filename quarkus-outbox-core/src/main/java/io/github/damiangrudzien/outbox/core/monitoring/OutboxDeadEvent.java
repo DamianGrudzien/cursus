@@ -1,7 +1,6 @@
 package io.github.damiangrudzien.outbox.core.monitoring;
 
 import io.github.damiangrudzien.outbox.core.model.OutboxEvent;
-import lombok.Getter;
 
 import java.time.Instant;
 
@@ -41,32 +40,45 @@ import java.time.Instant;
  * }
  * </pre>
  */
-@Getter
 public class OutboxDeadEvent {
 
-    /**
-     * The event as it was at the moment it was marked DEAD — already {@code status = DEAD} with
-     * {@code retryCount}/{@code lastError} reflecting the final failed attempt.
-     */
     private final OutboxEvent outboxEvent;
-
-    /**
-     * When this {@code OutboxDeadEvent} instance was constructed, i.e. when
-     * {@code OutboxProcessor} detected the DEAD transition — not when the underlying event was
-     * originally created or first failed.
-     */
     private final Instant occurredAt;
-
-    /**
-     * Total number of publish attempts made before giving up, i.e.
-     * {@link OutboxEvent#getRetryCount()} at the moment of the DEAD transition.
-     */
     private final int totalAttempts;
 
+    /**
+     * @param outboxEvent   the event that went DEAD, already in that state
+     * @param totalAttempts publish attempts made before giving up
+     */
     public OutboxDeadEvent(OutboxEvent outboxEvent, int totalAttempts) {
-        this.outboxEvent  = outboxEvent;
-        this.occurredAt   = Instant.now();
+        this.outboxEvent = outboxEvent;
+        this.occurredAt = Instant.now();
         this.totalAttempts = totalAttempts;
+    }
+
+    /**
+     * @return the event as it was at the moment it was marked DEAD — already
+     *         {@code status = DEAD}, with {@code retryCount}/{@code lastError} reflecting the final
+     *         failed attempt
+     */
+    public OutboxEvent getOutboxEvent() {
+        return outboxEvent;
+    }
+
+    /**
+     * @return when this notification was created, i.e. when {@code OutboxProcessor} detected the
+     *         DEAD transition — not when the underlying event was created or first failed
+     */
+    public Instant getOccurredAt() {
+        return occurredAt;
+    }
+
+    /**
+     * @return total number of publish attempts made before giving up, i.e.
+     *         {@link OutboxEvent#getRetryCount()} at the moment of the DEAD transition
+     */
+    public int getTotalAttempts() {
+        return totalAttempts;
     }
 
     @Override

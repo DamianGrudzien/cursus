@@ -5,7 +5,7 @@ import io.github.damiangrudzien.outbox.mongodb.MongoOutboxRepository;
 import io.github.damiangrudzien.outbox.mongodb.OutboxMongodbConfig;
 import io.quarkus.arc.runtime.BeanContainer;
 import io.quarkus.runtime.annotations.Recorder;
-import lombok.extern.slf4j.Slf4j;
+import org.jboss.logging.Logger;
 
 /**
  * Creates the outbox collection at {@code RUNTIME_INIT}, before {@code StartupEvent} is fired —
@@ -13,9 +13,10 @@ import lombok.extern.slf4j.Slf4j;
  * {@code @Observes StartupEvent} bean would race against Quarkus Scheduler's own
  * {@code @Observes @Priority(PLATFORM_BEFORE) StartupEvent} listener.
  */
-@Slf4j
 @Recorder
 public class MongoOutboxRecorder {
+
+    private static final Logger log = Logger.getLogger(MongoOutboxRecorder.class);
 
     /**
      * Re-checks the lease-vs-publish-timeout rule against the real runtime values at {@code

@@ -5,7 +5,7 @@ import io.github.damiangrudzien.outbox.jdbc.JdbcOutboxRepository;
 import io.github.damiangrudzien.outbox.jdbc.OutboxJdbcConfig;
 import io.quarkus.arc.runtime.BeanContainer;
 import io.quarkus.runtime.annotations.Recorder;
-import lombok.extern.slf4j.Slf4j;
+import org.jboss.logging.Logger;
 
 /**
  * Creates the outbox table at RUNTIME_INIT, before {@code StartupEvent} is fired.
@@ -20,9 +20,10 @@ import lombok.extern.slf4j.Slf4j;
  * StartupEvent} fires at all, since Quarkus ARC's own lifecycle build step consumes every
  * {@code ServiceStartBuildItem} before recording the event dispatch.
  */
-@Slf4j
 @Recorder
 public class JdbcOutboxRecorder {
+
+    private static final Logger log = Logger.getLogger(JdbcOutboxRecorder.class);
 
     /**
      * Bytecode-recorded at {@code RUNTIME_INIT} to conditionally create the outbox table before

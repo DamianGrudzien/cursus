@@ -4,7 +4,7 @@ import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
-import lombok.extern.slf4j.Slf4j;
+import org.jboss.logging.Logger;
 
 /**
  * Test-only stand-in for what real consumers get from {@code MongoOutboxRecorder} at
@@ -13,9 +13,10 @@ import lombok.extern.slf4j.Slf4j;
  * {@code quarkus-outbox-mongodb-deployment}, so the recorder-based collection creation never
  * runs here. Deliberately kept out of {@code src/main/java} so it never ships to real consumers.
  */
-@Slf4j
 @ApplicationScoped
 public class TestOutboxCollectionInitializer {
+
+    private static final Logger log = Logger.getLogger(TestOutboxCollectionInitializer.class);
 
     private final boolean autoCreateCollection;
     private final MongoOutboxRepository repository;

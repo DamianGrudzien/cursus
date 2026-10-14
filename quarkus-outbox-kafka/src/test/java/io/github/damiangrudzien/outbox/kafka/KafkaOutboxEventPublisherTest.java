@@ -31,7 +31,7 @@ class KafkaOutboxEventPublisherTest {
                 smallRyeConfig.getConfigMapping(OutboxConfig.class));
     }
 
-    private static OutboxEvent.OutboxEventBuilder baseEvent() {
+    private static OutboxEvent.Builder baseEvent() {
         return OutboxEvent.builder()
                 .id("1")
                 .eventType("OrderCreated")
