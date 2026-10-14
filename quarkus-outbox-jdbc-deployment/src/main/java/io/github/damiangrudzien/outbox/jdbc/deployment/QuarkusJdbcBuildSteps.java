@@ -28,13 +28,13 @@ import java.time.Duration;
 public class QuarkusJdbcBuildSteps {
 
     /**
-     * Registers this extension under the feature name {@code "dgq-jdbc-outbox"} — see
+     * Registers this extension under the feature name {@code "outbox-jdbc"} — see
      * {@code QuarkusCoreBuildSteps.buildSteps()} for why every extension deployment module
      * needs to produce one of these.
      */
     @BuildStep
     public FeatureBuildItem buildSteps() {
-        return new FeatureBuildItem("dgq-jdbc-outbox");
+        return new FeatureBuildItem("outbox-jdbc");
     }
 
     /**

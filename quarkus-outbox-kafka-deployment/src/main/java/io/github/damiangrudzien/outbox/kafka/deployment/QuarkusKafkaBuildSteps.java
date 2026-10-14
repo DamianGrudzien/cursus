@@ -23,13 +23,13 @@ public class QuarkusKafkaBuildSteps {
     private static final Logger LOG = Logger.getLogger(QuarkusKafkaBuildSteps.class);
 
     /**
-     * Registers this extension under the feature name {@code "dgq-kafka-outbox"} — see
+     * Registers this extension under the feature name {@code "outbox-kafka"} — see
      * {@code QuarkusCoreBuildSteps.buildSteps()} for why every extension deployment module
      * needs to produce one of these.
      */
     @BuildStep
     public FeatureBuildItem buildSteps() {
-        return new FeatureBuildItem("dgq-kafka-outbox");
+        return new FeatureBuildItem("outbox-kafka");
     }
 
     /**

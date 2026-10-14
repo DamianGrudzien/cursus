@@ -38,13 +38,13 @@ public class QuarkusMongodbBuildSteps {
     private static final DotName OUTBOX_SERVICE = DotName.createSimple(OutboxService.class);
 
     /**
-     * Registers this extension under the feature name {@code "dgq-mongodb-outbox"} — see
+     * Registers this extension under the feature name {@code "outbox-mongodb"} — see
      * {@code QuarkusCoreBuildSteps.buildSteps()} for why every extension deployment module
      * needs to produce one of these.
      */
     @BuildStep
     public FeatureBuildItem buildSteps() {
-        return new FeatureBuildItem("dgq-mongodb-outbox");
+        return new FeatureBuildItem("outbox-mongodb");
     }
 
     /**

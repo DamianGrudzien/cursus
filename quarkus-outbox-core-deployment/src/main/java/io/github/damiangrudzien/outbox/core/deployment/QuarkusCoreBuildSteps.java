@@ -39,7 +39,7 @@ import java.util.List;
 public class QuarkusCoreBuildSteps {
 
     /**
-     * Registers this extension under the feature name {@code "dgq-core-outbox"}. This is what
+     * Registers this extension under the feature name {@code "outbox-core"}. This is what
      * makes {@code quarkus-outbox-core} show up in Quarkus's "Installed Features" build report
      * and is what the {@code quarkus-extension-maven-plugin}-generated descriptor expects every
      * augmenting deployment module to produce — without it the module wouldn't be recognized as
@@ -47,7 +47,7 @@ public class QuarkusCoreBuildSteps {
      */
     @BuildStep
     public FeatureBuildItem buildSteps() {
-        return new FeatureBuildItem("dgq-core-outbox");
+        return new FeatureBuildItem("outbox-core");
     }
 
     /**
