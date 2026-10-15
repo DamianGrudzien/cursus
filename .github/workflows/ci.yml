@@ -29,8 +29,11 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
 
+      # -Prelease also builds the sources and javadoc jars Maven Central requires (doclint
+      # all,-missing, warnings fail the build), so a broken {@link} fails here, not at release
+      # time; -Dgpg.skip because CI has no signing key.
       - name: Build and test
-        run: mvn -B verify
+        run: mvn -B verify -Prelease -Dgpg.skip
 
   # Builds quarkus-outbox-integration-tests (JDBC + Kafka) and
   # quarkus-outbox-mongodb-integration-tests (MongoDB + Kafka) as native executables and runs each

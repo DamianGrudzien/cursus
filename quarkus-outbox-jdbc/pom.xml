@@ -13,6 +13,7 @@
     <artifactId>quarkus-outbox-jdbc</artifactId>
     <packaging>jar</packaging>
     <name>Quarkus Outbox - JDBC Repository</name>
+    <description>Transactional outbox storage in a PostgreSQL, MySQL or MariaDB table, written in the same JTA transaction as the business data.</description>
 
     <dependencies>
         <dependency>
@@ -29,7 +30,7 @@
         </dependency>
         <dependency>
             <groupId>io.quarkus</groupId>
-            <artifactId>quarkus-junit5</artifactId>
+            <artifactId>quarkus-junit</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>

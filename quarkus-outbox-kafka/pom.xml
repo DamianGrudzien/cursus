@@ -13,6 +13,7 @@
     <artifactId>quarkus-outbox-kafka</artifactId>
     <packaging>jar</packaging>
     <name>Quarkus Outbox - Kafka Publisher</name>
+    <description>Publishes transactional outbox events to Apache Kafka, keyed by aggregate id to keep per-aggregate order.</description>
 
     <dependencies>
         <dependency>
@@ -37,7 +38,7 @@
         </dependency>
         <dependency>
             <groupId>io.quarkus</groupId>
-            <artifactId>quarkus-junit5</artifactId>
+            <artifactId>quarkus-junit</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>

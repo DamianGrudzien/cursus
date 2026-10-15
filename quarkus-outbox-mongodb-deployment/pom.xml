@@ -13,6 +13,7 @@
     <artifactId>quarkus-outbox-mongodb-deployment</artifactId>
     <packaging>jar</packaging>
     <name>Quarkus Outbox - MongoDB Repository Deployment</name>
+    <description>Build-time part of the quarkus-outbox-mongodb extension.</description>
 
     <!--
         quarkus-outbox-mongodb depends on quarkus-outbox-core, which is its own extension too

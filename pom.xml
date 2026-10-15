@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!-- child.project.url.inherit.append.path=false: every module points at the repository root, not
+     at a non-existent .../quarkus-outbox/<artifactId> page (same for scm below). -->
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd"
+         child.project.url.inherit.append.path="false">
     <modelVersion>4.0.0</modelVersion>
 
     <groupId>io.github.damiangrudzien</groupId>
@@ -10,7 +13,39 @@
     <packaging>pom</packaging>
 
     <name>Quarkus Outbox Pattern - Parent</name>
-    <description>Transactional Outbox Pattern implementation for Quarkus</description>
+    <description>Transactional Outbox Pattern implementation for Quarkus: JDBC or MongoDB storage, Kafka publishing</description>
+    <url>https://github.com/DamianGrudzien/quarkus-outbox</url>
+    <inceptionYear>2026</inceptionYear>
+
+    <licenses>
+        <license>
+            <name>MIT License</name>
+            <url>https://opensource.org/licenses/MIT</url>
+            <distribution>repo</distribution>
+        </license>
+    </licenses>
+
+    <developers>
+        <developer>
+            <id>DamianGrudzien</id>
+            <name>Damian Grudzień</name>
+            <url>https://github.com/DamianGrudzien</url>
+        </developer>
+    </developers>
+
+    <scm child.scm.connection.inherit.append.path="false"
+         child.scm.developerConnection.inherit.append.path="false"
+         child.scm.url.inherit.append.path="false">
+        <connection>scm:git:https://github.com/DamianGrudzien/quarkus-outbox.git</connection>
+        <developerConnection>scm:git:git@github.com:DamianGrudzien/quarkus-outbox.git</developerConnection>
+        <url>https://github.com/DamianGrudzien/quarkus-outbox</url>
+        <tag>HEAD</tag>
+    </scm>
+
+    <issueManagement>
+        <system>GitHub Issues</system>
+        <url>https://github.com/DamianGrudzien/quarkus-outbox/issues</url>
+    </issueManagement>
 
     <modules>
         <module>quarkus-outbox-core</module>
@@ -28,12 +63,10 @@
         <module>quarkus-outbox-stress-app</module>
     </modules>
     <!--
-        quarkus-outbox-core has two proper Quarkus extensions on top of it - quarkus-outbox-jdbc
-        (+ -deployment) and quarkus-outbox-kafka (+ -deployment) - each with its own
-        quarkus-extension-maven-plugin (generates quarkus-extension.yaml) and BuildSteps
-        in the matching -deployment module (AdditionalBeanBuildItem instead of a manual
-        jandex-maven-plugin). A shared quarkus-outbox-deployment (build-time config
-        validation + Dev UI) is not implemented yet.
+        Published to Maven Central (mvn deploy -Prelease): this parent plus the four extensions -
+        quarkus-outbox-core, -jdbc, -mongodb, -kafka - and their -deployment modules. The test
+        modules (*-integration-tests, *-it, stress-app) set maven.deploy.skip and are never
+        published.
     -->
 
     <properties>
@@ -42,6 +75,7 @@
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <quarkus.version>3.38.2</quarkus.version>
+        <central-publishing-plugin.version>0.11.0</central-publishing-plugin.version>
     </properties>
 
     <dependencyManagement>
@@ -113,7 +147,104 @@
                         </execution>
                     </executions>
                 </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-source-plugin</artifactId>
+                    <version>3.4.0</version>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-javadoc-plugin</artifactId>
+                    <version>3.12.0</version>
+                    <configuration>
+                        <!-- Every doclint check except "missing" (an undocumented member or
+                             @return); a broken {@link} or bad HTML fails the build. -->
+                        <doclint>all,-missing</doclint>
+                        <failOnWarnings>true</failOnWarnings>
+                        <quiet>true</quiet>
+                    </configuration>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-gpg-plugin</artifactId>
+                    <version>3.2.8</version>
+                </plugin>
             </plugins>
         </pluginManagement>
     </build>
+
+    <profiles>
+        <!--
+            mvn -B deploy -Prelease: sources and javadoc jars, GPG signatures, and one upload of
+            every published module to the Central Portal as a single deployment bundle (needs the
+            "central" server credentials in settings.xml and a GPG key). autoPublish=false leaves
+            the validated bundle in the portal for a manual "Publish". A dry run without either:
+            mvn -B install -Prelease -Dgpg.skip, or deploy with -DskipPublishing=true, which only
+            writes target/central-publishing/central-bundle.zip.
+        -->
+        <profile>
+            <id>release</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-source-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>attach-sources</id>
+                                <goals>
+                                    <goal>jar-no-fork</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-javadoc-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>attach-javadocs</id>
+                                <goals>
+                                    <goal>jar</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-gpg-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>sign-artifacts</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>sign</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.sonatype.central</groupId>
+                        <artifactId>central-publishing-maven-plugin</artifactId>
+                        <version>${central-publishing-plugin.version}</version>
+                        <extensions>true</extensions>
+                        <configuration>
+                            <publishingServerId>central</publishingServerId>
+                            <autoPublish>false</autoPublish>
+                            <!-- The plugin ignores maven.deploy.skip: without this list the test
+                                 modules land in the bundle, and Central rejects the whole
+                                 deployment (no sources/javadoc/signatures for them). -->
+                            <excludeArtifacts>
+                                <excludeArtifact>quarkus-outbox-integration-tests</excludeArtifact>
+                                <excludeArtifact>quarkus-outbox-mongodb-integration-tests</excludeArtifact>
+                                <excludeArtifact>quarkus-outbox-mysql-it</excludeArtifact>
+                                <excludeArtifact>quarkus-outbox-mariadb-it</excludeArtifact>
+                                <excludeArtifact>quarkus-outbox-stress-app</excludeArtifact>
+                            </excludeArtifacts>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

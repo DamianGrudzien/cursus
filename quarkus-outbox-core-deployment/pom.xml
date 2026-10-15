@@ -13,6 +13,7 @@
     <artifactId>quarkus-outbox-core-deployment</artifactId>
     <packaging>jar</packaging>
     <name>Quarkus Outbox - Core Deployment</name>
+    <description>Build-time part of the quarkus-outbox-core extension.</description>
 
     <dependencies>
         <dependency>

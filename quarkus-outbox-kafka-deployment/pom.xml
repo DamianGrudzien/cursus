@@ -13,6 +13,7 @@
     <artifactId>quarkus-outbox-kafka-deployment</artifactId>
     <packaging>jar</packaging>
     <name>Quarkus Outbox - Kafka Publisher Deployment</name>
+    <description>Build-time part of the quarkus-outbox-kafka extension.</description>
 
     <!--
         quarkus-outbox-kafka depends on quarkus-outbox-core, which is now its own extension too

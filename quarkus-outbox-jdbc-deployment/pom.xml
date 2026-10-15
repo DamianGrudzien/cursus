@@ -13,6 +13,7 @@
     <artifactId>quarkus-outbox-jdbc-deployment</artifactId>
     <packaging>jar</packaging>
     <name>Quarkus Outbox - JDBC Repository Deployment</name>
+    <description>Build-time part of the quarkus-outbox-jdbc extension.</description>
 
     <!--
         quarkus-outbox-jdbc depends on quarkus-outbox-core, which is now its own extension too

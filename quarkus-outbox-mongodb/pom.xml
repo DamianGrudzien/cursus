@@ -13,6 +13,7 @@
     <artifactId>quarkus-outbox-mongodb</artifactId>
     <packaging>jar</packaging>
     <name>Quarkus Outbox - MongoDB Repository</name>
+    <description>Transactional outbox storage in a MongoDB collection (replica set), written in the same ClientSession transaction as the business data.</description>
 
     <dependencies>
         <dependency>
@@ -29,7 +30,7 @@
         </dependency>
         <dependency>
             <groupId>io.quarkus</groupId>
-            <artifactId>quarkus-junit5</artifactId>
+            <artifactId>quarkus-junit</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>

@@ -13,6 +13,7 @@
     <artifactId>quarkus-outbox-core</artifactId>
     <packaging>jar</packaging>
     <name>Quarkus Outbox - Core</name>
+    <description>Storage- and broker-agnostic core of the transactional outbox: event model, SPIs, polling, retries and DEAD handling. Combine it with one storage and one publisher extension.</description>
 
     <dependencies>
         <!-- Quarkus CDI -->
