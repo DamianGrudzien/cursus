@@ -11,6 +11,7 @@ package io.github.damiangrudzien.outbox.core.spi;
  * Provided implementations:
  * <ul>
  *   <li>{@code JdbcOutboxRepository}</li>
+ *   <li>{@code MongoOutboxRepository}</li>
  * </ul>
  * Custom repositories that don't use leases do not need to implement this interface. Unlike
  * {@link StaleLockRecoverable}, which reclaims leases that have already expired regardless of
@@ -22,7 +23,7 @@ public interface StaleLockRelease {
 
     /**
      * Finds all events in {@code PROCESSING} status whose lease is held by this instance
-     * ({@code locked_by} matching this instance's own id) and resets them to {@code PENDING} so
+     * ({@code locked_by} matching this instance's own id, in the JDBC table's terms) and resets them to {@code PENDING} so
      * any instance — including a different one — can claim and retry them.
      *
      * @return number of events released

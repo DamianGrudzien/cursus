@@ -11,6 +11,7 @@ package io.github.damiangrudzien.outbox.core.spi;
  * Provided implementations:
  * <ul>
  *   <li>{@code JdbcOutboxRepository}</li>
+ *   <li>{@code MongoOutboxRepository}</li>
  * </ul>
  * Custom repositories that don't use leases do not need to implement this interface. This is
  * crash recovery: it reclaims leases belonging to <em>any</em> instance — including instances

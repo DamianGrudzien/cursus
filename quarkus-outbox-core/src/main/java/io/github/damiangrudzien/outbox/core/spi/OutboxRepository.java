@@ -12,10 +12,10 @@ import java.util.List;
  * Provided implementations:
  * <ul>
  *   <li>{@code JdbcOutboxRepository} — for PostgreSQL / MySQL / MariaDB</li>
+ *   <li>{@code MongoOutboxRepository} — for MongoDB (replica set)</li>
  * </ul>
- * You can also provide your own implementation by creating a CDI bean
- * that implements this interface. Mark the built-in one as {@code @Alternative}
- * or use {@code @Priority} to override it.
+ * You can also provide your own implementation: a CDI bean implementing this interface,
+ * annotated {@code @Alternative @Priority(1)} so it replaces the built-in one.
  * <p>
  * All methods except {@link #save(OutboxEvent)} are called exclusively by
  * {@code OutboxProcessor}'s two {@code @Scheduled} jobs, via the short-transaction collaborator
@@ -60,8 +60,9 @@ public interface OutboxRepository {
      * "Claims" means the implementation must atomically mark the returned events so that no
      * other concurrent call — on this instance or another — can return the same event again
      * until {@link #update(OutboxEvent)} persists its outcome or its lease/lock expires (e.g.
-     * after a crash). Called once per polling cycle by {@code OutboxProcessor}, inside the same
-     * transaction as the subsequent {@link #update(OutboxEvent)} calls for the returned events.
+     * after a crash). Called once per polling cycle by {@code OutboxProcessor}, in the cycle's short
+     * claim transaction (together with {@link #findFailedEvents}), which commits before the events
+     * are published; their outcomes are persisted later, in separate transactions.
      *
      * @param batchSize maximum number of events to return; implementations should treat
      *                  {@code batchSize <= 0} as "claim nothing" rather than throwing
