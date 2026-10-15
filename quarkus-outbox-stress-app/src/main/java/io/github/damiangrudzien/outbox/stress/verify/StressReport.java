@@ -30,8 +30,16 @@ public record StressReport(
     }
 
     /** Each business mutation writes exactly one outbox row, so the two sums must match. */
+    /**
+     * @param mismatches empty when the totals match; otherwise up to 20 aggregates per type whose
+     *                   {@code event_seq} differs from their number of outbox rows (an outbox row
+     *                   without a business row shows as {@code event_seq=none}), with the event
+     *                   type, status, source instance and creation time of their outbox rows in
+     *                   insertion order
+     */
     public record Atomicity(long orderMutations, long orderOutboxRows,
-                            long inventoryMutations, long inventoryOutboxRows) {
+                            long inventoryMutations, long inventoryOutboxRows,
+                            List<String> mismatches) {
     }
 
     public record Delivery(boolean verifierRunningHere, long distinctEventsDelivered, long totalDeliveries,

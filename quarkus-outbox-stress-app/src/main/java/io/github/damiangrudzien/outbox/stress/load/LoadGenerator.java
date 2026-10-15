@@ -32,6 +32,7 @@ import java.util.concurrent.locks.LockSupport;
 public class LoadGenerator {
 
     private static final Logger log = Logger.getLogger(LoadGenerator.class);
+    private static final long SHUTDOWN_GRACE_SECONDS = 10;
 
     public record Status(boolean running, LoadProfile profile, Instant startedAt, Instant finishedAt,
                          long committed, long intentionalRollbacks, long errors,
@@ -64,6 +65,7 @@ public class LoadGenerator {
             workers.submit(() -> run.work());
         }
         workers.shutdown();
+        run.workers = workers;
         current = run;
         Thread watcher = new Thread(() -> awaitFinish(run, workers), "stress-load-watch");
         watcher.setDaemon(true);
@@ -84,8 +86,24 @@ public class LoadGenerator {
         return run == null ? new Status(false, null, null, null, 0, 0, 0, Map.of(), null) : run.status();
     }
 
+    /**
+     * Stops the run and waits for the workers' in-flight business transactions. ShutdownEvent
+     * observers run before Hibernate ORM shuts down; a transaction still committing after that
+     * loses its pending entity writes (Hibernate skips the flush of a session whose factory is
+     * closed) while the SQL already executed on its connection - the outbox row - commits.
+     */
     void onShutdown(@Observes ShutdownEvent event) {
         stop();
+        Run run = current;
+        if (run != null && run.workers != null) {
+            try {
+                if (!run.workers.awaitTermination(SHUTDOWN_GRACE_SECONDS, TimeUnit.SECONDS)) {
+                    log.warnf("Load workers still running after %ss of shutdown", SHUTDOWN_GRACE_SECONDS);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     private void awaitFinish(Run run, ExecutorService pool) {
@@ -115,6 +133,7 @@ public class LoadGenerator {
         final AtomicLong errors = new AtomicLong();
         final Timer txTimer;
         volatile boolean stopRequested;
+        volatile ExecutorService workers;
         volatile Instant finishedAt;
         volatile String lastError;
 
