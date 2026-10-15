@@ -1,0 +1,15 @@
+# Merged by quarkus-extension-maven-plugin into the generated descriptor (artifact,
+# description and the built-with/requires-quarkus-core metadata come from the build).
+name: "Outbox - MongoDB storage"
+metadata:
+  keywords:
+    - "outbox"
+    - "transactional-outbox"
+    - "mongodb"
+  guide: "https://github.com/DamianGrudzien/quarkus-outbox"
+  categories:
+    - "messaging"
+    - "data"
+  status: "stable"
+  config:
+    - "quarkus.outbox.mongodb."
