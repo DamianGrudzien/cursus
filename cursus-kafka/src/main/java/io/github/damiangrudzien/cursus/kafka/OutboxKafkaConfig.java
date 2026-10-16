@@ -24,9 +24,10 @@ public interface OutboxKafkaConfig {
      * E.g. with prefix {@code myapp.} and eventType {@code OrderCreated}
      * the topic becomes {@code myapp.OrderCreated}.
      * <p>
-     * Only used as the third step of {@code KafkaOutboxEventPublisher.resolveTopic}'s
-     * resolution order — after the {@code _outbox_topic} header override and
-     * {@link #useAggregateTypeAsTopicPrefix()} — and only when {@code eventType} is present.
+     * Used by the last step of {@code KafkaOutboxEventPublisher.resolveTopic}'s resolution
+     * order — after the {@code _outbox_topic} header override and
+     * {@link #useAggregateTypeAsTopicPrefix()}. Without a prefix, the topic is the event type
+     * itself.
      * <p>
      * Unset (not an empty-string default): SmallRye Config's built-in {@code String}
      * converter treats an empty value as absent, so a required {@code String} property
@@ -34,17 +35,6 @@ public interface OutboxKafkaConfig {
      */
     @WithName("topic-prefix")
     Optional<String> topicPrefix();
-
-    /**
-     * Fallback topic used by {@code KafkaOutboxEventPublisher.resolveTopic} when none of the
-     * higher-priority resolution steps (header override, {@link
-     * #useAggregateTypeAsTopicPrefix()}, {@link #topicPrefix()} + {@code eventType}) apply —
-     * in practice, only when {@code eventType} is blank.
-     * Default: {@code outbox-events}
-     */
-    @WithDefault("outbox-events")
-    @WithName("default-topic")
-    String defaultTopic();
 
     /**
      * Whether to route to {@code aggregateType.eventType} as the topic name (e.g.

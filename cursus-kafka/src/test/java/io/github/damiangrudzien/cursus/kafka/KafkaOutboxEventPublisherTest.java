@@ -123,12 +123,14 @@ class KafkaOutboxEventPublisherTest {
     }
 
     @Test
-    void givenEventTypeBlank_thenDefaultTopicIsUsed() {
+    void givenEventTypeBlank_thenTopicResolutionFails() {
         KafkaOutboxEventPublisher publisher = publisherWith(
-                Map.of("quarkus.cursus.kafka.default-topic", "fallback-topic"));
+                Map.of("quarkus.cursus.kafka.topic-prefix", "myapp."));
         OutboxEvent event = baseEvent().eventType("").headers(Map.of()).build();
 
-        assertThat(publisher.resolveTopic(event)).isEqualTo("fallback-topic");
+        assertThatThrownBy(() -> publisher.resolveTopic(event))
+                .isInstanceOf(OutboxPublishException.class)
+                .hasMessageContaining("no eventType");
     }
 
     @Test

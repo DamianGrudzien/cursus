@@ -38,9 +38,9 @@ import java.util.regex.Pattern;
  *   <li>{@code {aggregateType}.{eventType}}, if
  *       {@code quarkus.cursus.kafka.use-aggregate-type-as-topic-prefix=true} and the event has a
  *       non-blank {@code aggregateType}</li>
- *   <li>{@code quarkus.cursus.kafka.topic-prefix} + {@code eventType}, if the event has a non-blank
- *       {@code eventType}</li>
- *   <li>{@code quarkus.cursus.kafka.default-topic}, as the final fallback</li>
+ *   <li>{@code quarkus.cursus.kafka.topic-prefix} (if set) + {@code eventType} — always applies,
+ *       since {@code eventType} is mandatory; an event without one (possible only from a custom
+ *       repository) fails with {@link OutboxPublishException}</li>
  * </ol>
  * Whichever step resolves the topic, the result is validated against Kafka's legal topic-name
  * charset before every send ({@code getProducerRecord}) — an invalid name fails the same way any
@@ -176,11 +176,11 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
             return event.getAggregateType() + "." + event.getEventType();
         }
 
-        if (event.getEventType() != null && !event.getEventType().isBlank()) {
-            return config.topicPrefix().orElse("") + event.getEventType();
+        if (event.getEventType() == null || event.getEventType().isBlank()) {
+            throw new OutboxPublishException("Cannot resolve a Kafka topic for event " + event.getId()
+                    + ": it has no eventType");
         }
-
-        return config.defaultTopic();
+        return config.topicPrefix().orElse("") + event.getEventType();
     }
 
     // Package-private, not private: same reason as resolveTopic() — lets

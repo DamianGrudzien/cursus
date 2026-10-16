@@ -42,8 +42,8 @@ First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
   - Feature parity with JDBC, including `OutboxAdministration`, the stats and the Dev UI.
 - `cursus-kafka`: Kafka publisher.
   - The record key is the `aggregateId`.
-  - The topic comes from the `_outbox_topic` header, the aggregate type, a prefix or a default
-    topic.
+  - The topic is the event type, optionally prefixed (`topic-prefix`) or combined with the
+    aggregate type; the `_outbox_topic` header can override it when explicitly allowed.
   - Outbox headers are forwarded as Kafka headers.
 - Native image support for the JDBC + Kafka and MongoDB + Kafka setups, tested end to end in CI.
 
