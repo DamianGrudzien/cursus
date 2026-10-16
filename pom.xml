@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- child.project.url.inherit.append.path=false: every module points at the repository root, not
-     at a non-existent .../quarkus-outbox/<artifactId> page (same for scm below). -->
+     at a non-existent .../cursus/<artifactId> page (same for scm below). -->
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd"
@@ -8,13 +8,13 @@
     <modelVersion>4.0.0</modelVersion>
 
     <groupId>io.github.damiangrudzien</groupId>
-    <artifactId>quarkus-outbox-parent</artifactId>
+    <artifactId>cursus-parent</artifactId>
     <version>1.0.0-SNAPSHOT</version>
     <packaging>pom</packaging>
 
-    <name>Quarkus Outbox Pattern - Parent</name>
-    <description>Transactional Outbox Pattern implementation for Quarkus: JDBC or MongoDB storage, Kafka publishing</description>
-    <url>https://github.com/DamianGrudzien/quarkus-outbox</url>
+    <name>Cursus - Parent</name>
+    <description>Cursus - transactional outbox for Quarkus: JDBC or MongoDB storage, Kafka publishing</description>
+    <url>https://github.com/DamianGrudzien/cursus</url>
     <inceptionYear>2026</inceptionYear>
 
     <licenses>
@@ -36,35 +36,35 @@
     <scm child.scm.connection.inherit.append.path="false"
          child.scm.developerConnection.inherit.append.path="false"
          child.scm.url.inherit.append.path="false">
-        <connection>scm:git:https://github.com/DamianGrudzien/quarkus-outbox.git</connection>
-        <developerConnection>scm:git:git@github.com:DamianGrudzien/quarkus-outbox.git</developerConnection>
-        <url>https://github.com/DamianGrudzien/quarkus-outbox</url>
+        <connection>scm:git:https://github.com/DamianGrudzien/cursus.git</connection>
+        <developerConnection>scm:git:git@github.com:DamianGrudzien/cursus.git</developerConnection>
+        <url>https://github.com/DamianGrudzien/cursus</url>
         <tag>HEAD</tag>
     </scm>
 
     <issueManagement>
         <system>GitHub Issues</system>
-        <url>https://github.com/DamianGrudzien/quarkus-outbox/issues</url>
+        <url>https://github.com/DamianGrudzien/cursus/issues</url>
     </issueManagement>
 
     <modules>
-        <module>quarkus-outbox-core</module>
-        <module>quarkus-outbox-jdbc</module>
-        <module>quarkus-outbox-kafka</module>
-        <module>quarkus-outbox-mongodb</module>
-        <module>quarkus-outbox-core-deployment</module>
-        <module>quarkus-outbox-jdbc-deployment</module>
-        <module>quarkus-outbox-kafka-deployment</module>
-        <module>quarkus-outbox-mongodb-deployment</module>
-        <module>quarkus-outbox-integration-tests</module>
-        <module>quarkus-outbox-mongodb-integration-tests</module>
-        <module>quarkus-outbox-mysql-it</module>
-        <module>quarkus-outbox-mariadb-it</module>
-        <module>quarkus-outbox-stress-app</module>
+        <module>cursus-core</module>
+        <module>cursus-jdbc</module>
+        <module>cursus-kafka</module>
+        <module>cursus-mongodb</module>
+        <module>cursus-core-deployment</module>
+        <module>cursus-jdbc-deployment</module>
+        <module>cursus-kafka-deployment</module>
+        <module>cursus-mongodb-deployment</module>
+        <module>cursus-integration-tests</module>
+        <module>cursus-mongodb-integration-tests</module>
+        <module>cursus-mysql-it</module>
+        <module>cursus-mariadb-it</module>
+        <module>cursus-stress-app</module>
     </modules>
     <!--
         Published to Maven Central (mvn deploy -Prelease): this parent plus the four extensions -
-        quarkus-outbox-core, -jdbc, -mongodb, -kafka - and their -deployment modules. The test
+        cursus-core, -jdbc, -mongodb, -kafka - and their -deployment modules. The test
         modules (*-integration-tests, *-it, stress-app) set maven.deploy.skip and are never
         published.
     -->
@@ -90,22 +90,22 @@
             <!-- Internal modules -->
             <dependency>
                 <groupId>io.github.damiangrudzien</groupId>
-                <artifactId>quarkus-outbox-core</artifactId>
+                <artifactId>cursus-core</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.github.damiangrudzien</groupId>
-                <artifactId>quarkus-outbox-jdbc</artifactId>
+                <artifactId>cursus-jdbc</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.github.damiangrudzien</groupId>
-                <artifactId>quarkus-outbox-kafka</artifactId>
+                <artifactId>cursus-kafka</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.github.damiangrudzien</groupId>
-                <artifactId>quarkus-outbox-mongodb</artifactId>
+                <artifactId>cursus-mongodb</artifactId>
                 <version>${project.version}</version>
             </dependency>
         </dependencies>
@@ -235,11 +235,11 @@
                                  modules land in the bundle, and Central rejects the whole
                                  deployment (no sources/javadoc/signatures for them). -->
                             <excludeArtifacts>
-                                <excludeArtifact>quarkus-outbox-integration-tests</excludeArtifact>
-                                <excludeArtifact>quarkus-outbox-mongodb-integration-tests</excludeArtifact>
-                                <excludeArtifact>quarkus-outbox-mysql-it</excludeArtifact>
-                                <excludeArtifact>quarkus-outbox-mariadb-it</excludeArtifact>
-                                <excludeArtifact>quarkus-outbox-stress-app</excludeArtifact>
+                                <excludeArtifact>cursus-integration-tests</excludeArtifact>
+                                <excludeArtifact>cursus-mongodb-integration-tests</excludeArtifact>
+                                <excludeArtifact>cursus-mysql-it</excludeArtifact>
+                                <excludeArtifact>cursus-mariadb-it</excludeArtifact>
+                                <excludeArtifact>cursus-stress-app</excludeArtifact>
                             </excludeArtifacts>
                         </configuration>
                     </plugin>

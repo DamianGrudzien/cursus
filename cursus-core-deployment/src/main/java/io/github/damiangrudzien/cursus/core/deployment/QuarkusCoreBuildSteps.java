@@ -1,0 +1,217 @@
+package io.github.damiangrudzien.cursus.core.deployment;
+
+import io.github.damiangrudzien.cursus.core.config.OutboxBuildTimeConfig;
+import io.github.damiangrudzien.cursus.core.internal.config.OutboxConfigRecorder;
+import io.github.damiangrudzien.cursus.core.internal.config.OutboxConfigRules;
+import io.github.damiangrudzien.cursus.core.internal.devui.OutboxJsonRpcService;
+import io.github.damiangrudzien.cursus.core.internal.OutboxMetrics;
+import io.github.damiangrudzien.cursus.core.internal.OutboxHeadersSerializer;
+import io.github.damiangrudzien.cursus.core.internal.OutboxDisabledSkipPredicate;
+import io.github.damiangrudzien.cursus.core.internal.OutboxProcessingTransactions;
+import io.github.damiangrudzien.cursus.core.internal.OutboxProcessor;
+import io.github.damiangrudzien.cursus.core.service.OutboxService;
+import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
+import io.quarkus.arc.deployment.BeanContainerBuildItem;
+import io.quarkus.deployment.IsDevelopment;
+import io.quarkus.deployment.annotations.BuildStep;
+import io.quarkus.deployment.annotations.ExecutionTime;
+import io.quarkus.deployment.annotations.Produce;
+import io.quarkus.deployment.annotations.Record;
+import io.quarkus.deployment.builditem.FeatureBuildItem;
+import io.quarkus.deployment.builditem.IndexDependencyBuildItem;
+import io.quarkus.deployment.builditem.ServiceStartBuildItem;
+import io.quarkus.devui.spi.JsonRPCProvidersBuildItem;
+import io.quarkus.devui.spi.page.CardPageBuildItem;
+import io.quarkus.devui.spi.page.Page;
+import org.eclipse.microprofile.config.Config;
+import org.eclipse.microprofile.config.ConfigProvider;
+
+import java.time.Duration;
+import java.util.List;
+
+/**
+ * Build-time steps that turn {@code cursus-core} into a proper Quarkus extension:
+ * registering the extension's {@link FeatureBuildItem}, exposing its runtime CDI beans to ArC,
+ * making the runtime jar visible to sibling extensions' own Jandex-based build-time scans,
+ * validating storage-agnostic {@code OutboxConfig} rules at build time and again at startup, and
+ * — in dev mode — the Dev UI card.
+ */
+public class QuarkusCoreBuildSteps {
+
+    /**
+     * Registers this extension under the feature name {@code "cursus-core"}. This is what
+     * makes {@code cursus-core} show up in Quarkus's "Installed Features" build report
+     * and is what the {@code quarkus-extension-maven-plugin}-generated descriptor expects every
+     * augmenting deployment module to produce — without it the module wouldn't be recognized as
+     * a proper extension at all.
+     */
+    @BuildStep
+    public FeatureBuildItem buildSteps() {
+        return new FeatureBuildItem("cursus-core");
+    }
+
+    /**
+     * Registers {@code OutboxService}, {@code OutboxMetrics}, {@code OutboxProcessor},
+     * {@code OutboxProcessingTransactions}, {@code OutboxHeadersSerializer}, and
+     * {@code OutboxDisabledSkipPredicate} as CDI beans via {@link AdditionalBeanBuildItem}. All
+     * six are already {@code @ApplicationScoped} in the runtime jar, but that annotation alone
+     * isn't discoverable by ArC here:
+     * {@code cursus-core} ships without its own Jandex index (no
+     * {@code jandex-maven-plugin}), so nothing would otherwise scan this jar for bean-defining
+     * annotations. {@link AdditionalBeanBuildItem} tells ArC to register these classes directly,
+     * independent of any index — see {@link #indexOutboxCore()} for the one case where an index
+     * is still needed for a different consumer.
+     * <p>
+     * {@code OutboxProcessingTransactions} specifically needs to be a real, separately injected
+     * CDI bean (not folded into {@code OutboxProcessor} as private methods): its
+     * {@code @Transactional} methods only run in their own transaction when invoked through its
+     * CDI client proxy, which requires it to be injected and called from another bean rather than
+     * self-invoked.
+     */
+    @BuildStep
+    public AdditionalBeanBuildItem additionalBuildStep() {
+        return new AdditionalBeanBuildItem(OutboxService.class, OutboxMetrics.class, OutboxProcessor.class,
+                OutboxProcessingTransactions.class, OutboxHeadersSerializer.class, OutboxDisabledSkipPredicate.class);
+    }
+
+    /**
+     * {@code cursus-core} has no embedded Jandex index of its own anymore (removed in
+     * favor of this proper extension mechanism). {@link AdditionalBeanBuildItem} alone is
+     * enough for ArC to register its beans, but {@code OutboxProcessor}'s {@code @Scheduled}
+     * methods are discovered by the *separate* quarkus-scheduler-deployment extension, which
+     * scans the build-time combined Jandex index — a class only reachable via
+     * {@code AdditionalBeanBuildItem} is invisible to that scan. This build item tells Quarkus
+     * to index the jar directly, exactly the scenario its own Javadoc describes ("used when a
+     * dependency does not contain a marker file").
+     */
+    @BuildStep
+    public IndexDependencyBuildItem indexOutboxCore() {
+        return new IndexDependencyBuildItem("io.github.damiangrudzien", "cursus-core");
+    }
+
+    /**
+     * Storage-agnostic {@code OutboxConfig} sanity checks ({@link OutboxConfigRules}) that don't
+     * need any particular storage/publisher module on the classpath. Read via plain MicroProfile
+     * Config instead of injecting {@code OutboxConfig} directly, since it's a runtime-phase
+     * mapping — this is a best-effort, build-time check against whatever config sources are
+     * visible now; {@link #validateRuntimeOutboxConfig} repeats the same rules against the real
+     * runtime values.
+     */
+    @BuildStep
+    @Produce(ServiceStartBuildItem.class)
+    public void validateOutboxConfig() {
+        Config config = ConfigProvider.getConfig();
+
+        int batchSize = config.getOptionalValue("quarkus.cursus.polling.batch-size", Integer.class).orElse(100);
+        OutboxConfigRules.checkBatchSize(batchSize);
+        OutboxConfigRules.checkMaxEventsPerAggregate(
+                config.getOptionalValue("quarkus.cursus.ordering.max-events-per-aggregate", Integer.class).orElse(20));
+        OutboxConfigRules.checkMaxAttempts(
+                config.getOptionalValue("quarkus.cursus.retry.max-attempts", Integer.class).orElse(5));
+        OutboxConfigRules.checkRetryBaseDelay(duration(config, "quarkus.cursus.retry.base-delay", Duration.ofMinutes(1)));
+        OutboxConfigRules.checkRetention(duration(config, "quarkus.cursus.cleanup.retention", Duration.ofDays(7)));
+        OutboxConfigRules.checkDeadRetention(
+                duration(config, "quarkus.cursus.cleanup.dead-retention", Duration.ofDays(30)));
+        OutboxConfigRules.checkCleanupBatchSize(
+                config.getOptionalValue("quarkus.cursus.cleanup.batch-size", Integer.class).orElse(1000));
+        OutboxConfigRules.checkPollingInterval(
+                config.getOptionalValue("quarkus.cursus.polling.interval", String.class).orElse("PT5S"));
+        OutboxConfigRules.checkDrainMaxDuration(
+                duration(config, "quarkus.cursus.polling.drain-max-duration", Duration.ofSeconds(5)));
+        OutboxConfigRules.checkPublishTimeout(duration(config, "quarkus.cursus.publish.timeout", Duration.ofSeconds(10)));
+    }
+
+    /**
+     * Dev UI card (dev mode only): a "Backlog" page with the {@code cursus.backlog.*} numbers, a
+     * "FAILED events" page to see what's still due for retry, and a "DEAD events" page to inspect
+     * and requeue DEAD events — all backed by {@link OutboxJsonRpcService}, which only talks to the
+     * {@code OutboxAdministration}/{@code OutboxStatsProvider} SPIs, so the card works with every
+     * storage module. The web components live in this module's {@code src/main/resources/dev-ui}.
+     */
+    @BuildStep(onlyIf = IsDevelopment.class)
+    public CardPageBuildItem devUiCard() {
+        CardPageBuildItem card = new CardPageBuildItem();
+        card.addPage(Page.webComponentPageBuilder()
+                .title("Backlog")
+                .icon("font-awesome-solid:inbox")
+                .componentLink("qwc-outbox-backlog.js"));
+        card.addPage(Page.webComponentPageBuilder()
+                .title("FAILED events")
+                .icon("font-awesome-solid:triangle-exclamation")
+                .componentLink("qwc-outbox-failed.js")
+                .streamingLabelJsonRPCMethodName("streamFailedCount"));
+        card.addPage(Page.webComponentPageBuilder()
+                .title("DEAD events")
+                .icon("font-awesome-solid:skull")
+                .componentLink("qwc-outbox-dead.js")
+                .streamingLabelJsonRPCMethodName("streamDeadCount"));
+        return card;
+    }
+
+    @BuildStep(onlyIf = IsDevelopment.class)
+    public JsonRPCProvidersBuildItem devUiJsonRpc() {
+        return new JsonRPCProvidersBuildItem(OutboxJsonRpcService.class);
+    }
+
+    /**
+     * Repeats {@link #validateOutboxConfig}'s rules at startup against the real runtime
+     * configuration: environment variables and config sources added at deployment
+     * never reach the build-time check. {@code RUNTIME_INIT} + {@link ServiceStartBuildItem} —
+     * the same mechanism as the JDBC table creation — makes it finish before {@code StartupEvent},
+     * i.e. before the scheduler's first tick, so a bad value stops the application from starting
+     * instead of surfacing as a failing job.
+     */
+    @BuildStep
+    @Record(ExecutionTime.RUNTIME_INIT)
+    public ServiceStartBuildItem validateRuntimeOutboxConfig(OutboxConfigRecorder recorder,
+                                                             BeanContainerBuildItem beanContainer) {
+        recorder.validate(beanContainer.getValue());
+        return new ServiceStartBuildItem("outbox-config-validation");
+    }
+
+    /**
+     * Validates {@code quarkus.cursus.repository.type} against whichever storage modules actually
+     * announced themselves via {@link OutboxStorageBuildItem} — avoids every storage module
+     * hardcoding its own check against a literal name, which couldn't scale to a second storage
+     * module without the two depending on each other.
+     * <p>
+     * Declaring the {@code List<OutboxStorageBuildItem>} parameter is enough for Quarkus to defer
+     * this step until every producer across the augmentation classpath (every storage module's
+     * own deployment steps) has run — no explicit ordering annotation needed for a
+     * {@code MultiBuildItem}.
+     * <p>
+     * Skips validation entirely when the list is empty: that happens in a deployment-module-only
+     * test context with no storage module on the classpath at all (e.g. this module's own
+     * {@code InvalidBatchSizeConfigTest}-style tests), where there is nothing to validate against
+     * and nothing will actually activate via {@code @IfBuildProperty} anyway — not a real app
+     * missing a storage module, which would instead fail later at CDI injection of
+     * {@code OutboxRepository} into {@code OutboxService}.
+     */
+    @BuildStep
+    @Produce(ServiceStartBuildItem.class)
+    public void validateRepositoryType(List<OutboxStorageBuildItem> storageModules,
+                                       OutboxBuildTimeConfig buildTimeConfig) {
+        if (storageModules.isEmpty()) {
+            return;
+        }
+
+        String repositoryType = buildTimeConfig.repository().type();
+
+        List<String> available = storageModules.stream().map(OutboxStorageBuildItem::getName).toList();
+        if (!available.contains(repositoryType)) {
+            throw new IllegalStateException("quarkus.cursus.repository.type=" + repositoryType
+                    + " is not provided by any storage module on the classpath (available: "
+                    + String.join(", ", available) + "). Add the matching "
+                    + "storage module, or fix the property.");
+        }
+    }
+
+    private static Duration duration(Config config, String key, Duration defaultValue) {
+        try {
+            return config.getOptionalValue(key, Duration.class).orElse(defaultValue);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException(key + " must be a valid duration (e.g. PT5S), but was: "
+                    + config.getConfigValue(key).getRawValue(), e);
+        }
+    }
+}

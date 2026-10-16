@@ -1,0 +1,14 @@
+# Merged by quarkus-extension-maven-plugin into the generated descriptor (artifact,
+# description and the built-with/requires-quarkus-core metadata come from the build).
+name: "Cursus - Kafka publisher"
+metadata:
+  keywords:
+    - "outbox"
+    - "transactional-outbox"
+    - "kafka"
+  guide: "https://github.com/DamianGrudzien/cursus"
+  categories:
+    - "messaging"
+  status: "stable"
+  config:
+    - "quarkus.cursus.kafka."

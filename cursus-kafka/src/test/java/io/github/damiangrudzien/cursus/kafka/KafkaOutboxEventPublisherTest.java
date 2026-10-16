@@ -1,0 +1,177 @@
+package io.github.damiangrudzien.cursus.kafka;
+
+import io.github.damiangrudzien.cursus.core.config.OutboxConfig;
+import io.github.damiangrudzien.cursus.core.model.OutboxEvent;
+import io.github.damiangrudzien.cursus.core.spi.OutboxPublishException;
+import io.smallrye.config.SmallRyeConfig;
+import io.smallrye.config.SmallRyeConfigBuilder;
+import org.junit.jupiter.api.Test;
+
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * Plain unit tests for {@link KafkaOutboxEventPublisher#resolveTopic}, the four-branch topic
+ * resolution logic described in the class's Javadoc. Constructed with a {@code null}
+ * {@link org.apache.kafka.clients.producer.KafkaProducer} on purpose — {@code resolveTopic} never
+ * touches the producer field, so these tests never need a real broker connection, unlike
+ * {@code publish()}/{@code publishAsync()}.
+ */
+class KafkaOutboxEventPublisherTest {
+
+    private static KafkaOutboxEventPublisher publisherWith(Map<String, String> overrides) {
+        SmallRyeConfigBuilder builder = new SmallRyeConfigBuilder()
+                .withMapping(OutboxConfig.class)
+                .withMapping(OutboxKafkaConfig.class);
+        overrides.forEach(builder::withDefaultValue);
+        SmallRyeConfig smallRyeConfig = builder.build();
+        return new KafkaOutboxEventPublisher(null, smallRyeConfig.getConfigMapping(OutboxKafkaConfig.class),
+                smallRyeConfig.getConfigMapping(OutboxConfig.class));
+    }
+
+    private static OutboxEvent.Builder baseEvent() {
+        return OutboxEvent.builder()
+                .id("1")
+                .eventType("OrderCreated")
+                .aggregateType("Order")
+                .aggregateId("agg-1")
+                .payload("{}");
+    }
+
+    @Test
+    void givenHeaderOverridePresentAndAllowed_thenHeaderTopicWins() {
+        KafkaOutboxEventPublisher publisher = publisherWith(
+                Map.of("quarkus.cursus.kafka.allow-topic-override-header", "true"));
+        OutboxEvent event = baseEvent()
+                .headers(Map.of(KafkaOutboxEventPublisher.HEADER_TOPIC_OVERRIDE, "custom-topic"))
+                .build();
+
+        assertThat(publisher.resolveTopic(event)).isEqualTo("custom-topic");
+    }
+
+    @Test
+    void givenHeaderOverridePresentButNotExplicitlyAllowed_thenHeaderIsIgnoredByDefault() {
+        KafkaOutboxEventPublisher publisher = publisherWith(Map.of());
+        OutboxEvent event = baseEvent()
+                .headers(Map.of(KafkaOutboxEventPublisher.HEADER_TOPIC_OVERRIDE, "custom-topic"))
+                .build();
+
+        assertThat(publisher.resolveTopic(event)).isEqualTo("OrderCreated");
+    }
+
+    @Test
+    void givenHeaderOverridePresentButBlank_thenFallsThroughToNextRule() {
+        KafkaOutboxEventPublisher publisher = publisherWith(Map.of());
+        OutboxEvent event = baseEvent()
+                .headers(Map.of(KafkaOutboxEventPublisher.HEADER_TOPIC_OVERRIDE, "   "))
+                .build();
+
+        assertThat(publisher.resolveTopic(event)).isEqualTo("OrderCreated");
+    }
+
+    @Test
+    void givenHeaderOverridePresentButDisabledByConfig_thenHeaderIsIgnored() {
+        KafkaOutboxEventPublisher publisher = publisherWith(
+                Map.of("quarkus.cursus.kafka.allow-topic-override-header", "false"));
+        OutboxEvent event = baseEvent()
+                .headers(Map.of(KafkaOutboxEventPublisher.HEADER_TOPIC_OVERRIDE, "custom-topic"))
+                .build();
+
+        assertThat(publisher.resolveTopic(event)).isEqualTo("OrderCreated");
+    }
+
+    @Test
+    void givenUseAggregateTypeAsTopicPrefixAndAggregateTypePresent_thenTopicIsAggregateTypeDotEventType() {
+        KafkaOutboxEventPublisher publisher = publisherWith(
+                Map.of("quarkus.cursus.kafka.use-aggregate-type-as-topic-prefix", "true"));
+        OutboxEvent event = baseEvent().headers(Map.of()).build();
+
+        assertThat(publisher.resolveTopic(event)).isEqualTo("Order.OrderCreated");
+    }
+
+    @Test
+    void givenHeaderOverrideAndUseAggregateTypeBothApply_thenHeaderOverrideTakesPrecedence() {
+        KafkaOutboxEventPublisher publisher = publisherWith(Map.of(
+                "quarkus.cursus.kafka.allow-topic-override-header", "true",
+                "quarkus.cursus.kafka.use-aggregate-type-as-topic-prefix", "true"));
+        OutboxEvent event = baseEvent()
+                .headers(Map.of(KafkaOutboxEventPublisher.HEADER_TOPIC_OVERRIDE, "custom-topic"))
+                .build();
+
+        assertThat(publisher.resolveTopic(event)).isEqualTo("custom-topic");
+    }
+
+    @Test
+    void givenUseAggregateTypeAsTopicPrefixButAggregateTypeBlank_thenFallsThroughToTopicPrefixPlusEventType() {
+        KafkaOutboxEventPublisher publisher = publisherWith(Map.of(
+                "quarkus.cursus.kafka.use-aggregate-type-as-topic-prefix", "true",
+                "quarkus.cursus.kafka.topic-prefix", "myapp."));
+        OutboxEvent event = baseEvent().aggregateType("").headers(Map.of()).build();
+
+        assertThat(publisher.resolveTopic(event)).isEqualTo("myapp.OrderCreated");
+    }
+
+    @Test
+    void givenTopicPrefixConfigured_thenTopicIsPrefixPlusEventType() {
+        KafkaOutboxEventPublisher publisher = publisherWith(
+                Map.of("quarkus.cursus.kafka.topic-prefix", "myapp."));
+        OutboxEvent event = baseEvent().headers(Map.of()).build();
+
+        assertThat(publisher.resolveTopic(event)).isEqualTo("myapp.OrderCreated");
+    }
+
+    @Test
+    void givenEventTypeBlank_thenDefaultTopicIsUsed() {
+        KafkaOutboxEventPublisher publisher = publisherWith(
+                Map.of("quarkus.cursus.kafka.default-topic", "fallback-topic"));
+        OutboxEvent event = baseEvent().eventType("").headers(Map.of()).build();
+
+        assertThat(publisher.resolveTopic(event)).isEqualTo("fallback-topic");
+    }
+
+    @Test
+    void givenLegalTopicName_whenValidating_thenNoExceptionThrown() {
+        KafkaOutboxEventPublisher publisher = publisherWith(Map.of());
+        OutboxEvent event = baseEvent().build();
+
+        publisher.validateTopicName("Order.OrderCreated-v1_2", event);
+    }
+
+    @Test
+    void givenTopicNameWithIllegalCharacters_whenValidating_thenOutboxPublishExceptionThrown() {
+        KafkaOutboxEventPublisher publisher = publisherWith(Map.of());
+        OutboxEvent event = baseEvent().build();
+
+        assertThatThrownBy(() -> publisher.validateTopicName("Order Created!", event))
+                .isInstanceOf(OutboxPublishException.class);
+    }
+
+    @Test
+    void givenNullTopicName_whenValidating_thenOutboxPublishExceptionThrown() {
+        KafkaOutboxEventPublisher publisher = publisherWith(Map.of());
+        OutboxEvent event = baseEvent().build();
+
+        assertThatThrownBy(() -> publisher.validateTopicName(null, event))
+                .isInstanceOf(OutboxPublishException.class);
+    }
+
+    @Test
+    void givenHeaderOverrideAllowedWithIllegalTopicName_whenResolvingViaGetProducerRecordPath_thenValidationRejectsIt() {
+        // resolveTopic() itself doesn't validate — validateTopicName() is a separate step
+        // getProducerRecord() applies afterward — so a header override can still resolve to an
+        // illegal topic name; this confirms resolveTopic() alone lets it through, and validation
+        // is what's responsible for catching it.
+        KafkaOutboxEventPublisher publisher = publisherWith(
+                Map.of("quarkus.cursus.kafka.allow-topic-override-header", "true"));
+        OutboxEvent event = baseEvent()
+                .headers(Map.of(KafkaOutboxEventPublisher.HEADER_TOPIC_OVERRIDE, "not a valid topic!"))
+                .build();
+
+        String resolved = publisher.resolveTopic(event);
+        assertThat(resolved).isEqualTo("not a valid topic!");
+        assertThatThrownBy(() -> publisher.validateTopicName(resolved, event))
+                .isInstanceOf(OutboxPublishException.class);
+    }
+}

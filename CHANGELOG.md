@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/): from 1.0.0 on, everything outside a `*.internal`
-package, and every `quarkus.outbox.*` property, is public API.
+package, and every `quarkus.cursus.*` property, is public API.
 
 ## [1.0.0] - Unreleased
 
@@ -11,7 +11,7 @@ First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
 
 ### Added
 
-- `quarkus-outbox-core`: the storage- and broker-agnostic core.
+- `cursus-core`: the storage- and broker-agnostic core.
   - `OutboxService.publish()` writes an event in the caller's JTA transaction
     (`@Transactional(MANDATORY)`), so the event and the business data commit or roll back together.
   - A scheduled processor claims events, publishes them with no transaction open, and keeps
@@ -20,31 +20,31 @@ First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
   - Several consecutive events of one aggregate can be claimed in one cycle
     (`ordering.max-events-per-aggregate`). They are published strictly one after another.
   - Retries with a backoff delay. After `retry.max-attempts` failures an event becomes `DEAD`
-    and is reported three ways: an ERROR log with MDC fields, the `outbox.events.dead` counter,
+    and is reported three ways: an ERROR log with MDC fields, the `cursus.events.dead` counter,
     and an async CDI `OutboxDeadEvent`.
   - Stale-lease recovery after a crash, and release of the instance's own leases on graceful
     shutdown.
   - Cleanup jobs that delete old `PUBLISHED` events (and, if enabled, old `DEAD` events).
-  - Micrometer metrics and `outbox.backlog.*` gauges.
+  - Micrometer metrics and `cursus.backlog.*` gauges.
   - SPIs: `OutboxRepository`, `OutboxEventPublisher`, `OutboxPayloadTransformer` (e.g. payload
     encryption at rest), `OutboxAdministration` (count, browse and requeue `DEAD` events),
     `OutboxStatsProvider`, `StaleLockRecoverable`, `StaleLockRelease`.
   - A Dev UI card in dev mode: backlog, `FAILED`/`DEAD` lists, and requeueing a `DEAD` event.
   - Build-time validation of the configuration.
-- `quarkus-outbox-jdbc`: storage for PostgreSQL, MySQL and MariaDB.
+- `cursus-jdbc`: storage for PostgreSQL, MySQL and MariaDB.
   - Claims with `SELECT ... FOR UPDATE SKIP LOCKED` and leases.
   - PostgreSQL has its own claim queries, which stay fast when planner statistics are stale.
   - The table can be created at startup. Alternatively, use the bundled Flyway scripts
     (`db/flyway/{postgresql,mysql}`) or the Liquibase changelog.
-- `quarkus-outbox-mongodb`: storage for MongoDB (replica set).
+- `cursus-mongodb`: storage for MongoDB (replica set).
   - `MongoOutboxService.publish(event, ClientSession)` writes inside the caller's own MongoDB
     transaction.
   - Feature parity with JDBC, including `OutboxAdministration`, the stats and the Dev UI.
-- `quarkus-outbox-kafka`: Kafka publisher.
+- `cursus-kafka`: Kafka publisher.
   - The record key is the `aggregateId`.
   - The topic comes from the `_outbox_topic` header, the aggregate type, a prefix or a default
     topic.
   - Outbox headers are forwarded as Kafka headers.
 - Native image support for the JDBC + Kafka and MongoDB + Kafka setups, tested end to end in CI.
 
-[1.0.0]: https://github.com/DamianGrudzien/quarkus-outbox/releases/tag/v1.0.0
+[1.0.0]: https://github.com/DamianGrudzien/cursus/releases/tag/v1.0.0

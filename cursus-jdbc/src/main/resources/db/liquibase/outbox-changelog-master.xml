@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="
+            http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+
+    <!--
+    =========================================================================
+    Cursus Pattern — Liquibase master changelog
+    =========================================================================
+
+    To use these migrations, add to application.properties:
+
+      quarkus.liquibase.migrate-at-start=true
+      quarkus.liquibase.change-log=db/liquibase/outbox-changelog-master.xml
+      quarkus.cursus.jdbc.auto-create-table=false
+
+    Liquibase automatically detects the database dialect (dbms="postgresql",
+    "mysql" or "mariadb") and runs the matching changesets.
+    =========================================================================
+    -->
+
+    <include file="db/liquibase/changes/0001-create-outbox-events.xml"
+             relativeToChangelogFile="false"/>
+
+</databaseChangeLog>
