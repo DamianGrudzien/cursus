@@ -23,7 +23,12 @@ public interface OutboxEventPublisher {
      * until delivery is acknowledged or fails.
      * <p>
      * The default {@link #publishAsync(OutboxEvent)} delegates to this method, so a minimal
-     * implementation only needs to provide this one. Implementations must throw a runtime
+     * implementation only needs to provide this one. Such a publisher sends one event at a time,
+     * on the scheduler thread: a cycle's sends run one after another, and
+     * {@code quarkus.cursus.publish.timeout} cannot interrupt a call already running — bound each
+     * call yourself (the broker client's own timeouts), well below the lease duration, or an
+     * event still being sent can be reclaimed and published a second time by another instance.
+     * Implementations must throw a runtime
      * exception — ideally {@link OutboxPublishException} — on failure rather than swallowing it,
      * so {@code OutboxProcessor} can record the failure and drive its retry/DEAD-lettering logic.
      *
@@ -46,7 +51,8 @@ public interface OutboxEventPublisher {
      * The default implementation calls {@link #publish(OutboxEvent)} synchronously and wraps its
      * outcome in an already-completed (or already-failed) future — implementations backed by a
      * broker client with a native async send API (like {@code KafkaProducer}) should override
-     * this method directly instead of blocking a thread per event. A failure must be reported by
+     * this method directly, so that the events of different aggregates are in flight at the same
+     * time instead of being sent one by one. A failure must be reported by
      * completing the returned future exceptionally, not by throwing synchronously; throwing
      * synchronously is tolerated ({@code OutboxProcessor} catches it and treats it the same as an
      * exceptionally-completed future) but bypasses the fire-and-forget async path this method

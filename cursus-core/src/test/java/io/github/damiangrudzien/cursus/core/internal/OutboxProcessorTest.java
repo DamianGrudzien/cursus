@@ -478,6 +478,61 @@ class OutboxProcessorTest {
         assertThat(recordingPublisher.handedOff).doesNotContain("A3");
     }
 
+    /**
+     * The deadline bounds waiting, not outcomes already known: an event acked while an earlier
+     * one of the same round used up the budget was delivered, and failing it would send it again.
+     */
+    @Test
+    void givenOneSendHangsPastTheDeadline_thenAnAlreadyAckedSendOfTheRoundIsStillPublished() {
+        config = new SmallRyeConfigBuilder()
+                .withMapping(OutboxConfig.class)
+                .withDefaultValue("quarkus.cursus.publish.timeout", "PT1S")
+                .build()
+                .getConfigMapping(OutboxConfig.class);
+        ChainRepository chainRepository = new ChainRepository();
+        seedChain(chainRepository, "A", 1);
+        seedChain(chainRepository, "B", 1);
+        RecordingPublisher recordingPublisher = new RecordingPublisher();
+        recordingPublisher.hanging.add("A1");
+
+        newProcessor(chainRepository, recordingPublisher).processOutbox();
+
+        assertThat(recordingPublisher.handedOff).containsExactly("A1", "B1");
+        assertThat(chainRepository.get("A1").getStatus()).isEqualTo(OutboxEventStatus.FAILED);
+        assertThat(chainRepository.get("B1").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
+    }
+
+    /**
+     * A publisher implementing only the synchronous publish() sends a round one event at a time,
+     * so the round can outlast the deadline although every send succeeded.
+     */
+    @Test
+    void givenSynchronousPublisherWhoseRoundOutlastsTheDeadline_thenEverySuccessfulSendIsPublished() {
+        config = new SmallRyeConfigBuilder()
+                .withMapping(OutboxConfig.class)
+                .withDefaultValue("quarkus.cursus.publish.timeout", "PT0.5S")
+                .build()
+                .getConfigMapping(OutboxConfig.class);
+        ChainRepository chainRepository = new ChainRepository();
+        seedChain(chainRepository, "A", 1);
+        seedChain(chainRepository, "B", 1);
+        seedChain(chainRepository, "C", 1);
+        OutboxEventPublisher slowSynchronous = event -> {
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        };
+
+        newProcessor(chainRepository, slowSynchronous).processOutbox();
+
+        assertThat(chainRepository.get("A1").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
+        assertThat(chainRepository.get("B1").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
+        assertThat(chainRepository.get("C1").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
+    }
+
     @Test
     void givenShutdownStarted_whenChainIsClaimed_thenOnlyTheFirstRoundIsSkippedAndAllIsReleased() {
         config = configWith("quarkus.cursus.ordering.max-events-per-aggregate", "5");

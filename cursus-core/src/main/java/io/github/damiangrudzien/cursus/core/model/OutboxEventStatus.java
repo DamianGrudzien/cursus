@@ -22,10 +22,11 @@ public enum OutboxEventStatus {
 
     /**
      * Set by a repository's claim operation (e.g. {@code JdbcOutboxRepository}'s
-     * {@code SELECT ... FOR UPDATE SKIP LOCKED} plus per-row lease {@code UPDATE}) while
-     * {@code OutboxProcessor} attempts to publish the event within the current polling cycle's
-     * transaction. Reset back to {@code PENDING} if the claiming instance crashes before its
-     * lease (see {@code quarkus.cursus.jdbc.lease-duration}) expires and is recovered.
+     * {@code SELECT ... FOR UPDATE SKIP LOCKED} plus per-row lease {@code UPDATE}), together with
+     * a lease, while {@code OutboxProcessor} publishes the event — after the claim transaction
+     * has committed, with no transaction open. Reset back to {@code PENDING} once the lease
+     * ({@code quarkus.cursus.jdbc.lease-duration} or {@code quarkus.cursus.mongodb.lease-duration})
+     * expires, if the claiming instance crashed before recording the outcome.
      */
     PROCESSING,
 

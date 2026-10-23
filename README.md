@@ -119,7 +119,8 @@ kafka.bootstrap.servers=broker:9092
 quarkus.shutdown.timeout=PT30S
 ```
 
-That's all: the outbox table is created at startup, and every event is published to the topic
+That's all: the outbox table is created at startup (in production you'll usually let Flyway or
+Liquibase own it instead, see [Database schema](#database-schema)), and every event is published to the topic
 named after its event type (`OrderCreated` here) with the `aggregateId` as the record key. In dev
 mode and tests, Quarkus Dev Services provide the database and Kafka.
 
@@ -222,7 +223,8 @@ PROCESSING whose lease expired (instance crashed) ──▶ PENDING
 
 An event is published **at least once**. If an instance crashes after Kafka acknowledged a record
 but before the event was marked `PUBLISHED`, its lease expires and the event is sent again.
-**Consumers must be idempotent.** Exactly-once would require Kafka transactions on the producer
+**Consumers must be idempotent**, and a redelivery can arrive after later events of the same
+aggregate (see [Ordering](#ordering)). Exactly-once would require Kafka transactions on the producer
 and `read_committed` on every consumer; Cursus deliberately doesn't do that.
 
 Every record carries these headers, plus all headers of the `OutboxEvent`:
@@ -383,7 +385,9 @@ increase(cursus_events_dead_total[5m]) > 0          # new DEAD events
 cursus_backlog_oldest_pending_age_seconds > 300     # the outbox is falling behind
 ```
 
-The `eventType` / `aggregateType` tags come from your events — keep them low-cardinality.
+The `eventType` / `aggregateType` tags come from your events — keep them low-cardinality: a fixed
+set of names like `OrderCreated`, never anything per event (an id or a timestamp in `eventType`),
+since every distinct value becomes its own time series.
 
 ### DEAD events
 
@@ -439,8 +443,10 @@ public class SqsOutboxPublisher implements OutboxEventPublisher {
 }
 ```
 
-`publish` is called with no transaction open. Override `publishAsync` as well to publish without
-blocking a thread per event.
+`publish` is called with no transaction open. On its own it sends one event at a time, and
+`quarkus.cursus.publish.timeout` can't interrupt a call that hangs — bound it with your client's
+timeouts, well below the lease duration. Override `publishAsync` as well to have the events of
+different aggregates in flight at the same time.
 
 **Your own storage:** implement `OutboxRepository` (and optionally `StaleLockRecoverable`,
 `StaleLockRelease`, `OutboxStatsProvider`, `OutboxAdministration`). The Javadoc of each interface

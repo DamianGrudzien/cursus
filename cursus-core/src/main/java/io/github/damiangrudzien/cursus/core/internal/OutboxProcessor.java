@@ -48,9 +48,10 @@ import java.util.concurrent.TimeoutException;
  *       {@code quarkus.cursus.polling.batch-size}) and, if {@code quarkus.cursus.retry.enabled},
  *       FAILED events within {@code quarkus.cursus.retry.max-attempts} to fill the rest of the
  *       batch</li>
- *   <li><b>Publish</b> (no transaction, every event concurrently) — each claimed event is handed
- *       to {@link OutboxEventPublisher#publishAsync}, and every future in the batch is awaited
- *       against one shared deadline (see {@link #awaitOutcome})</li>
+ *   <li><b>Publish</b> (no transaction, different aggregates concurrently) — each claimed event
+ *       is handed to {@link OutboxEventPublisher#publishAsync}, and every future in the batch is
+ *       awaited against one shared deadline (see {@link #awaitOutcome}); several claimed events
+ *       of one aggregate (a chain) go strictly one after another (see {@link #publishChains})</li>
  *   <li><b>Finalize</b> — every PUBLISHED outcome of the cycle in one short transaction
  *       ({@link OutboxProcessingTransactions#persistAll}, falling back to one transaction per
  *       event if that fails); each failure in its own short transaction
@@ -140,13 +141,13 @@ public class OutboxProcessor {
 
     /**
      * Runs one scheduled polling run: one or more back-to-back cycles, each of which claims a
-     * batch of PENDING (and, if retry is enabled, FAILED) events, publishes each of them
-     * concurrently, and persists the outcome of every attempt.
+     * batch of PENDING (and, if retry is enabled, FAILED) events, publishes them (different
+     * aggregates concurrently), and persists the outcome of every attempt.
      * <p>
      * Invoked by the Quarkus scheduler every {@code quarkus.cursus.polling.interval}; not intended to be
      * called directly. Within a cycle ({@link #runCycle()}), claiming happens in one short
      * transaction ({@link OutboxProcessingTransactions#claimBatch()}); publishing then happens
-     * with no transaction open at all, every event concurrently, bounded by one deadline shared
+     * with no transaction open at all, different aggregates concurrently, bounded by one deadline shared
      * across the whole batch (see {@link #awaitOutcome}); the cycle's PUBLISHED outcomes are then
      * persisted together in one short transaction, and each FAILED/DEAD outcome in its own (see
      * {@link #persistOutcomes} and {@link #handlePublishFailure}). With
@@ -155,8 +156,8 @@ public class OutboxProcessor {
      * {@link #publishChains}). After a cycle, another one
      * starts immediately as long as the previous one made progress (see {@link #shouldDrainAgain}),
      * within the {@code quarkus.cursus.polling.drain-max-duration} budget — this is what lifts
-     * per-aggregate throughput above one event per polling interval, since every claim still
-     * takes at most one event per aggregate. Skipped entirely if
+     * per-aggregate throughput above one claimable prefix of an aggregate per polling interval
+     * (one event without chains, up to {@code max-events-per-aggregate} with them). Skipped entirely if
      * {@code quarkus.cursus.enabled=false} — see {@link OutboxDisabledSkipPredicate} — so a
      * disabled outbox produces zero scheduler executions instead of a steady stream of empty ones.
      */
@@ -438,9 +439,17 @@ public class OutboxProcessor {
      * Waits for {@code future} to complete, but never past {@code batchDeadline} — unlike
      * {@code future.get(timeout, unit)} called fresh per event, the remaining budget shrinks as
      * later events in the batch are awaited, instead of every event getting its own full timeout.
+     * An outcome that is already known is taken as it is, even past the deadline: the deadline
+     * bounds waiting, and a send acknowledged while an earlier event of the round used up the
+     * budget (or, with a publisher that only implements the synchronous {@code publish}, before
+     * this round's awaiting even started) must not be failed and sent again.
      */
     private void awaitDeadline(CompletableFuture<Void> future, Instant batchDeadline)
             throws InterruptedException, ExecutionException, TimeoutException {
+        if (future.isDone()) {
+            future.get();
+            return;
+        }
         long remainingMillis = Duration.between(Instant.now(), batchDeadline).toMillis();
         if (remainingMillis <= 0) {
             throw new TimeoutException("Outbox publish batch deadline exceeded");
