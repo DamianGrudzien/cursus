@@ -25,21 +25,26 @@ import org.jboss.logging.Logger;
  *
  * public void createOrder(Order order) {
  *     try (ClientSession session = mongoClient.startSession()) {
- *         session.startTransaction();
- *         orderCollection.insertOne(session, orderDocument(order));
+ *         session.withTransaction(() -> {
+ *             orderCollection.insertOne(session, orderDocument(order));
  *
- *         outboxService.publish(OutboxEvent.builder()
- *             .eventType("OrderCreated")
- *             .aggregateType("Order")
- *             .aggregateId(order.getId())
- *             .payload(jsonSerializer.serialize(order))
- *             .build(), session);
- *
- *         session.commitTransaction();
+ *             outboxService.publish(OutboxEvent.builder()
+ *                 .eventType("OrderCreated")
+ *                 .aggregateType("Order")
+ *                 .aggregateId(order.getId())
+ *                 .payload(jsonSerializer.serialize(order))
+ *                 .build(), session);
+ *             return null;
+ *         });
  *     }
  * }
  * }
  * </pre>
+ * Prefer {@code withTransaction} over {@code startTransaction()}/{@code commitTransaction()}: it
+ * retries the transaction on a {@code TransientTransactionError}, which two concurrent
+ * transactions publishing for the same aggregate produce by design — the second one waits for the
+ * first, which keeps the aggregate's events in commit order (see {@code MongoOutboxRepository}).
+ * With manual transactions, retry such an error yourself.
  * Deliberately not {@code @Transactional}: that annotation is JTA-specific and has nothing to
  * enlist a {@code ClientSession} into — the caller manages the session's transaction boundary
  * directly instead.
@@ -69,10 +74,21 @@ public class MongoOutboxService {
      * @throws IllegalArgumentException if any required field on {@code event} is null or blank,
      *         or if {@code event} was built with a {@code status} other than {@code PENDING} or
      *         a non-zero {@code retryCount}/non-null {@code publishedAt}
+     * @throws IllegalStateException if {@code session} has no active transaction — the event
+     *         would be saved on its own, not atomically with the business write (the counterpart
+     *         of {@code OutboxService.publish}'s {@code @Transactional(MANDATORY)})
+     * @throws com.mongodb.MongoException labelled {@code TransientTransactionError}, unwrapped,
+     *         so that {@code withTransaction} can retry it (e.g. a concurrent transaction
+     *         publishing for the same aggregate)
      * @throws io.github.damiangrudzien.cursus.core.spi.OutboxPersistenceException if the
-     *         underlying save fails
+     *         underlying save fails otherwise
      */
     public void publish(OutboxEvent event, ClientSession session) {
+        if (!session.hasActiveTransaction()) {
+            throw new IllegalStateException("MongoOutboxService.publish() needs a session with an active "
+                    + "transaction, the one your business write runs in (session.withTransaction(...) or "
+                    + "session.startTransaction()); without one the event wouldn't be saved atomically with it.");
+        }
         OutboxEventPreparer.validate(event);
         log.debugf("Saving outbox event: type=%s, aggregateType=%s, aggregateId=%s",
                 event.getEventType(), event.getAggregateType(), event.getAggregateId());

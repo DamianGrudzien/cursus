@@ -1,5 +1,6 @@
 package io.github.damiangrudzien.cursus.mongodb;
 
+import com.mongodb.MongoException;
 import com.mongodb.client.ClientSession;
 import com.mongodb.client.MongoClient;
 import io.github.damiangrudzien.cursus.core.config.OutboxConfig;
@@ -12,10 +13,12 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -41,6 +44,12 @@ class MongoOutboxRepositoryTestIT {
 
     @ConfigProperty(name = "quarkus.mongodb.database", defaultValue = "outbox")
     String databaseName;
+
+    // What MongoOutboxRecorder does at startup; afterEach drops both collections.
+    @BeforeEach
+    void beforeEach() {
+        repository.createCollectionIfNotExists();
+    }
 
     @AfterEach
     void afterEach() {
@@ -232,6 +241,129 @@ class MongoOutboxRepositoryTestIT {
         List<OutboxEvent> claimed = repository.findPendingEvents(10);
         Assertions.assertEquals(1, claimed.size());
         Assertions.assertEquals(event.getId(), claimed.get(0).getId());
+    }
+
+    // -------------------------------------------------------------------------
+    // Concurrent publishing transactions (the per-aggregate seq counter)
+    // -------------------------------------------------------------------------
+
+    private OutboxEvent pendingEvent(String aggregateId, Instant createdAt) {
+        return OutboxEvent.builder()
+                .eventType("OrderCreated")
+                .aggregateType("Order")
+                .aggregateId(aggregateId)
+                .payload("{}")
+                .createdAt(createdAt)
+                .build();
+    }
+
+    /** One global counter made every pair of concurrent publishing transactions conflict. */
+    @Test
+    void givenConcurrentTransactionsOfDifferentAggregates_whenBothPublish_thenBothCommit() {
+        OutboxEvent a = pendingEvent(UUID.randomUUID().toString());
+        OutboxEvent b = pendingEvent(UUID.randomUUID().toString());
+
+        try (ClientSession s1 = mongoClient.startSession(); ClientSession s2 = mongoClient.startSession()) {
+            s1.startTransaction();
+            outboxService.publish(a, s1);
+            s2.startTransaction();
+            outboxService.publish(b, s2);
+            s2.commitTransaction();
+            s1.commitTransaction();
+        }
+
+        Assertions.assertEquals(2, repository.countByStatus(OutboxEventStatus.PENDING));
+    }
+
+    @Test
+    void givenConcurrentTransactionOfTheSameAggregate_whenPublishing_thenTheConflictIsRethrownUnwrapped() {
+        String aggregateId = UUID.randomUUID().toString();
+        try (ClientSession s1 = mongoClient.startSession(); ClientSession s2 = mongoClient.startSession()) {
+            s1.startTransaction();
+            outboxService.publish(pendingEvent(aggregateId), s1);
+            s2.startTransaction();
+
+            MongoException conflict = Assertions.assertThrows(MongoException.class,
+                    () -> outboxService.publish(pendingEvent(aggregateId), s2));
+
+            Assertions.assertTrue(conflict.hasErrorLabel(MongoException.TRANSIENT_TRANSACTION_ERROR_LABEL),
+                    "withTransaction retries only an exception carrying this label");
+            s1.commitTransaction();
+        }
+    }
+
+    /**
+     * The second transaction of an aggregate is retried by withTransaction until the first one
+     * committed, so seq follows commit order — here against createdAt, which is deliberately
+     * earlier for the event committed second.
+     */
+    @Test
+    void givenConcurrentTransactionsOfTheSameAggregate_whenUsingWithTransaction_thenTheyCommitInSeqOrder() throws Exception {
+        String aggregateId = UUID.randomUUID().toString();
+        OutboxEvent committedFirst = pendingEvent(aggregateId, Instant.now());
+        OutboxEvent committedSecond = pendingEvent(aggregateId, Instant.now().minus(Duration.ofHours(1)));
+
+        try (ClientSession s1 = mongoClient.startSession(); ClientSession s2 = mongoClient.startSession()) {
+            s1.startTransaction();
+            outboxService.publish(committedFirst, s1);
+
+            CompletableFuture<Void> second = CompletableFuture.runAsync(() -> s2.withTransaction(() -> {
+                outboxService.publish(committedSecond, s2);
+                return null;
+            }));
+            Thread.sleep(300); // let the second transaction hit the conflict and retry a few times
+            Assertions.assertFalse(second.isDone(), "the second transaction must wait for the first");
+            s1.commitTransaction();
+            second.get(30, java.util.concurrent.TimeUnit.SECONDS);
+        }
+
+        List<OutboxEvent> claimed = repository.findPendingEvents(10, 5);
+        Assertions.assertEquals(List.of(committedFirst.getId(), committedSecond.getId()),
+                claimed.stream().map(OutboxEvent::getId).toList());
+    }
+
+    @Test
+    void givenSessionWithoutTransaction_whenPublishing_thenRejected() {
+        try (ClientSession session = mongoClient.startSession()) {
+            Assertions.assertThrows(IllegalStateException.class,
+                    () -> outboxService.publish(pendingEvent(UUID.randomUUID().toString()), session));
+        }
+        Assertions.assertEquals(0, repository.countByStatus(OutboxEventStatus.PENDING));
+    }
+
+    /** seq is per aggregate, so which aggregates a claim serves first goes by createdAt. */
+    @Test
+    void givenAggregatesSavedInReverseCreatedAtOrder_whenClaimingFewerThanAvailable_thenTheOldestIsServedFirst() {
+        OutboxEvent newer = pendingEvent(UUID.randomUUID().toString(), Instant.now());
+        save(newer);
+        OutboxEvent older = pendingEvent(UUID.randomUUID().toString(), Instant.now().minus(Duration.ofMinutes(5)));
+        save(older);
+
+        List<OutboxEvent> claimed = repository.findPendingEvents(1, 5);
+
+        Assertions.assertEquals(List.of(older.getId()), claimed.stream().map(OutboxEvent::getId).toList());
+    }
+
+    /** Heads first: one aggregate's long chain must not take the slots of other aggregates. */
+    @Test
+    void givenOneLongChainAndOtherAggregates_whenClaimingWithChains_thenEveryHeadIsServedBeforeTails() {
+        Instant base = Instant.now().minus(Duration.ofMinutes(10));
+        String hot = UUID.randomUUID().toString();
+        List<OutboxEvent> hotEvents = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            OutboxEvent event = pendingEvent(hot, base.plusSeconds(i));
+            hotEvents.add(event);
+            save(event);
+        }
+        OutboxEvent cold1 = pendingEvent(UUID.randomUUID().toString(), base.plusSeconds(10));
+        save(cold1);
+        OutboxEvent cold2 = pendingEvent(UUID.randomUUID().toString(), base.plusSeconds(11));
+        save(cold2);
+
+        List<String> claimed = repository.findPendingEvents(4, 5).stream().map(OutboxEvent::getId).toList();
+
+        Assertions.assertEquals(List.of(hotEvents.get(0).getId(), hotEvents.get(1).getId(), cold1.getId(), cold2.getId()),
+                claimed);
     }
 
     // -------------------------------------------------------------------------

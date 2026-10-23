@@ -43,21 +43,22 @@ public class PublishResource {
     @Consumes(MediaType.APPLICATION_JSON)
     public void publish(List<EventRequest> events) {
         try (ClientSession session = mongoClient.startSession()) {
-            session.startTransaction();
-            mongoClient.getDatabase(database).getCollection("orders")
-                    .insertOne(session, new Document("events", events.size()));
-            for (EventRequest request : events) {
-                outboxService.publish(OutboxEvent.builder()
-                        .id(request.id())
-                        .eventType(request.eventType())
-                        .aggregateType("Order")
-                        .aggregateId(request.aggregateId())
-                        .payload(request.payload())
-                        .headers(Map.of())
-                        .createdAt(request.createdAt() != null ? request.createdAt() : Instant.now())
-                        .build(), session);
-            }
-            session.commitTransaction();
+            session.withTransaction(() -> {
+                mongoClient.getDatabase(database).getCollection("orders")
+                        .insertOne(session, new Document("events", events.size()));
+                for (EventRequest request : events) {
+                    outboxService.publish(OutboxEvent.builder()
+                            .id(request.id())
+                            .eventType(request.eventType())
+                            .aggregateType("Order")
+                            .aggregateId(request.aggregateId())
+                            .payload(request.payload())
+                            .headers(Map.of())
+                            .createdAt(request.createdAt() != null ? request.createdAt() : Instant.now())
+                            .build(), session);
+                }
+                return null;
+            });
         }
     }
 }

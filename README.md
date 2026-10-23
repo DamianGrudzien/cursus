@@ -160,23 +160,27 @@ quarkus.mongodb.database=shop
 
 public void createOrder(Order order) {
     try (ClientSession session = mongoClient.startSession()) {
-        session.startTransaction();
-        orders.insertOne(session, toDocument(order));
+        session.withTransaction(() -> {
+            orders.insertOne(session, toDocument(order));
 
-        outbox.publish(OutboxEvent.builder()
-                .eventType("OrderCreated")
-                .aggregateType("Order")
-                .aggregateId(order.id())
-                .payload(toJson(order))
-                .build(), session);
-
-        session.commitTransaction();
+            outbox.publish(OutboxEvent.builder()
+                    .eventType("OrderCreated")
+                    .aggregateType("Order")
+                    .aggregateId(order.id())
+                    .payload(toJson(order))
+                    .build(), session);
+            return null;
+        });
     }
 }
 ```
 
 The guarantee holds when your business write goes to the same MongoDB deployment in the same
-session. A **replica set** is required (a single-node one is fine): standalone `mongod` has no
+session, and `publish` refuses a session without an active transaction. Use `withTransaction`: two
+transactions publishing for the same aggregate conflict by design (each aggregate has a sequence
+counter, a small document in `<collection>_counters`), and `withTransaction` retries the second one
+once the first has committed — which is what keeps the aggregate's events in commit order. With
+`startTransaction()`/`commitTransaction()`, retry a `TransientTransactionError` yourself. A **replica set** is required (a single-node one is fine): standalone `mongod` has no
 multi-document transactions. Everything else — ordering, retries, leases, chains, cleanup,
 metrics, administration and the Dev UI card — works the same as with JDBC.
 
@@ -316,7 +320,7 @@ environment variable stops the application instead of breaking the job later.
 | `quarkus.cursus.jdbc.auto-create-table` | `true` | Create the table at startup; set `false` with Flyway/Liquibase |
 | `quarkus.cursus.jdbc.lease-duration` | `PT30S` | Lease of a claimed event before another instance may reclaim it |
 | `quarkus.cursus.mongodb.collection-name` | `outbox_events` | Collection for outbox events |
-| `quarkus.cursus.mongodb.auto-create-collection` | `true` | Create the collection and indexes at startup |
+| `quarkus.cursus.mongodb.auto-create-collection` | `true` | Create the collection, its `_counters` collection and the indexes at startup |
 | `quarkus.cursus.mongodb.lease-duration` | `PT30S` | As `jdbc.lease-duration`, for MongoDB |
 | `quarkus.cursus.kafka.producer.bootstrap-servers` | `${kafka.bootstrap.servers:localhost:9092}` | Kafka bootstrap servers (Dev Services work out of the box) |
 | `quarkus.cursus.kafka.producer.acks` | `all` | Producer `acks` |

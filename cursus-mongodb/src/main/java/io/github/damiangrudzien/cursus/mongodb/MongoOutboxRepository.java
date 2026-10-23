@@ -1,5 +1,6 @@
 package io.github.damiangrudzien.cursus.mongodb;
 
+import com.mongodb.MongoException;
 import com.mongodb.client.ClientSession;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoCollection;
@@ -36,6 +37,7 @@ import org.jboss.logging.Logger;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -72,6 +74,17 @@ import java.util.UUID;
  * quarkus.cursus.ordering.dead-blocks-aggregate}), exclude those aggregates, take the earliest-by-{@code
  * seq} eligible event(s) per remaining aggregate, then atomically mark them {@code PROCESSING} —
  * all within one transaction, so no other instance can observe or act on a partial result.
+ *
+ * <h2>{@code seq}: one counter per aggregate</h2>
+ * An aggregate's order is {@code seq}, allocated by {@link #saveWithSession} from a counter
+ * document per {@code aggregateId} (collection {@code <collection-name>_counters}), incremented
+ * inside the caller's transaction. Two transactions publishing for the same aggregate both write
+ * that counter, so the second gets a {@code WriteConflict} and — retried by
+ * {@code ClientSession.withTransaction} — allocates its number only after the first committed:
+ * an aggregate's {@code seq} order is its commit order, with no gaps from rolled-back
+ * transactions. Transactions of different aggregates never touch the same counter. ({@code seq}
+ * is not comparable across aggregates; which aggregates a claim serves first goes by
+ * {@code createdAt}, as in {@code JdbcOutboxRepository}.)
  */
 @ApplicationScoped
 @IfBuildProperty(name = "quarkus.cursus.repository.type", stringValue = "mongodb")
@@ -125,8 +138,21 @@ public class MongoOutboxRepository
         if (!exists) {
             db.createCollection(name);
         }
+        // Created up front: implicitly creating it inside the first publishing transactions
+        // makes concurrent ones conflict on the collection's creation itself.
+        String counters = name + "_counters";
+        boolean countersExist = false;
+        for (String existing : db.listCollectionNames()) {
+            if (existing.equals(counters)) {
+                countersExist = true;
+                break;
+            }
+        }
+        if (!countersExist) {
+            db.createCollection(counters);
+        }
         MongoCollection<Document> coll = db.getCollection(name);
-        coll.createIndex(Indexes.ascending("status", "seq"));
+        coll.createIndex(Indexes.ascending("status", "aggregateId", "seq"));
         coll.createIndex(Indexes.ascending("aggregateId", "status"));
         coll.createIndex(Indexes.ascending("status", "nextRetryAt"));
         coll.createIndex(Indexes.ascending("status", "publishedAt"));
@@ -145,21 +171,34 @@ public class MongoOutboxRepository
 
     /**
      * Mongo-specific publish affordance (not part of {@link OutboxRepository}), used by
-     * {@code MongoOutboxService.publish(event, session)}. Allocates {@code seq} and inserts
-     * within the caller's own session/transaction.
+     * {@code MongoOutboxService.publish(event, session)}. Allocates {@code seq} from the event's
+     * aggregate counter and inserts, both within the caller's own session/transaction.
+     * <p>
+     * A {@link MongoException} labelled {@code TransientTransactionError} (e.g. the
+     * {@code WriteConflict} of two transactions publishing for the same aggregate) is rethrown
+     * as it is, not wrapped: {@code ClientSession.withTransaction} retries the whole transaction
+     * only for such an exception.
      */
     public void saveWithSession(OutboxEvent event, ClientSession session) {
         try {
-            long seq = nextSeq(session);
+            long seq = nextSeq(session, event.getAggregateId());
             collection().insertOne(session, toDocument(event, seq));
+        } catch (MongoException e) {
+            if (e.hasErrorLabel(MongoException.TRANSIENT_TRANSACTION_ERROR_LABEL)) {
+                throw e;
+            }
+            throw new OutboxPersistenceException("Failed to save outbox event: " + event.getId(), e);
         } catch (RuntimeException e) {
             throw new OutboxPersistenceException("Failed to save outbox event: " + event.getId(), e);
         }
     }
 
-    private long nextSeq(ClientSession session) {
+    // Per aggregate, not one global counter: a single counter document serialized every
+    // publishing transaction of the whole deployment (each conflicting with every concurrent one).
+    // See the class Javadoc for what the per-aggregate counter guarantees.
+    private long nextSeq(ClientSession session, String aggregateId) {
         Document result = countersCollection().findOneAndUpdate(session,
-                Filters.eq("_id", "outbox_events"),
+                Filters.eq("_id", aggregateId),
                 Updates.inc("value", 1L),
                 new FindOneAndUpdateOptions().upsert(true).returnDocument(ReturnDocument.AFTER));
         return result.getLong("value");
@@ -186,24 +225,40 @@ public class MongoOutboxRepository
                 : Set.of(OutboxEventStatus.PROCESSING.name(), OutboxEventStatus.FAILED.name());
         Set<String> blocked = blockedAggregateIds(session, blockingStatuses);
 
-        List<Document> perAggregate = collection().aggregate(session, List.of(
+        // Only the fields the selection needs: full documents (payloads) are loaded afterwards,
+        // for the claimed events alone, not for the whole PENDING backlog on every claim.
+        List<List<Document>> chains = new ArrayList<>();
+        collection().aggregate(session, List.of(
                         Aggregates.match(Filters.and(
                                 Filters.eq("status", OutboxEventStatus.PENDING.name()),
                                 Filters.nin("aggregateId", blocked))),
-                        Aggregates.sort(Sorts.ascending("seq")),
+                        Aggregates.sort(Sorts.ascending("aggregateId", "seq")),
+                        Aggregates.project(Projections.include("_id", "aggregateId", "seq", "createdAt")),
                         Aggregates.group("$aggregateId", Accumulators.push("docs", "$$ROOT"))))
-                .into(new ArrayList<>());
-
-        List<Document> candidates = new ArrayList<>();
-        for (Document group : perAggregate) {
-            List<Document> docs = group.getList("docs", Document.class);
-            int take = Math.min(Math.max(maxEventsPerAggregate, 1), docs.size());
-            candidates.addAll(docs.subList(0, take));
-        }
-        candidates.sort((a, b) -> Long.compare(a.getLong("seq"), b.getLong("seq")));
-        List<Document> selected = candidates.subList(0, Math.min(batchSize, candidates.size()));
-        if (selected.isEmpty()) {
+                .forEach(group -> {
+                    List<Document> docs = new ArrayList<>(group.getList("docs", Document.class));
+                    docs.sort(Comparator.comparingLong(doc -> doc.getLong("seq")));
+                    chains.add(docs);
+                });
+        if (chains.isEmpty()) {
             return List.of();
+        }
+
+        // Same selection as JdbcOutboxRepository.findPendingEvents(int, int): heads first, oldest
+        // createdAt first (seq is per aggregate, so it can't order across aggregates), up to
+        // batchSize, so a few hot aggregates can't crowd out cold ones; then each head's
+        // following events while capacity remains. Always a prefix of an aggregate's events.
+        chains.sort(Comparator.<List<Document>, Date>comparing(chain -> chain.get(0).getDate("createdAt"),
+                        Comparator.nullsFirst(Comparator.naturalOrder()))
+                .thenComparing(chain -> chain.get(0).getString("_id")));
+        List<List<Document>> served = chains.subList(0, Math.min(batchSize, chains.size()));
+        int capacity = batchSize - served.size();
+        int maxTail = Math.max(maxEventsPerAggregate, 1) - 1;
+        List<String> selected = new ArrayList<>();
+        for (List<Document> chain : served) {
+            int tail = Math.min(Math.min(maxTail, chain.size() - 1), capacity);
+            capacity -= tail;
+            chain.subList(0, 1 + tail).forEach(doc -> selected.add(doc.getString("_id")));
         }
 
         return claim(session, selected);
@@ -232,14 +287,15 @@ public class MongoOutboxRepository
                         Filters.lt("retryCount", maxRetryCount),
                         Filters.lte("nextRetryAt", new Date()),
                         Filters.nin("aggregateId", blocked)))
-                .sort(Sorts.ascending("seq"))
+                .sort(Sorts.ascending("createdAt", "_id"))
                 .limit(batchSize)
+                .projection(Projections.include("_id"))
                 .into(new ArrayList<>());
         if (selected.isEmpty()) {
             return List.of();
         }
 
-        return claim(session, selected);
+        return claim(session, selected.stream().map(doc -> doc.getString("_id")).toList());
     }
 
     private Set<String> blockedAggregateIds(ClientSession session, Set<String> statuses) {
@@ -247,8 +303,9 @@ public class MongoOutboxRepository
                 .into(new HashSet<>());
     }
 
-    private List<OutboxEvent> claim(ClientSession session, List<Document> selected) {
-        List<String> ids = selected.stream().map(d -> d.getString("_id")).toList();
+    // ids in claim order; the full documents are read back (inside the same transaction, so with
+    // the PROCESSING status just set) only for these.
+    private List<OutboxEvent> claim(ClientSession session, List<String> ids) {
         Date lockedUntil = Date.from(Instant.now().plus(mongoConfig.leaseDuration()));
 
         collection().updateMany(session,
@@ -259,10 +316,10 @@ public class MongoOutboxRepository
                         Updates.set("lockedBy", instanceId),
                         Updates.set("lockedUntil", lockedUntil)));
 
-        return selected.stream()
-                .peek(doc -> doc.put("status", OutboxEventStatus.PROCESSING.name()))
-                .map(this::toEvent)
-                .toList();
+        Map<String, OutboxEvent> byId = new LinkedHashMap<>();
+        collection().find(session, Filters.in("_id", ids))
+                .forEach(doc -> byId.put(doc.getString("_id"), toEvent(doc)));
+        return ids.stream().map(byId::get).toList();
     }
 
     @Override

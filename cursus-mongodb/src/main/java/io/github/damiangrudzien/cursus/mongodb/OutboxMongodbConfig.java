@@ -18,8 +18,10 @@ import java.time.Duration;
 public interface OutboxMongodbConfig {
 
     /**
-     * Whether {@code MongoOutboxRepository} auto-creates the outbox collection and its indexes at
-     * startup.
+     * Whether {@code MongoOutboxRepository} auto-creates the outbox collection, its
+     * {@code <collection-name>_counters} collection and the indexes at startup. With
+     * {@code false}, create both collections yourself before the first publish: a collection
+     * created implicitly inside concurrent publishing transactions makes them conflict.
      * Default: {@code true}
      */
     @WithDefault("true")
@@ -27,8 +29,8 @@ public interface OutboxMongodbConfig {
     boolean autoCreateCollection();
 
     /**
-     * Name of the MongoDB collection outbox events are stored in; the sequence counters live in
-     * {@code <collection-name>_counters}.
+     * Name of the MongoDB collection outbox events are stored in; the per-aggregate sequence
+     * counters live in {@code <collection-name>_counters}.
      * Default: {@code outbox_events}
      */
     @WithDefault("outbox_events")
