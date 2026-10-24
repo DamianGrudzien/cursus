@@ -21,6 +21,8 @@ public class StressEvents {
     public static final String HEADER_SEQ = "x-seq";
     public static final String HEADER_CREATED_AT_MS = "x-created-at-ms";
     public static final String HEADER_SOURCE_INSTANCE = "x-source-instance";
+    /** {@code RabbitmqOutboxEventPublisher.HEADER_ROUTING_KEY_OVERRIDE} (cursus-rabbitmq isn't a dependency here). */
+    static final String HEADER_ROUTING_KEY_OVERRIDE = "_outbox_routing_key";
     /** Makes the chaos decorator fail every publish attempt of this event, so it ends up DEAD. */
     public static final String HEADER_POISON = "x-chaos-poison";
 
@@ -38,12 +40,15 @@ public class StressEvents {
         return event(Shop.INVENTORY_TOPIC, Shop.INVENTORY_AGGREGATE, sku, "StockAdjusted", seq, false, body);
     }
 
-    // Every event carries _outbox_topic, so all events of one aggregate share a topic (and, keyed
-    // by aggregateId, a partition) - the only way per-aggregate order can hold on Kafka.
+    // Every event names its destination for both brokers: _outbox_topic for Kafka (all events of
+    // one aggregate share a topic and, keyed by aggregateId, a partition) and _outbox_routing_key
+    // for RabbitMQ (one queue per topic, see RabbitmqTopology) - the only way per-aggregate order
+    // can hold on either. The other broker's header just travels along as an ordinary header.
     private OutboxEvent event(String topic, String aggregateType, String aggregateId, String eventType,
                               long seq, boolean poison, Map<String, Object> body) {
         Map<String, String> headers = new HashMap<>();
         headers.put(KafkaOutboxEventPublisher.HEADER_TOPIC_OVERRIDE, topic);
+        headers.put(HEADER_ROUTING_KEY_OVERRIDE, topic);
         headers.put(HEADER_SEQ, Long.toString(seq));
         headers.put(HEADER_CREATED_AT_MS, Long.toString(System.currentTimeMillis()));
         headers.put(HEADER_SOURCE_INSTANCE, instanceId);

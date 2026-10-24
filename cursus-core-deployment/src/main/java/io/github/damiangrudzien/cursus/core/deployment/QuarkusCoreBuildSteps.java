@@ -209,6 +209,31 @@ public class QuarkusCoreBuildSteps {
         }
     }
 
+    /**
+     * Validates {@code quarkus.cursus.publisher.type} against the publisher modules on the
+     * classpath (each announces itself via {@link OutboxPublisherBuildItem}) - the publisher
+     * counterpart of {@link #validateRepositoryType}, with the same rationale; skipped when no
+     * publisher module is on the classpath (deployment-module-only tests).
+     */
+    @BuildStep
+    @Produce(ServiceStartBuildItem.class)
+    public void validatePublisherType(List<OutboxPublisherBuildItem> publisherModules,
+                                      OutboxBuildTimeConfig buildTimeConfig) {
+        if (publisherModules.isEmpty()) {
+            return;
+        }
+
+        String publisherType = buildTimeConfig.publisher().type();
+
+        List<String> available = publisherModules.stream().map(OutboxPublisherBuildItem::getName).toList();
+        if (!available.contains(publisherType)) {
+            throw new IllegalStateException("quarkus.cursus.publisher.type=" + publisherType
+                    + " is not provided by any publisher module on the classpath (available: "
+                    + String.join(", ", available) + "). Add the matching publisher module, or set "
+                    + "the property" + (available.size() == 1 ? " to " + available.get(0) : "") + ".");
+        }
+    }
+
     private static Duration duration(Config config, String key, Duration defaultValue) {
         try {
             return config.getOptionalValue(key, Duration.class).orElse(defaultValue);

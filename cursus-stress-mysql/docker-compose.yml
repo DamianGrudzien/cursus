@@ -1,13 +1,14 @@
 # Three replicas of the MySQL stress app sharing one MySQL and one Kafka broker - the
 # multi-instance deployment the outbox's SKIP LOCKED / lease logic exists for. app-1 also runs
 # the verifier (exactly one replica must). Kafka, the verifier's database and Prometheus come
-# from cursus-stress-core/docker-compose.common.yml.
+# from cursus-stress-core/docker-compose.{kafka,common}.yml.
 #
 #   ../cursus-stress-core/scripts/stress.sh up     # build + start everything (with STORAGE=mysql)
 #   ../cursus-stress-core/scripts/stress.sh all    # run every scenario, print the verdicts
 
 include:
   - ../cursus-stress-core/docker-compose.common.yml
+  - ../cursus-stress-core/docker-compose.kafka.yml
 
 x-app: &app
   build:

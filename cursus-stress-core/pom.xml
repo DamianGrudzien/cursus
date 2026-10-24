@@ -53,6 +53,11 @@
             <groupId>io.github.damiangrudzien</groupId>
             <artifactId>cursus-kafka</artifactId>
         </dependency>
+        <!-- The verifier's RabbitMQ consumer (RabbitmqVerifierSource), for stress.broker=rabbitmq. -->
+        <dependency>
+            <groupId>com.rabbitmq</groupId>
+            <artifactId>amqp-client</artifactId>
+        </dependency>
         <!-- The verifier's own database. -->
         <dependency>
             <groupId>io.quarkus</groupId>

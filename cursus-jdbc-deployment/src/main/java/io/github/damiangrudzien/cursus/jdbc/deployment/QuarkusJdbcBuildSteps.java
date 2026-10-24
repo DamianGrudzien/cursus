@@ -1,11 +1,13 @@
 package io.github.damiangrudzien.cursus.jdbc.deployment;
 
+import io.github.damiangrudzien.cursus.core.config.OutboxBuildTimeConfig;
 import io.github.damiangrudzien.cursus.core.deployment.OutboxStorageBuildItem;
 import io.github.damiangrudzien.cursus.jdbc.internal.JdbcConfigRules;
 import io.github.damiangrudzien.cursus.jdbc.internal.JdbcOutboxRecorder;
 import io.github.damiangrudzien.cursus.jdbc.JdbcOutboxRepository;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.arc.deployment.BeanContainerBuildItem;
+import io.quarkus.deployment.annotations.BuildProducer;
 import io.quarkus.deployment.annotations.BuildStep;
 import io.quarkus.deployment.annotations.ExecutionTime;
 import io.quarkus.deployment.annotations.Produce;
@@ -52,16 +54,24 @@ public class QuarkusJdbcBuildSteps {
      * Registers {@code JdbcOutboxRepository} as a CDI bean via {@link AdditionalBeanBuildItem},
      * for the same reason as {@code cursus-core}'s beans: this module also ships without
      * its own Jandex index, so ArC needs to be told about the class explicitly instead of
-     * discovering it by scanning. This does not override the class's own
-     * {@code @IfBuildProperty(name = "quarkus.cursus.repository.type", ...)} guard — that conditional
-     * activation still applies on top of this registration. Must run before {@link
+     * discovering it by scanning. Only when JDBC is the selected storage
+     * ({@code quarkus.cursus.repository.type}, default {@code jdbc}): the class's own
+     * {@code @IfBuildProperty} doesn't gate a bean registered this way (it is evaluated against the
+     * bean archive index, which a jar without a Jandex index isn't part of), so with another storage
+     * module on the classpath both repositories would be beans. Must run before {@link
      * #initOutboxTable} can resolve the bean, which it does implicitly by consuming a
      * {@link BeanContainerBuildItem} that Quarkus's ArC processing only produces once all
      * {@link AdditionalBeanBuildItem}s have been folded into the bean container.
      */
     @BuildStep
-    public AdditionalBeanBuildItem additionalBuildStep() {
-        return new AdditionalBeanBuildItem(JdbcOutboxRepository.class);
+    public void additionalBuildStep(OutboxBuildTimeConfig buildTimeConfig, BuildProducer<AdditionalBeanBuildItem> beans) {
+        if (selected(buildTimeConfig)) {
+            beans.produce(new AdditionalBeanBuildItem(JdbcOutboxRepository.class));
+        }
+    }
+
+    private static boolean selected(OutboxBuildTimeConfig buildTimeConfig) {
+        return "jdbc".equals(buildTimeConfig.repository().type());
     }
 
     /**
@@ -74,7 +84,11 @@ public class QuarkusJdbcBuildSteps {
      */
     @BuildStep
     @Record(ExecutionTime.RUNTIME_INIT)
-    public ServiceStartBuildItem initOutboxTable(JdbcOutboxRecorder recorder, BeanContainerBuildItem beanContainer) {
+    public ServiceStartBuildItem initOutboxTable(JdbcOutboxRecorder recorder, BeanContainerBuildItem beanContainer,
+                                                 OutboxBuildTimeConfig buildTimeConfig) {
+        if (!selected(buildTimeConfig)) {
+            return null; // no JdbcOutboxRepository bean, see additionalBuildStep
+        }
         recorder.validateConfig(beanContainer.getValue());
         recorder.checkIsolationLevel(beanContainer.getValue());
         recorder.createTableIfNeeded(beanContainer.getValue());

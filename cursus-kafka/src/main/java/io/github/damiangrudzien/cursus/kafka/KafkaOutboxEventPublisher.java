@@ -4,6 +4,7 @@ import io.github.damiangrudzien.cursus.core.config.OutboxConfig;
 import io.github.damiangrudzien.cursus.core.model.OutboxEvent;
 import io.github.damiangrudzien.cursus.core.spi.OutboxEventPublisher;
 import io.github.damiangrudzien.cursus.core.spi.OutboxPublishException;
+import io.quarkus.arc.properties.IfBuildProperty;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.kafka.clients.producer.Callback;
@@ -51,6 +52,7 @@ import java.util.regex.Pattern;
  * a given aggregate in the same partition and therefore delivered in order.
  */
 @ApplicationScoped
+@IfBuildProperty(name = "quarkus.cursus.publisher.type", stringValue = "kafka", enableIfMissing = true)
 public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
 
     private static final Logger log = Logger.getLogger(KafkaOutboxEventPublisher.class);

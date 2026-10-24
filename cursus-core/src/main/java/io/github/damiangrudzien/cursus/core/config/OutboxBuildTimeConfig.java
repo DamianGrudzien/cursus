@@ -19,14 +19,33 @@ public interface OutboxBuildTimeConfig {
      */
     Repository repository();
 
+    /**
+     * Broker (publisher) selection.
+     */
+    Publisher publisher();
+
+    interface Publisher {
+
+        /**
+         * Which built-in {@code OutboxEventPublisher} implementation is activated: {@code kafka},
+         * {@code rabbitmq}, or whatever name a publisher module on the classpath announces via
+         * {@code OutboxPublisherBuildItem}. Each publisher module's deployment registers its beans
+         * only when its name is selected (unset means {@code kafka}), and
+         * {@code QuarkusCoreBuildSteps.validatePublisherType} fails the build if no publisher
+         * module on the classpath provides the configured name.
+         * Default: {@code kafka}
+         */
+        @WithDefault("kafka")
+        String type();
+    }
+
     interface Repository {
 
         /**
          * Which built-in {@code OutboxRepository} implementation is activated: {@code jdbc},
          * {@code mongodb}, or whatever name a storage module on the classpath announces via
-         * {@code OutboxStorageBuildItem}. The storage modules gate their beans with
-         * {@code @IfBuildProperty(name = "quarkus.cursus.repository.type", ...)} (only the JDBC
-         * module also activates when it is unset), and
+         * {@code OutboxStorageBuildItem}. Each storage module's deployment registers its beans
+         * only when its name is selected (unset means {@code jdbc}), and
          * {@code QuarkusCoreBuildSteps.validateRepositoryType} fails the build if no storage
          * module on the classpath provides the configured name.
          * Default: {@code jdbc}

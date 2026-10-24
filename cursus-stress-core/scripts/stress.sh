@@ -7,7 +7,7 @@
 #
 #   ./scripts/stress.sh up                 build the app and start the cluster
 #   ./scripts/stress.sh all                run every scenario below, one after another
-#   ./scripts/stress.sh <scenario>         steady | flaky-broker | kafka-outage | instance-crash
+#   ./scripts/stress.sh <scenario>         steady | flaky-broker | broker-outage | instance-crash
 #                                          | poison | slow-broker | hot-aggregates
 #                                          | hot-aggregates-heavy | hot-aggregates-chaos
 #                                          | long-outage | cold-start-outage
@@ -30,6 +30,8 @@ MODULE="cursus-stress-$STORAGE"
 MODULE_DIR="$REPO_DIR/$MODULE"
 [ -f "$MODULE_DIR/docker-compose.yml" ] || { echo "Unknown STORAGE '$STORAGE' (no $MODULE/docker-compose.yml)" >&2; exit 2; }
 COMPOSE=(docker compose -f "$MODULE_DIR/docker-compose.yml")
+# The broker service of this cluster (kafka or rabbitmq), paused by the outage scenarios.
+BROKER="$("${COMPOSE[@]}" config --services 2>/dev/null | grep -E -x 'kafka|rabbitmq' | head -1)"
 APPS=(app-1 app-2 app-3)
 declare -A PORTS=([app-1]=8081 [app-2]=8082 [app-3]=8083)
 RATE="${RATE:-300}"
@@ -46,7 +48,7 @@ up() {
   # -DskipTests, not -Dmaven.test.skip: the app's test classpath needs cursus-stress-core's test-jar.
   (cd "$REPO_DIR" && mvn -B -q -pl "$MODULE" -am package -DskipTests)
   stop_apps
-  log "Starting $STORAGE storage, verifier database, kafka, 3 app replicas, prometheus"
+  log "Starting $STORAGE storage, verifier database, $BROKER, 3 app replicas, prometheus"
   "${COMPOSE[@]}" up -d --build --wait
 }
 
@@ -135,7 +137,7 @@ wait_for_drain() {
   local deadline=$((SECONDS + DRAIN_TIMEOUT)) r
   while [ $SECONDS -lt $deadline ]; do
     r="$(curl -fsS "$REPORT_URL")"
-    echo "  backlog $(echo "$r" | jq -c '.outbox.rowsByStatus') notYetOnKafka=$(echo "$r" | jq '.delivery.publishedButNotDelivered')"
+    echo "  backlog $(echo "$r" | jq -c '.outbox.rowsByStatus') notYetDelivered=$(echo "$r" | jq '.delivery.publishedButNotDelivered')"
     if echo "$r" | jq -e '.drained and .delivery.publishedButNotDelivered == 0' > /dev/null; then return; fi
     sleep 5
   done
@@ -186,16 +188,16 @@ flaky_broker() {
   finish flaky-broker
 }
 
-kafka_outage() {
+broker_outage() {
   reset; no_chaos
   load "$RATE" "$DURATION"
   sleep $((DURATION / 3))
-  log "Pausing Kafka for 30 s"
-  "${COMPOSE[@]}" pause kafka
+  log "Pausing $BROKER for 30 s"
+  "${COMPOSE[@]}" pause "$BROKER"
   sleep 30
-  log "Resuming Kafka"
-  "${COMPOSE[@]}" unpause kafka
-  finish kafka-outage
+  log "Resuming $BROKER"
+  "${COMPOSE[@]}" unpause "$BROKER"
+  finish broker-outage
 }
 
 instance_crash() {
@@ -270,7 +272,7 @@ check_outage() { # check_outage SCENARIO_NAME RECOVERED
   return $ok
 }
 
-# Kafka unreachable for minutes while the replicas are busy. A short burst of load first, so the
+# The broker unreachable for minutes while the replicas are busy. A short burst of load first, so the
 # backlog is claimed early and its FAILED events really get retried (under sustained load, fresh
 # PENDING events fill every batch and FAILED ones wait). Paused mid-traffic, the producers' requests
 # time out, they lose the cluster metadata and every send() then blocks for max.block.ms
@@ -283,17 +285,17 @@ long_outage() {
   sleep 5
   local before after
   before="$(metric_sum cursus_events_recovered_total)"
-  log "Pausing Kafka for ${OUTAGE_SECONDS} s"
-  "${COMPOSE[@]}" pause kafka
+  log "Pausing $BROKER for ${OUTAGE_SECONDS} s"
+  "${COMPOSE[@]}" pause "$BROKER"
   sleep "$OUTAGE_SECONDS"
   after="$(metric_sum cursus_events_recovered_total)"
-  log "Resuming Kafka (leases recovered during the outage: $((after - before)))"
-  "${COMPOSE[@]}" unpause kafka
+  log "Resuming $BROKER (leases recovered during the outage: $((after - before)))"
+  "${COMPOSE[@]}" unpause "$BROKER"
   finish long-outage
   check_outage long-outage "$((after - before))"
 }
 
-# Kafka down before the traffic starts (idle producer connections: sends fail fast, attempt after
+# The broker down before the traffic starts (idle producer connections: sends fail fast, attempt after
 # attempt), then app-2 and app-3 restarted while it still is - fresh producers without cluster
 # metadata, whose sends block. Expected: the retry schedule (backoff capped at
 # quarkus.cursus.retry.max-delay, enough max-attempts) outlasts the outage, so nothing goes DEAD -
@@ -301,11 +303,11 @@ long_outage() {
 # no lease is recovered.
 cold_start_outage() {
   reset; no_chaos
-  log "Pausing Kafka"
-  "${COMPOSE[@]}" pause kafka
+  log "Pausing $BROKER"
+  "${COMPOSE[@]}" pause "$BROKER"
   load "$RATE" 20
   wait_for_load
-  log "Restarting app-2 and app-3 while Kafka is down (graceful; may wait for the producer flush)"
+  log "Restarting app-2 and app-3 while $BROKER is down (graceful; may wait for the producer flush)"
   curl -fsS -X POST http://localhost:8082/stress/shutdown > /dev/null
   curl -fsS -X POST http://localhost:8083/stress/shutdown > /dev/null
   while [ -n "$(running_apps | grep -E 'app-2|app-3' || true)" ]; do sleep 1; done
@@ -315,15 +317,15 @@ cold_start_outage() {
   before="$(metric_sum cursus_events_recovered_total)"
   sleep 60
   after="$(metric_sum cursus_events_recovered_total)"
-  log "Resuming Kafka (leases recovered in the 60 s after the restart: $((after - before)))"
-  "${COMPOSE[@]}" unpause kafka
+  log "Resuming $BROKER (leases recovered in the 60 s after the restart: $((after - before)))"
+  "${COMPOSE[@]}" unpause "$BROKER"
   finish cold-start-outage
   check_outage cold-start-outage "$((after - before))"
 }
 
 all() {
   local failed=() s
-  for s in steady flaky_broker kafka_outage instance_crash poison slow_broker hot_aggregates long_outage cold_start_outage; do
+  for s in steady flaky_broker broker_outage instance_crash poison slow_broker hot_aggregates long_outage cold_start_outage; do
     if ! "$s"; then failed+=("$s"); fi
   done
   log "Scenarios failed: ${failed[*]:-none}"
@@ -335,7 +337,7 @@ cmd="${1:-help}"; shift || true
 case "$cmd" in
   up|down|report|status|reset|all|load|chaos|steady|poison) "$cmd" "$@" ;;
   flaky-broker) flaky_broker ;;
-  kafka-outage) kafka_outage ;;
+  broker-outage|kafka-outage) broker_outage ;;
   instance-crash) instance_crash ;;
   slow-broker) slow_broker ;;
   hot-aggregates) hot_aggregates ;;

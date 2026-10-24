@@ -58,12 +58,15 @@ public class QuarkusMongodbBuildSteps {
 
     /**
      * Registers {@code MongoOutboxRepository} and {@code MongoOutboxService} as CDI beans via
-     * {@link AdditionalBeanBuildItem} — this module ships without its own Jandex index, same
-     * reason as {@code cursus-jdbc}'s equivalent step.
+     * {@link AdditionalBeanBuildItem} — this module ships without its own Jandex index — and
+     * only with {@code quarkus.cursus.repository.type=mongodb}, for the reason given on
+     * {@code cursus-jdbc}'s equivalent step.
      */
     @BuildStep
-    public AdditionalBeanBuildItem additionalBuildStep() {
-        return new AdditionalBeanBuildItem(MongoOutboxRepository.class, MongoOutboxService.class);
+    public void additionalBuildStep(OutboxBuildTimeConfig buildTimeConfig, BuildProducer<AdditionalBeanBuildItem> beans) {
+        if (MONGODB.equals(buildTimeConfig.repository().type())) {
+            beans.produce(new AdditionalBeanBuildItem(MongoOutboxRepository.class, MongoOutboxService.class));
+        }
     }
 
     /**
@@ -100,7 +103,11 @@ public class QuarkusMongodbBuildSteps {
      */
     @BuildStep
     @Record(ExecutionTime.RUNTIME_INIT)
-    public ServiceStartBuildItem initOutboxCollection(MongoOutboxRecorder recorder, BeanContainerBuildItem beanContainer) {
+    public ServiceStartBuildItem initOutboxCollection(MongoOutboxRecorder recorder, BeanContainerBuildItem beanContainer,
+                                                      OutboxBuildTimeConfig buildTimeConfig) {
+        if (!MONGODB.equals(buildTimeConfig.repository().type())) {
+            return null; // no MongoOutboxRepository bean, see additionalBuildStep
+        }
         recorder.validateConfig(beanContainer.getValue());
         recorder.createCollectionIfNeeded(beanContainer.getValue());
         return new ServiceStartBuildItem("outbox-mongodb-collection-init");

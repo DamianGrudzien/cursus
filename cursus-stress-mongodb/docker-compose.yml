@@ -1,13 +1,14 @@
 # Three replicas of the MongoDB stress app sharing one single-node MongoDB replica set (the
 # transactions MongoOutboxService and the claims need) and one Kafka broker. app-1 also runs
 # the verifier (exactly one replica must). Kafka, the verifier's database and Prometheus come
-# from cursus-stress-core/docker-compose.common.yml.
+# from cursus-stress-core/docker-compose.{kafka,common}.yml.
 #
 #   ../cursus-stress-core/scripts/stress.sh up     # build + start everything (with STORAGE=mongodb)
 #   ../cursus-stress-core/scripts/stress.sh all    # run every scenario, print the verdicts
 
 include:
   - ../cursus-stress-core/docker-compose.common.yml
+  - ../cursus-stress-core/docker-compose.kafka.yml
 
 x-app: &app
   build:

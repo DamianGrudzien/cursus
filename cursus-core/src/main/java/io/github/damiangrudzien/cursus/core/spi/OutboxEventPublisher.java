@@ -11,8 +11,10 @@ import java.util.concurrent.CompletableFuture;
  * Provided implementations:
  * <ul>
  *   <li>{@code KafkaOutboxEventPublisher} — publishes to Apache Kafka</li>
+ *   <li>{@code RabbitmqOutboxEventPublisher} — publishes to RabbitMQ, with publisher confirms</li>
  * </ul>
- * Implement this interface to add support for other brokers (RabbitMQ, SQS, etc.). Called once
+ * One of them is active, chosen by {@code quarkus.cursus.publisher.type} at build time.
+ * Implement this interface to add support for other brokers (SQS, Pulsar, etc.). Called once
  * per claimed event, per polling cycle, by {@code OutboxProcessor} — see
  * {@link #publishAsync(OutboxEvent)} for the method it actually invokes.
  */

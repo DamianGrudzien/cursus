@@ -13,6 +13,7 @@ every guarantee the outbox claims still holds.
 | `cursus-stress-jdbc` | The stress app on **PostgreSQL**: Hibernate ORM Panache entities sharing the JTA transaction with `OutboxService`, schema from the library's own Flyway scripts plus the shop's `V100+` (`quarkus.cursus.jdbc.auto-create-table=false`, which also tests the migrations). |
 | `cursus-stress-mysql`, `cursus-stress-mariadb` | The same JDBC app on **MySQL 8.4** / **MariaDB 11.4**: `cursus-stress-jdbc`'s code compiled against their driver (build-helper), the library's MySQL Flyway scripts, `READ COMMITTED` (see the README). |
 | `cursus-stress-mongodb` | The stress app on a **MongoDB replica set**: business documents written in the same `ClientSession` transaction as `MongoOutboxService.publish`, through `withTransaction`. |
+| `cursus-stress-rabbitmq` | The PostgreSQL app publishing to **RabbitMQ** (`publisher.type=rabbitmq`, with `cursus-kafka` on the classpath too); the verifier reads one queue per shop topic (`stress.broker=rabbitmq`). |
 
 A stress app is the harness plus one storage module plus two small classes implementing the
 harness's ports:
@@ -51,7 +52,9 @@ holds within one topic partition, so all events of one aggregate must go to the 
 | Blocked behind DEAD | PENDING/FAILED events of an aggregate with a `DEAD` event. `quarkus.cursus.ordering.dead-blocks-aggregate=true` holds them back on purpose, so they don't count against "drained". | warning |
 | Latency | End-to-end latency percentiles, from the business transaction to the consumer. | info |
 
-The verifier is a raw `KafkaConsumer` with manual commits. It runs on exactly one replica
+The verifier is the broker's raw client with manual acknowledgement (a `VerifierSource`: a
+`KafkaConsumer` with manual commits, or a RabbitMQ consumer with manual acks on one queue per shop
+topic, chosen by `stress.broker`). It runs on exactly one replica
 (`VERIFIER_ENABLED`) and stores what it receives in **its own PostgreSQL database** (datasource
 `verifier`, schema `db/verifier`), never in the storage under test - an observer that shares
 nothing with the system it checks, and the same code for every storage. The report therefore
@@ -76,7 +79,8 @@ mvn -pl cursus-stress-mongodb -am verify
 
 ### Full cluster (docker-compose: 3 replicas + storage + Kafka + verifier database + Prometheus)
 
-`STORAGE` selects the app: `jdbc` (PostgreSQL, the default), `mysql`, `mariadb` or `mongodb`.
+`STORAGE` selects the app: `jdbc` (PostgreSQL, the default), `mysql`, `mariadb`, `mongodb`, or
+`rabbitmq` (PostgreSQL publishing to RabbitMQ instead of Kafka).
 
 ```
 cursus-stress-core/scripts/stress.sh up                  # mvn package + docker compose up
@@ -97,7 +101,7 @@ until the outbox drains, prints the report and saves it to
 |---|---|---|
 | `steady` | Load with 5% rollbacks, no faults | PASS, no duplicates |
 | `flaky-broker` | 20% publish failures + 5% lost acks | PASS; retries, some duplicates |
-| `kafka-outage` | Kafka paused for 30 s mid-load | PASS; backlog builds, then drains |
+| `broker-outage` (alias `kafka-outage`) | The broker paused for 30 s mid-load | PASS; backlog builds, then drains |
 | `instance-crash` | app-2 hard-crashes (no lease release), app-3 shuts down gracefully, both restart | PASS; app-2's leases are recovered after the lease duration |
 | `poison` | 1% of events can never be published | PASS; those go `DEAD`, are dead-lettered and block their order's later events until requeued |
 | `slow-broker` | Every ack arrives after 12 s, beyond the 10 s publish timeout | PASS; duplicates expected |

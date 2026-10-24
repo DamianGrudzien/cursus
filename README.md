@@ -1,8 +1,8 @@
 # Cursus
 
 **A transactional outbox for Quarkus.** Write an event in the same database transaction as your
-business data; Cursus publishes it to Kafka afterwards — reliably, in order per aggregate, from as
-many application instances as you run.
+business data; Cursus publishes it to Kafka or RabbitMQ afterwards — reliably, in order per
+aggregate, from as many application instances as you run.
 
 - **Atomic by construction:** the event is a row in your database, committed or rolled back
   together with your change. No dual writes, no lost or phantom events.
@@ -12,7 +12,7 @@ many application instances as you run.
 - **Multi-instance safe:** claims use `SELECT … FOR UPDATE SKIP LOCKED` plus leases, so a crashed
   instance's work is picked up by the others.
 - **Storage:** PostgreSQL, MySQL, MariaDB (JDBC) or MongoDB (replica set). **Broker:** Apache
-  Kafka, or your own publisher.
+  Kafka, RabbitMQ, or your own publisher.
 - **Quarkus-native:** proper extensions with build-time validation, Micrometer metrics, a Dev UI
   card, and native-image support.
 
@@ -23,29 +23,31 @@ many application instances as you run.
 1. [Requirements](#requirements)
 2. [Getting started](#getting-started)
 3. [MongoDB](#mongodb)
-4. [How it works](#how-it-works)
-5. [Delivery guarantees](#delivery-guarantees)
-6. [Configuration](#configuration)
-7. [Database schema](#database-schema)
-8. [Monitoring and operations](#monitoring-and-operations)
-9. [Extending Cursus](#extending-cursus)
-10. [Compatibility and versioning](#compatibility-and-versioning)
-11. [Building from source](#building-from-source)
+4. [RabbitMQ](#rabbitmq)
+5. [How it works](#how-it-works)
+6. [Delivery guarantees](#delivery-guarantees)
+7. [Configuration](#configuration)
+8. [Database schema](#database-schema)
+9. [Monitoring and operations](#monitoring-and-operations)
+10. [Extending Cursus](#extending-cursus)
+11. [Compatibility and versioning](#compatibility-and-versioning)
+12. [Building from source](#building-from-source)
 
 ## Requirements
 
 - Java 17 or newer
 - Quarkus 3.38 or newer (1.0.0 is built against 3.38.2)
 - One storage: PostgreSQL, MySQL, MariaDB, or a MongoDB replica set
-- Apache Kafka, unless you plug in your own publisher
+- One broker: Apache Kafka or RabbitMQ, unless you plug in your own publisher
 
-Tested with PostgreSQL 16, MySQL 8.4, MariaDB 11.4, MongoDB 7.0 and Kafka 3.8/3.9.
+Tested with PostgreSQL 16, MySQL 8.4, MariaDB 11.4, MongoDB 7.0, Kafka 3.8/3.9 and RabbitMQ 4.1.
 
 | Module | Use it for |
 |---|---|
 | `cursus-jdbc` | Storage in a PostgreSQL / MySQL / MariaDB table, in your JTA transaction |
 | `cursus-mongodb` | Storage in a MongoDB collection, in your `ClientSession` transaction |
 | `cursus-kafka` | Publishing to Apache Kafka |
+| `cursus-rabbitmq` | Publishing to RabbitMQ, with publisher confirms |
 | `cursus-core` | The shared core; pulled in by the modules above |
 
 An application uses one storage module and one publisher module.
@@ -191,6 +193,39 @@ A **replica set** is required (a single-node one is fine): standalone `mongod` h
 multi-document transactions. Everything else — ordering, retries, leases, chains, cleanup,
 metrics, administration and the Dev UI card — works the same as with JDBC.
 
+## RabbitMQ
+
+Swap `cursus-kafka` for `cursus-rabbitmq` and select it (the publisher, like the storage, is a
+build-time choice):
+
+```xml
+<dependency>
+    <groupId>io.github.damiangrudzien</groupId>
+    <artifactId>cursus-rabbitmq</artifactId>
+    <version>1.0.0</version>
+</dependency>
+```
+
+```properties
+quarkus.cursus.publisher.type=rabbitmq
+quarkus.cursus.rabbitmq.uri=amqp://user:password@broker:5672/%2F
+```
+
+Every event becomes one persistent message on the exchange `quarkus.cursus.rabbitmq.exchange`
+(default `outbox`, a durable topic exchange the publisher declares), with the event type as the
+routing key, and counts as published only once the broker has **confirmed** it. Messages are
+published `mandatory`: an event no queue is bound for fails its attempt (retried, then `DEAD`)
+instead of being dropped by the broker — so bind your queues before you publish. The message id
+is the event id; the headers are the same as on Kafka, plus `outbox-aggregate-id` (AMQP has no
+record key).
+
+**Ordering on RabbitMQ:** the events of one aggregate leave Cursus in order, one confirmed before
+the next, so they enter a queue in order. They reach your consumer in order only if all of an
+aggregate's events are routed to the **same queue** and that queue has **one active consumer**
+at a time (e.g. `x-single-active-consumer`, or a consistent-hash exchange in front of several such
+queues). Competing consumers on one queue, or an aggregate's event types bound to different
+queues, give up per-aggregate order.
+
 ## How it works
 
 ```
@@ -321,6 +356,7 @@ environment variable stops the application instead of breaking the job later.
 | Property | Default | Description |
 |---|---|---|
 | `quarkus.cursus.repository.type` | `jdbc` | Storage module to use (`jdbc`, `mongodb`); fixed at build time |
+| `quarkus.cursus.publisher.type` | `kafka` | Publisher module to use (`kafka`, `rabbitmq`); fixed at build time |
 | `quarkus.cursus.enabled` | `true` | Run the processor on this instance |
 | `quarkus.cursus.polling.interval` | `PT5S` | Polling interval when idle (minimum 1 s) |
 | `quarkus.cursus.polling.batch-size` | `100` | Max events per cycle |
@@ -356,10 +392,24 @@ environment variable stops the application instead of breaking the job later.
 | `quarkus.cursus.kafka.use-aggregate-type-as-topic-prefix` | `false` | Topic = `{aggregateType}.{eventType}` |
 | `quarkus.cursus.kafka.allow-topic-override-header` | `false` | Let an event's `_outbox_topic` header choose its topic |
 
+| `quarkus.cursus.rabbitmq.uri` | `amqp://guest:guest@localhost:5672/%2F` | The broker; `amqps://…` for TLS (verified against the JVM trust store) |
+| `quarkus.cursus.rabbitmq.connection-name` | `cursus-outbox` | Connection name shown in the management UI |
+| `quarkus.cursus.rabbitmq.exchange` | `outbox` | Exchange every event is published to |
+| `quarkus.cursus.rabbitmq.declare-exchange` | `true` | Declare the exchange (durable) when the channel opens; `false` if the topology is managed elsewhere |
+| `quarkus.cursus.rabbitmq.exchange-type` | `topic` | Type of the declared exchange |
+| `quarkus.cursus.rabbitmq.routing-key-prefix` | — | Prefix prepended to the event type to form the routing key |
+| `quarkus.cursus.rabbitmq.use-aggregate-type-as-routing-key-prefix` | `false` | Routing key = `{aggregateType}.{eventType}` |
+| `quarkus.cursus.rabbitmq.allow-routing-key-override-header` | `false` | Let an event's `_outbox_routing_key` header choose its routing key |
+| `quarkus.cursus.rabbitmq.mandatory` | `true` | Fail the attempt when no queue is bound for the message |
+| `quarkus.cursus.rabbitmq.content-type` | `application/json` | `content-type` of every message |
+| `quarkus.cursus.rabbitmq.close-timeout` | `PT10S` | How long shutdown waits for outstanding confirms |
+
 **Topic selection**, first match wins: the `_outbox_topic` header (only with
 `allow-topic-override-header=true`), then `{aggregateType}.{eventType}` (with
 `use-aggregate-type-as-topic-prefix=true`), then `{topic-prefix}{eventType}`. The record key is
-always the `aggregateId`, which keeps an aggregate's events in one partition.
+always the `aggregateId`, which keeps an aggregate's events in one partition. RabbitMQ's
+**routing key** is resolved the same way (`_outbox_routing_key`, `use-aggregate-type-as-routing-key-prefix`,
+`routing-key-prefix`).
 
 ## Database schema
 

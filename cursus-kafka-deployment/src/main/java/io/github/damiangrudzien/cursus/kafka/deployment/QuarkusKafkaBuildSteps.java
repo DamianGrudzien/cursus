@@ -1,8 +1,11 @@
 package io.github.damiangrudzien.cursus.kafka.deployment;
 
+import io.github.damiangrudzien.cursus.core.config.OutboxBuildTimeConfig;
+import io.github.damiangrudzien.cursus.core.deployment.OutboxPublisherBuildItem;
 import io.github.damiangrudzien.cursus.kafka.KafkaOutboxEventPublisher;
 import io.github.damiangrudzien.cursus.kafka.internal.KafkaProducerFactory;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
+import io.quarkus.deployment.annotations.BuildProducer;
 import io.quarkus.deployment.annotations.BuildStep;
 import io.quarkus.deployment.annotations.Produce;
 import io.quarkus.deployment.builditem.FeatureBuildItem;
@@ -33,6 +36,15 @@ public class QuarkusKafkaBuildSteps {
     }
 
     /**
+     * Announces {@code "kafka"} as a recognized {@code quarkus.cursus.publisher.type} value - see
+     * {@code QuarkusCoreBuildSteps.validatePublisherType}.
+     */
+    @BuildStep
+    public OutboxPublisherBuildItem publisher() {
+        return new OutboxPublisherBuildItem("kafka");
+    }
+
+    /**
      * Registers {@code KafkaOutboxEventPublisher} and {@code KafkaProducerFactory} as CDI beans
      * via {@link AdditionalBeanBuildItem}, for the same reason as the other outbox modules: this
      * jar ships without its own Jandex index, so the {@code @ApplicationScoped} annotations on
@@ -40,10 +52,18 @@ public class QuarkusKafkaBuildSteps {
      * covers {@code KafkaProducerFactory}'s {@code @Produces} method, since ArC processes
      * producer methods of any bean class it's told about regardless of how that class was
      * registered.
+     * <p>
+     * Only when Kafka is the selected publisher ({@code quarkus.cursus.publisher.type}, default
+     * {@code kafka}): with another publisher module on the classpath too, both publishers would
+     * otherwise be beans. The {@code @IfBuildProperty} on the classes doesn't do it for beans
+     * registered this way - it is evaluated against the bean archive index, which a jar without a
+     * Jandex index isn't part of - so this step is the gate.
      */
     @BuildStep
-    public AdditionalBeanBuildItem additionalBuildStep() {
-        return new AdditionalBeanBuildItem(KafkaOutboxEventPublisher.class, KafkaProducerFactory.class);
+    public void additionalBuildStep(OutboxBuildTimeConfig buildTimeConfig, BuildProducer<AdditionalBeanBuildItem> beans) {
+        if ("kafka".equals(buildTimeConfig.publisher().type())) {
+            beans.produce(new AdditionalBeanBuildItem(KafkaOutboxEventPublisher.class, KafkaProducerFactory.class));
+        }
     }
 
     /**

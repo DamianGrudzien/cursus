@@ -12,7 +12,9 @@ package io.github.damiangrudzien.cursus.core.spi;
  * marked {@code FAILED} (or {@code DEAD}, once retries are exhausted) with this exception's
  * message recorded as {@code lastError}. The built-in {@code KafkaOutboxEventPublisher} raises it
  * for a timed-out, interrupted, or failed {@code KafkaProducer} send, unwrapping the underlying
- * cause from Kafka's {@code ExecutionException} where available.
+ * cause from Kafka's {@code ExecutionException} where available; {@code RabbitmqOutboxEventPublisher}
+ * for an unreachable or blocking broker, a {@code basic.nack}, an unroutable (returned) message, or
+ * a channel that closed before the confirm.
  */
 public class OutboxPublishException extends RuntimeException {
 

@@ -85,7 +85,7 @@ public class OutboxEvent {
 
     /**
      * @return the logical type/name of the event (e.g. "OrderCreated", "PaymentProcessed") — the
-     *         Kafka topic name by default
+     *         Kafka topic or the RabbitMQ routing key by default
      */
     public String getEventType() {
         return eventType;
@@ -93,7 +93,7 @@ public class OutboxEvent {
 
     /**
      * @return the aggregate type the event belongs to (e.g. "Order", "Payment"); can route events
-     *         to different topics
+     *         to different topics or routing keys
      */
     public String getAggregateType() {
         return aggregateType;
@@ -101,7 +101,7 @@ public class OutboxEvent {
 
     /**
      * @return the identifier of the aggregate root that generated the event — the Kafka message
-     *         key, and the unit of delivery order
+     *         key (the {@code outbox-aggregate-id} header on RabbitMQ), and the unit of delivery order
      */
     public String getAggregateId() {
         return aggregateId;

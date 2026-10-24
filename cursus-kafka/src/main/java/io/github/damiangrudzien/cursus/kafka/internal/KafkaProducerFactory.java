@@ -3,6 +3,7 @@ package io.github.damiangrudzien.cursus.kafka.internal;
 import io.github.damiangrudzien.cursus.core.config.OutboxConfig;
 import io.github.damiangrudzien.cursus.kafka.KafkaOutboxEventPublisher;
 import io.github.damiangrudzien.cursus.kafka.OutboxKafkaConfig;
+import io.quarkus.arc.properties.IfBuildProperty;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Disposes;
 import jakarta.enterprise.inject.Produces;
@@ -37,6 +38,7 @@ import java.util.Properties;
  * {@link OutboxKafkaConfig.Producer#properties()}).
  */
 @ApplicationScoped
+@IfBuildProperty(name = "quarkus.cursus.publisher.type", stringValue = "kafka", enableIfMissing = true)
 public class KafkaProducerFactory {
 
     private static final Logger log = Logger.getLogger(KafkaProducerFactory.class);

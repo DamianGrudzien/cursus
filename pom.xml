@@ -52,12 +52,15 @@
         <module>cursus-jdbc</module>
         <module>cursus-kafka</module>
         <module>cursus-mongodb</module>
+        <module>cursus-rabbitmq</module>
         <module>cursus-core-deployment</module>
         <module>cursus-jdbc-deployment</module>
         <module>cursus-kafka-deployment</module>
         <module>cursus-mongodb-deployment</module>
+        <module>cursus-rabbitmq-deployment</module>
         <module>cursus-integration-tests</module>
         <module>cursus-mongodb-integration-tests</module>
+        <module>cursus-rabbitmq-integration-tests</module>
         <module>cursus-mysql-it</module>
         <module>cursus-mariadb-it</module>
         <module>cursus-stress-core</module>
@@ -65,10 +68,11 @@
         <module>cursus-stress-mongodb</module>
         <module>cursus-stress-mysql</module>
         <module>cursus-stress-mariadb</module>
+        <module>cursus-stress-rabbitmq</module>
     </modules>
     <!--
-        Published to Maven Central (mvn deploy -Prelease): this parent plus the four extensions -
-        cursus-core, -jdbc, -mongodb, -kafka - and their -deployment modules. The test
+        Published to Maven Central (mvn deploy -Prelease): this parent plus the five extensions -
+        cursus-core, -jdbc, -mongodb, -kafka, -rabbitmq - and their -deployment modules. The test
         modules (*-integration-tests, *-it, stress-*) set maven.deploy.skip and are never
         published.
     -->
@@ -80,6 +84,8 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <quarkus.version>3.38.2</quarkus.version>
         <central-publishing-plugin.version>0.11.0</central-publishing-plugin.version>
+        <!-- Not in the Quarkus BOM; cursus-rabbitmq uses the plain RabbitMQ Java client. -->
+        <amqp-client.version>5.37.0</amqp-client.version>
     </properties>
 
     <dependencyManagement>
@@ -111,6 +117,16 @@
                 <groupId>io.github.damiangrudzien</groupId>
                 <artifactId>cursus-mongodb</artifactId>
                 <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.damiangrudzien</groupId>
+                <artifactId>cursus-rabbitmq</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.rabbitmq</groupId>
+                <artifactId>amqp-client</artifactId>
+                <version>${amqp-client.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>
@@ -241,6 +257,7 @@
                             <excludeArtifacts>
                                 <excludeArtifact>cursus-integration-tests</excludeArtifact>
                                 <excludeArtifact>cursus-mongodb-integration-tests</excludeArtifact>
+                                <excludeArtifact>cursus-rabbitmq-integration-tests</excludeArtifact>
                                 <excludeArtifact>cursus-mysql-it</excludeArtifact>
                                 <excludeArtifact>cursus-mariadb-it</excludeArtifact>
                                 <excludeArtifact>cursus-stress-core</excludeArtifact>
@@ -248,6 +265,7 @@
                                 <excludeArtifact>cursus-stress-mongodb</excludeArtifact>
                                 <excludeArtifact>cursus-stress-mysql</excludeArtifact>
                                 <excludeArtifact>cursus-stress-mariadb</excludeArtifact>
+                                <excludeArtifact>cursus-stress-rabbitmq</excludeArtifact>
                             </excludeArtifacts>
                         </configuration>
                     </plugin>

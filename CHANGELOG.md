@@ -49,6 +49,15 @@ First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
   - The topic is the event type, optionally prefixed (`topic-prefix`) or combined with the
     aggregate type; the `_outbox_topic` header can override it when explicitly allowed.
   - Outbox headers are forwarded as Kafka headers.
-- Native image support for the JDBC + Kafka and MongoDB + Kafka setups, tested end to end in CI.
+- `cursus-rabbitmq`: RabbitMQ publisher (`quarkus.cursus.publisher.type=rabbitmq`).
+  - Persistent messages on one exchange (declared by default), routing key resolved like Kafka's
+    topic; an event counts as published once the broker confirmed it (publisher confirms).
+  - `mandatory` by default: an unroutable message fails its attempt instead of being dropped.
+  - Reconnects on the next publish, bounded by `publish.timeout`; fails fast while the broker
+    blocks the connection.
+- `quarkus.cursus.publisher.type` (build time, default `kafka`) selects the publisher when more
+  than one publisher module is on the classpath.
+- Native image support for the JDBC + Kafka, MongoDB + Kafka and JDBC + RabbitMQ setups, tested
+  end to end.
 
 [1.0.0]: https://github.com/DamianGrudzien/cursus/releases/tag/v1.0.0
