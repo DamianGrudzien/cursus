@@ -19,7 +19,8 @@ First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
     delivered in insertion order, across instances.
   - Several consecutive events of one aggregate can be claimed in one cycle
     (`ordering.max-events-per-aggregate`). They are published strictly one after another.
-  - Retries with a backoff delay. After `retry.max-attempts` failures an event becomes `DEAD`
+  - Retries with exponential backoff, capped at `retry.max-delay`. After `retry.max-attempts`
+    failures (10 by default, about an hour and a half of attempts) an event becomes `DEAD`
     and is reported three ways: an ERROR log with MDC fields, the `cursus.events.dead` counter,
     and an async CDI `OutboxDeadEvent`.
   - Stale-lease recovery after a crash, and release of the instance's own leases on graceful

@@ -180,7 +180,9 @@ session, and `publish` refuses a session without an active transaction. Use `wit
 transactions publishing for the same aggregate conflict by design (each aggregate has a sequence
 counter, a small document in `<collection>_counters`), and `withTransaction` retries the second one
 once the first has committed — which is what keeps the aggregate's events in commit order. With
-`startTransaction()`/`commitTransaction()`, retry a `TransientTransactionError` yourself. A **replica set** is required (a single-node one is fine): standalone `mongod` has no
+`startTransaction()`/`commitTransaction()`, retry a `TransientTransactionError` yourself.
+
+A **replica set** is required (a single-node one is fine): standalone `mongod` has no
 multi-document transactions. Everything else — ordering, retries, leases, chains, cleanup,
 metrics, administration and the Dev UI card — works the same as with JDBC.
 
@@ -280,9 +282,12 @@ one does too, until it is requeued.
   acknowledged.
 - The *first* delivery of each event is in order; a *redelivery* (see above) can arrive after
   later events. Consumers should ignore versions older than the one they've already applied.
-- A retry waits for `quarkus.cursus.retry.base-delay` (default 1 minute, doubling per attempt),
-  and the events behind it wait too. Lower it if latency matters more than sparing a struggling
-  broker.
+- A retry waits for `quarkus.cursus.retry.base-delay` (default 1 minute, doubling per attempt up
+  to `quarkus.cursus.retry.max-delay`, 15 minutes), and the events behind it wait too. Lower it if
+  latency matters more than sparing a struggling broker.
+- When the broker is down, every event claimed meanwhile fails attempt after attempt. With the
+  defaults its 10 attempts span about an hour and a half before it goes `DEAD`; size
+  `max-attempts` and `max-delay` for the longest outage you want to ride out without requeuing.
 
 ### Polling, not log tailing
 
@@ -307,8 +312,9 @@ environment variable stops the application instead of breaking the job later.
 | `quarkus.cursus.ordering.max-events-per-aggregate` | `20` | Max consecutive events of one aggregate per claim, sent in sequence |
 | `quarkus.cursus.ordering.dead-blocks-aggregate` | `true` | Whether a `DEAD` event keeps blocking later events of its aggregate |
 | `quarkus.cursus.retry.enabled` | `true` | Retry failed events; `false` sends a failure straight to `DEAD` |
-| `quarkus.cursus.retry.max-attempts` | `5` | Attempts before `DEAD` |
-| `quarkus.cursus.retry.base-delay` | `PT1M` | Backoff: next attempt after `base-delay × 2^attempts` |
+| `quarkus.cursus.retry.max-attempts` | `10` | Attempts before `DEAD` |
+| `quarkus.cursus.retry.base-delay` | `PT1M` | Backoff: next attempt after `min(base-delay × 2^failures, max-delay)` |
+| `quarkus.cursus.retry.max-delay` | `PT15M` | Longest wait between two attempts (at least `base-delay`) |
 | `quarkus.cursus.publish.timeout` | `PT10S` | Publish budget of one cycle; must be shorter than the lease |
 | `quarkus.cursus.cleanup.enabled` | `true` | Delete old `PUBLISHED` events |
 | `quarkus.cursus.cleanup.retention` | `P7D` | How long `PUBLISHED` events are kept |

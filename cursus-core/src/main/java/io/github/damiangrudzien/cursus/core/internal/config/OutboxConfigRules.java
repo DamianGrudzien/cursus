@@ -30,6 +30,7 @@ public final class OutboxConfigRules {
         checkMaxEventsPerAggregate(config.ordering().maxEventsPerAggregate());
         checkMaxAttempts(config.retry().maxAttempts());
         checkRetryBaseDelay(config.retry().baseDelay());
+        checkRetryMaxDelay(config.retry().maxDelay(), config.retry().baseDelay());
         checkRetention(config.cleanup().retention());
         checkDeadRetention(config.cleanup().deadRetention());
         checkCleanupBatchSize(config.cleanup().batchSize());
@@ -70,6 +71,14 @@ public final class OutboxConfigRules {
     public static void checkRetryBaseDelay(Duration baseDelay) {
         if (baseDelay == null || baseDelay.isZero() || baseDelay.isNegative()) {
             throw new IllegalStateException("quarkus.cursus.retry.base-delay must be positive, but was: " + baseDelay);
+        }
+    }
+
+    /** Below {@code base-delay} the cap would replace even the first delay, which is never meant. */
+    public static void checkRetryMaxDelay(Duration maxDelay, Duration baseDelay) {
+        if (maxDelay == null || baseDelay != null && maxDelay.compareTo(baseDelay) < 0) {
+            throw new IllegalStateException("quarkus.cursus.retry.max-delay (" + maxDelay
+                    + ") must be at least quarkus.cursus.retry.base-delay (" + baseDelay + ")");
         }
     }
 

@@ -101,6 +101,8 @@ until the outbox drains, prints the report and saves it to
 | `poison` | 1% of events can never be published | PASS; those go `DEAD`, are dead-lettered and block their order's later events until requeued |
 | `slow-broker` | Every ack arrives after 12 s, beyond the 10 s publish timeout | PASS; duplicates expected |
 | `hot-aggregates` | 90% of traffic on 5 SKUs | PASS; sub-second latency with draining on, minutes with `drain-max-duration=PT0S` (see below) |
+| `long-outage` | Kafka paused for `OUTAGE_SECONDS` (default 180) right after a burst of load: the producers lose their cluster metadata and every send blocks for `max.block.ms` | PASS, nothing `DEAD` and no lease recovered: a cycle stops handing events off at its deadline |
+| `cold-start-outage` | Kafka paused before the load (sends fail fast, attempt after attempt), then app-2 and app-3 restarted while it is still down (fresh producers, blocking sends), 60 s more | PASS, nothing `DEAD` (the retry schedule, capped at `retry.max-delay`, outlasts the outage) and no lease recovered |
 
 Every scenario ends like an operator would: if anything is `DEAD`, the script marks it as fixed
 on all replicas (poison events are let through from then on), requeues it through the library's

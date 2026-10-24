@@ -107,7 +107,7 @@ public interface OutboxRepository {
      * {@link #findPendingEvents(int)} in the same polling cycle, to fill the remainder of the
      * batch. Claiming semantics are identical to {@link #findPendingEvents(int)}. Implementations
      * should also honor {@link OutboxEvent#getNextRetryAt()} — i.e. only return events whose
-     * backoff delay (computed by {@link OutboxEvent#markFailed(String, java.time.Duration)}) has
+     * backoff delay (set by {@link OutboxEvent#markFailed(String, java.time.Duration)}) has
      * already elapsed.
      *
      * @param batchSize     maximum number of events to return

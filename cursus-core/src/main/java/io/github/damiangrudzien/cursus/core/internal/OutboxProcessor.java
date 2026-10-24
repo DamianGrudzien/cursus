@@ -31,6 +31,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Storage- and broker-agnostic orchestrator for the outbox pattern: the only place in this
@@ -112,9 +113,13 @@ public class OutboxProcessor {
     private final OutboxProcessingTransactions transactions;
     private final Instance<OutboxPayloadTransformer> payloadTransformer;
 
-    // Set first thing in shutdown(), so a drain run in progress stops after its current cycle
-    // instead of claiming fresh leases that releaseStaleLocks() would then have to hand back.
+    // Set first thing in shutdown(): a scheduled run that starts afterwards claims nothing, a drain
+    // run in progress stops after its current cycle, and that cycle hands nothing off any more.
     private volatile boolean shuttingDown;
+
+    // Held for the whole of a scheduled run; shutdown() waits for it before releasing this
+    // instance's leases (see there).
+    private final ReentrantLock runLock = new ReentrantLock();
 
     @Inject
     public OutboxProcessor(OutboxEventPublisher publisher,
@@ -165,21 +170,28 @@ public class OutboxProcessor {
             concurrentExecution = Scheduled.ConcurrentExecution.SKIP,
             skipExecutionIf = OutboxDisabledSkipPredicate.class)
     public void processOutbox() {
-        Instant drainDeadline = Instant.now().plus(config.polling().drainMaxDuration());
-        int iterations = 0;
-        boolean claimedAnything = false;
-        CycleResult result;
-        do {
-            result = runCycle();
-            iterations++;
-            claimedAnything |= result.claimed() > 0;
-        } while (shouldDrainAgain(result, drainDeadline));
+        if (shuttingDown) return;
+        runLock.lock();
+        try {
+            if (shuttingDown) return; // shutdown() held the lock until it released the leases
+            Instant drainDeadline = Instant.now().plus(config.polling().drainMaxDuration());
+            int iterations = 0;
+            boolean claimedAnything = false;
+            CycleResult result;
+            do {
+                result = runCycle();
+                iterations++;
+                claimedAnything |= result.claimed() > 0;
+            } while (shouldDrainAgain(result, drainDeadline));
 
-        if (claimedAnything) {
-            metrics.recordDrainIterations(iterations);
-            if (iterations > 1) {
-                log.debugf("Outbox drain run finished after %s cycle(s).", iterations);
+            if (claimedAnything) {
+                metrics.recordDrainIterations(iterations);
+                if (iterations > 1) {
+                    log.debugf("Outbox drain run finished after %s cycle(s).", iterations);
+                }
             }
+        } finally {
+            runLock.unlock();
         }
     }
 
@@ -258,25 +270,32 @@ public class OutboxProcessor {
      * {@link #handlePublishFailure} as usual, and every later event of the chain — never handed
      * to the publisher — is reset to {@code PENDING} into {@code released}, without counting a
      * retry. The same happens to all remaining events when the deadline passes or shutdown
-     * starts between rounds. An event whose outcome is unknown is never released: it's the one
-     * that was in flight, and it is failed instead, so it can't be overtaken by its own tail.
+     * starts between rounds - and within a round, to every chain not yet handed off: a hand-off
+     * can block (Kafka's {@code send()} waits up to {@code max.block.ms} for metadata of a broker
+     * it can't reach), and a round that kept handing events off past the deadline could hold its
+     * claims for many times the lease, until other instances reclaim them. An event whose outcome
+     * is unknown is never released: it's the one that was in flight, and it is failed instead, so
+     * it can't be overtaken by its own tail.
      */
     private void publishChains(List<OutboxEvent> events, Instant batchDeadline,
                                List<OutboxEvent> published, List<OutboxEvent> released) {
         List<Chain> running = groupIntoChains(events);
 
         while (!running.isEmpty()) {
-            if (!Instant.now().isBefore(batchDeadline) || shuttingDown) {
-                running.forEach(chain -> chain.releaseFromCurrent(released));
-                return;
-            }
-
             // IdentityHashMap: keyed by the chain object itself, which has no equals()/hashCode().
             Map<Chain, CompletableFuture<Void>> round = new IdentityHashMap<>();
-            running.forEach(chain -> round.put(chain, processAsyncEvent(chain.current())));
-
-            List<Chain> next = new ArrayList<>(running.size());
+            List<Chain> handedOff = new ArrayList<>(running.size());
             for (Chain chain : running) {
+                if (Instant.now().isBefore(batchDeadline) && !shuttingDown) {
+                    round.put(chain, processAsyncEvent(chain.current()));
+                    handedOff.add(chain);
+                } else {
+                    chain.releaseFromCurrent(released);
+                }
+            }
+
+            List<Chain> next = new ArrayList<>(handedOff.size());
+            for (Chain chain : handedOff) {
                 if (awaitOutcome(chain.current(), round.get(chain), batchDeadline, published)) {
                     if (chain.advance()) {
                         next.add(chain);
@@ -557,8 +576,22 @@ public class OutboxProcessor {
         return event.withPayload(payloadTransformer.get().decode(event));
     }
 
+    /**
+     * Exponential backoff capped at {@code maxDelay}: {@code min(baseDelay * 2^previousFailures,
+     * maxDelay)}. Doubles step by step and stops at the cap, so no overflow for any number of
+     * attempts.
+     */
+    static Duration retryDelay(int previousFailures, Duration baseDelay, Duration maxDelay) {
+        Duration delay = baseDelay;
+        for (int i = 0; i < previousFailures && delay.compareTo(maxDelay) < 0; i++) {
+            delay = delay.multipliedBy(2);
+        }
+        return delay.compareTo(maxDelay) > 0 ? maxDelay : delay;
+    }
+
     private void handlePublishFailure(OutboxEvent event, Exception ex) {
-        event.markFailed(ex.getMessage(), config.retry().baseDelay());
+        event.markFailed(ex.getMessage(),
+                retryDelay(event.getRetryCount(), config.retry().baseDelay(), config.retry().maxDelay()));
         int attempts = event.getRetryCount();
 
         log.warnf("Failed to publish outbox event: id=%s, type=%s, aggregateId=%s, attempt=%s, error=%s",
@@ -647,15 +680,39 @@ public class OutboxProcessor {
      * scoped to this instance's own in-flight leases, so another instance doesn't have to wait
      * out the full {@code quarkus.cursus.jdbc.lease-duration} before it can pick up work this
      * instance was still holding when it shut down.
+     * <p>
+     * Waits for a scheduled run still in progress first (bounded): once {@code shuttingDown} is set
+     * it claims nothing more and hands nothing off, so it ends within about one blocking hand-off.
+     * Releasing while it ran let a claim committed meanwhile outlive the instance - its outcome
+     * writes then failed against storage that had shut down, and its leases stayed until they
+     * expired and another instance recovered them. ShutdownEvent observers run before the
+     * storage extensions shut down, so the run can still persist its outcomes.
      */
     @Shutdown
     public void shutdown() {
         shuttingDown = true;
-        if (staleLockRelease.isUnsatisfied()) return;
+        Duration wait = config.publish().timeout().multipliedBy(2).plusSeconds(5);
+        boolean idle = false;
+        try {
+            idle = runLock.tryLock(wait.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        try {
+            if (!idle) {
+                log.warnf("Outbox processing run still in progress after %s of shutdown; releasing this "
+                        + "instance's leases anyway (instance stopping).", wait);
+            }
+            if (staleLockRelease.isUnsatisfied()) return;
 
-        long released = staleLockRelease.get().releaseStaleLocks();
-        if (released > 0) {
-            metrics.recordReleased(released);
+            long released = staleLockRelease.get().releaseStaleLocks();
+            if (released > 0) {
+                metrics.recordReleased(released);
+            }
+        } finally {
+            if (idle) {
+                runLock.unlock();
+            }
         }
     }
 }

@@ -35,8 +35,6 @@ import java.util.UUID;
  */
 public class OutboxEvent {
 
-    private static final int MAX_BACKOFF_EXPONENT = 20;
-
     // A publish failure's message can be an entire exception chain's worth of text (e.g. Kafka's
     // ExecutionException often wraps several causes' messages together) — capped so a single
     // pathological failure doesn't bloat every retry's UPDATE, and so an admin UI/log rendering
@@ -174,8 +172,9 @@ public class OutboxEvent {
     }
 
     /**
-     * Computed by {@link #markFailed(String, Duration)} with exponential backoff from
-     * {@code quarkus.cursus.retry.base-delay}; repositories only return {@code FAILED} events whose
+     * Set by {@link #markFailed(String, Duration)} from the processor's backoff
+     * ({@code quarkus.cursus.retry.base-delay}, capped by {@code quarkus.cursus.retry.max-delay});
+     * repositories only return {@code FAILED} events whose
      * {@code nextRetryAt} has passed from {@code OutboxRepository.findFailedEvents(int, int)}.
      *
      * @return the earliest instant a {@code FAILED} event may be retried; {@code null} until the
@@ -213,9 +212,9 @@ public class OutboxEvent {
      * Transitions this event to {@code FAILED} after an unsuccessful publish attempt: records
      * {@code errorMessage} as {@link #getLastError()} (truncated to
      * {@value #MAX_LAST_ERROR_LENGTH} characters if longer), increments {@link #getRetryCount()},
-     * and computes {@link #getNextRetryAt()} as {@code now + baseDelay * 2^retryCount}
-     * (exponential backoff, exponent capped at 20 to avoid overflowing
-     * {@link Duration#multipliedBy(long)} for a very large {@code quarkus.cursus.retry.max-attempts}).
+     * and sets {@link #getNextRetryAt()} to {@code now + retryDelay}. The backoff policy
+     * (exponential from {@code quarkus.cursus.retry.base-delay}, capped by
+     * {@code quarkus.cursus.retry.max-delay}) is the processor's, not this class's.
      * <p>
      * Called by the processor for every failed attempt, including the one that pushes
      * {@link #getRetryCount()} to {@code quarkus.cursus.retry.max-attempts} — the caller is
@@ -225,12 +224,10 @@ public class OutboxEvent {
      * @param errorMessage description of the failure; truncated before being stored as
      *                     {@link #getLastError()} if longer than {@value #MAX_LAST_ERROR_LENGTH}
      *                     characters
-     * @param baseDelay    base backoff delay ({@code quarkus.cursus.retry.base-delay}) before
-     *                     exponential scaling
+     * @param retryDelay   how long to wait before the next attempt
      */
-    public void markFailed(String errorMessage, Duration baseDelay) {
-        int exponent = Math.min(retryCount, MAX_BACKOFF_EXPONENT);
-        this.nextRetryAt = Instant.now().plus(baseDelay.multipliedBy((long) Math.pow(2, exponent)));
+    public void markFailed(String errorMessage, Duration retryDelay) {
+        this.nextRetryAt = Instant.now().plus(retryDelay);
         this.retryCount++;
         this.lastError = errorMessage != null && errorMessage.length() > MAX_LAST_ERROR_LENGTH
                 ? errorMessage.substring(0, MAX_LAST_ERROR_LENGTH)

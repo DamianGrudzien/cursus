@@ -107,8 +107,11 @@ public class QuarkusCoreBuildSteps {
         OutboxConfigRules.checkMaxEventsPerAggregate(
                 config.getOptionalValue("quarkus.cursus.ordering.max-events-per-aggregate", Integer.class).orElse(20));
         OutboxConfigRules.checkMaxAttempts(
-                config.getOptionalValue("quarkus.cursus.retry.max-attempts", Integer.class).orElse(5));
-        OutboxConfigRules.checkRetryBaseDelay(duration(config, "quarkus.cursus.retry.base-delay", Duration.ofMinutes(1)));
+                config.getOptionalValue("quarkus.cursus.retry.max-attempts", Integer.class).orElse(10));
+        Duration retryBaseDelay = duration(config, "quarkus.cursus.retry.base-delay", Duration.ofMinutes(1));
+        OutboxConfigRules.checkRetryBaseDelay(retryBaseDelay);
+        OutboxConfigRules.checkRetryMaxDelay(
+                duration(config, "quarkus.cursus.retry.max-delay", Duration.ofMinutes(15)), retryBaseDelay);
         OutboxConfigRules.checkRetention(duration(config, "quarkus.cursus.cleanup.retention", Duration.ofDays(7)));
         OutboxConfigRules.checkDeadRetention(
                 duration(config, "quarkus.cursus.cleanup.dead-retention", Duration.ofDays(30)));

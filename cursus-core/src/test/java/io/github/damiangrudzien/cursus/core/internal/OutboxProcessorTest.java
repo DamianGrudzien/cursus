@@ -21,12 +21,14 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -115,11 +117,11 @@ class OutboxProcessorTest {
     @Test
     void givenFailedEventAtMaxAttempts_whenPublishFailsAgain_thenEventIsMarkedDeadAndNotifiedOnce() {
         OutboxEvent event = OutboxRepositoryMock.pendingEvent("A");
-        event.markFailed("boom", Duration.ZERO);
-        event.markFailed("boom", Duration.ZERO);
-        event.markFailed("boom", Duration.ZERO);
-        event.markFailed("boom", Duration.ZERO);
-        // retryCount is now 4; default quarkus.cursus.retry.max-attempts is 5, so one more failure kills it.
+        int maxAttempts = config.retry().maxAttempts();
+        for (int i = 1; i < maxAttempts; i++) {
+            event.markFailed("boom", Duration.ZERO);
+        }
+        // retryCount is now max-attempts - 1, so one more failure kills it.
         repository.save(event);
         publisher.setMode(OutboxEventPublisherMock.Mode.FAIL_SYNC);
 
@@ -127,7 +129,7 @@ class OutboxProcessorTest {
 
         OutboxEvent updated = repository.get("A");
         assertThat(updated.getStatus()).isEqualTo(OutboxEventStatus.DEAD);
-        assertThat(updated.getRetryCount()).isEqualTo(5);
+        assertThat(updated.getRetryCount()).isEqualTo(maxAttempts);
         assertThat(counter(OutboxMetrics.METRIC_DEAD)).isEqualTo(1.0);
         assertThat(deadEvents).hasSize(1);
         assertThat(deadEvents.get(0).getOutboxEvent().getId()).isEqualTo("A");
@@ -317,8 +319,12 @@ class OutboxProcessorTest {
         assertThat(elapsed).isLessThan(Duration.ofSeconds(5));
     }
 
+    /**
+     * A run the scheduler starts after shutdown began claims nothing: its claims would come after
+     * the leases were released, and outlive the instance.
+     */
     @Test
-    void givenShutdownStarted_whenProcessOutboxRuns_thenNoFollowUpCycleRuns() {
+    void givenShutdownStarted_whenProcessOutboxRuns_thenNothingIsClaimed() {
         OneEventPerClaimRepository cappedRepository = new OneEventPerClaimRepository();
         cappedRepository.save(OutboxRepositoryMock.pendingEvent("A"));
         cappedRepository.save(OutboxRepositoryMock.pendingEvent("B"));
@@ -327,8 +333,53 @@ class OutboxProcessorTest {
         processor.shutdown();
         processor.processOutbox();
 
-        assertThat(cappedRepository.claims).isEqualTo(1);
+        assertThat(cappedRepository.claims).isZero();
+        assertThat(cappedRepository.get("A").getStatus()).isEqualTo(OutboxEventStatus.PENDING);
         assertThat(cappedRepository.get("B").getStatus()).isEqualTo(OutboxEventStatus.PENDING);
+    }
+
+    /**
+     * Shutdown waits for the run in progress before it releases the leases: releasing first let
+     * that run's claims and outcome writes race the release and the storage shutting down.
+     */
+    @Test
+    void givenARunInProgress_whenShutdownStarts_thenItWaitsForTheRunBeforeReleasingTheLeases() throws Exception {
+        repository.save(OutboxRepositoryMock.pendingEvent("A"));
+        CountDownLatch sending = new CountDownLatch(1);
+        CountDownLatch finishSend = new CountDownLatch(1);
+        List<String> order = Collections.synchronizedList(new ArrayList<>());
+        publisher = new OutboxEventPublisherMock() {
+            @Override
+            public CompletableFuture<Void> publishAsync(OutboxEvent event) {
+                sending.countDown();
+                try {
+                    finishSend.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                order.add("sent");
+                return CompletableFuture.completedFuture(null);
+            }
+        };
+        OutboxProcessor processor = newProcessor();
+        Thread run = new Thread(processor::processOutbox);
+        run.start();
+        sending.await();
+
+        Thread shutdown = new Thread(() -> {
+            processor.shutdown();
+            order.add("shutdown done");
+        });
+        shutdown.start();
+        Thread.sleep(200);
+        assertThat(shutdown.isAlive()).as("shutdown must wait for the run in progress").isTrue();
+
+        finishSend.countDown();
+        run.join(5000);
+        shutdown.join(5000);
+
+        assertThat(order).containsExactly("sent", "shutdown done");
+        assertThat(repository.get("A").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
     }
 
     // -------------------------------------------------------------------------
@@ -503,38 +554,86 @@ class OutboxProcessorTest {
     }
 
     /**
-     * A publisher implementing only the synchronous publish() sends a round one event at a time,
-     * so the round can outlast the deadline although every send succeeded.
+     * A hand-off that blocks - a publisher implementing only the synchronous publish(), or Kafka's
+     * send() waiting for metadata of an unreachable broker - must not let one round run on past
+     * the deadline: chains not handed off by then are released without an attempt, instead of
+     * holding their leases until another instance reclaims them. The sends that did complete
+     * count as published, although the deadline had passed by the time they were awaited.
      */
     @Test
-    void givenSynchronousPublisherWhoseRoundOutlastsTheDeadline_thenEverySuccessfulSendIsPublished() {
+    void givenHandOffsThatBlock_whenTheDeadlinePassesMidRound_thenTheRestOfTheRoundIsReleasedUnsent() {
         config = new SmallRyeConfigBuilder()
                 .withMapping(OutboxConfig.class)
-                .withDefaultValue("quarkus.cursus.publish.timeout", "PT0.5S")
+                .withDefaultValue("quarkus.cursus.publish.timeout", "PT1S")
                 .build()
                 .getConfigMapping(OutboxConfig.class);
         ChainRepository chainRepository = new ChainRepository();
         seedChain(chainRepository, "A", 1);
         seedChain(chainRepository, "B", 1);
         seedChain(chainRepository, "C", 1);
-        OutboxEventPublisher slowSynchronous = event -> {
+        List<String> handedOff = new ArrayList<>();
+        OutboxEventPublisher blockingHandOff = event -> { // synchronous only: the default publishAsync blocks
+            handedOff.add(event.getId());
             try {
-                Thread.sleep(300);
+                Thread.sleep(600);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException(e);
             }
         };
 
-        newProcessor(chainRepository, slowSynchronous).processOutbox();
+        newProcessor(chainRepository, blockingHandOff).processOutbox();
 
+        assertThat(handedOff).containsExactly("A1", "B1");
         assertThat(chainRepository.get("A1").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
         assertThat(chainRepository.get("B1").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
-        assertThat(chainRepository.get("C1").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
+        assertThat(chainRepository.get("C1").getStatus()).isEqualTo(OutboxEventStatus.PENDING);
+        assertThat(chainRepository.get("C1").getRetryCount()).isZero();
     }
 
     @Test
-    void givenShutdownStarted_whenChainIsClaimed_thenOnlyTheFirstRoundIsSkippedAndAllIsReleased() {
+    void givenFailures_whenComputingTheRetryDelay_thenItDoublesUpToTheCap() {
+        Duration base = Duration.ofMinutes(1);
+        Duration max = Duration.ofMinutes(15);
+
+        assertThat(OutboxProcessor.retryDelay(0, base, max)).isEqualTo(Duration.ofMinutes(1));
+        assertThat(OutboxProcessor.retryDelay(1, base, max)).isEqualTo(Duration.ofMinutes(2));
+        assertThat(OutboxProcessor.retryDelay(3, base, max)).isEqualTo(Duration.ofMinutes(8));
+        assertThat(OutboxProcessor.retryDelay(4, base, max)).isEqualTo(max);
+        assertThat(OutboxProcessor.retryDelay(Integer.MAX_VALUE, base, max)).isEqualTo(max);
+        assertThat(OutboxProcessor.retryDelay(5, base, base)).isEqualTo(base);
+    }
+
+    @Test
+    void givenAnEventFailingAgainAndAgain_whenItFails_thenTheBackoffIsCappedAtMaxDelay() {
+        config = new SmallRyeConfigBuilder()
+                .withMapping(OutboxConfig.class)
+                .withDefaultValue("quarkus.cursus.retry.base-delay", "PT1M")
+                .withDefaultValue("quarkus.cursus.retry.max-delay", "PT5M")
+                .build()
+                .getConfigMapping(OutboxConfig.class);
+        ChainRepository chainRepository = new ChainRepository();
+        seedChain(chainRepository, "A", 1);
+        for (int i = 0; i < 4; i++) {
+            chainRepository.get("A1").markFailed("earlier failure", Duration.ZERO);
+        }
+        chainRepository.get("A1").resetToPending();
+        RecordingPublisher recordingPublisher = new RecordingPublisher();
+        recordingPublisher.failing.add("A1");
+
+        Instant before = Instant.now();
+        newProcessor(chainRepository, recordingPublisher).processOutbox();
+
+        OutboxEvent failed = chainRepository.get("A1");
+        assertThat(failed.getStatus()).isEqualTo(OutboxEventStatus.FAILED);
+        assertThat(failed.getRetryCount()).isEqualTo(5);
+        // uncapped it would be 1 min * 2^4 = 16 min
+        assertThat(failed.getNextRetryAt()).isBetween(before.plus(Duration.ofMinutes(5)),
+                Instant.now().plus(Duration.ofMinutes(5)));
+    }
+
+    @Test
+    void givenShutdownStarted_whenTheSchedulerFiresAgain_thenNothingIsHandedOffAndTheChainStaysPending() {
         config = configWith("quarkus.cursus.ordering.max-events-per-aggregate", "5");
         ChainRepository chainRepository = new ChainRepository();
         seedChain(chainRepository, "A", 3);

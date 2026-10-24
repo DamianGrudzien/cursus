@@ -130,9 +130,15 @@ public interface OutboxConfig {
          * io.github.damiangrudzien.cursus.core.model.OutboxEvent#getRetryCount()}) at which
          * {@code OutboxProcessor} transitions an event to {@code DEAD} instead of scheduling
          * another retry.
-         * Default: {@code 5}
+         * <p>
+         * Together with {@link #baseDelay()} and {@link #maxDelay()} this sets how long a broker
+         * may be unreachable before the events claimed meanwhile go {@code DEAD}: every event
+         * claimed during an outage fails attempt after attempt, and each one that runs out of
+         * attempts then waits for an operator. With the defaults the attempts span about an hour
+         * and a half (1 + 2 + 4 + 8 + 15 × 5 minutes between them).
+         * Default: {@code 10}
          */
-        @WithDefault("5")
+        @WithDefault("10")
         int maxAttempts();
 
         /**
@@ -154,14 +160,26 @@ public interface OutboxConfig {
         boolean enabled();
 
         /**
-         * Base backoff delay used to compute {@link
-         * io.github.damiangrudzien.cursus.core.model.OutboxEvent#getNextRetryAt()} after a failed publish
-         * attempt: {@code now + baseDelay * 2^retryCount} (exponential backoff), computed by
-         * {@code OutboxEvent.markFailed}.
+         * Base backoff delay after a failed publish attempt: the event's {@link
+         * io.github.damiangrudzien.cursus.core.model.OutboxEvent#getNextRetryAt()} is
+         * {@code now + min(baseDelay * 2^previousFailures, maxDelay)} (exponential backoff,
+         * capped by {@link #maxDelay()}). The events after it in its aggregate wait as well.
          * Default: {@code PT1M} (1 minute)
          */
         @WithDefault("PT1M")
         Duration baseDelay();
+
+        /**
+         * Upper bound of the backoff delay between two attempts of an event (see
+         * {@link #baseDelay()}). Without it the delay doubles without limit, so raising
+         * {@link #maxAttempts()} to ride out longer broker outages would leave events (and the
+         * aggregates behind them) waiting days between late attempts. Must be at least
+         * {@link #baseDelay()}.
+         * Default: {@code PT15M} (15 minutes)
+         */
+        @WithDefault("PT15M")
+        @WithName("max-delay")
+        Duration maxDelay();
     }
 
     interface Ordering {

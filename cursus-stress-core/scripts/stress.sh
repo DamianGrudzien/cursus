@@ -9,13 +9,15 @@
 #   ./scripts/stress.sh <scenario>         steady | flaky-broker | kafka-outage | instance-crash
 #                                          | poison | slow-broker | hot-aggregates
 #                                          | hot-aggregates-heavy | hot-aggregates-chaos
+#                                          | long-outage | cold-start-outage
 #   ./scripts/stress.sh load <rate/s per replica> <seconds> [extra JSON fields]
 #   ./scripts/stress.sh chaos <failureRate> <ackLossRate> <extraLatencyMs>
 #   ./scripts/stress.sh report | status | reset | down
 #
 # Tunables (env): RATE (default 300 tx/s per replica), DURATION (default 60 s),
 #                 DRAIN_TIMEOUT (default 600 s), HOT_RATE (default 100 tx/s per replica, the
-#                 hot-aggregates-heavy/-chaos load). Library knobs for `up`: DRAIN (drain-max-duration,
+#                 hot-aggregates-heavy/-chaos load), OUTAGE_SECONDS (default 180, long-outage).
+#                 Library knobs for `up`: DRAIN (drain-max-duration,
 #                 default PT5S), MAX_EVENTS_PER_AGGREGATE (default 20) and LINGER_MS (default 5) -
 #                 see docker-compose.yml.
 set -euo pipefail
@@ -33,6 +35,7 @@ RATE="${RATE:-300}"
 DURATION="${DURATION:-60}"
 DRAIN_TIMEOUT="${DRAIN_TIMEOUT:-600}"
 HOT_RATE="${HOT_RATE:-100}"
+OUTAGE_SECONDS="${OUTAGE_SECONDS:-180}"
 REPORT_URL="http://localhost:8081/stress/report"
 
 log() { printf '\n\033[1;34m[%s] %s\033[0m\n' "$(date +%H:%M:%S)" "$*"; }
@@ -86,6 +89,18 @@ chaos() { # chaos FAILURE_RATE ACK_LOSS_RATE EXTRA_LATENCY_MS
 }
 
 no_chaos() { chaos 0 0 0; }
+
+# Sum of a Prometheus counter over the running replicas (a replica without it counts 0).
+metric_sum() { # metric_sum NAME
+  local app total=0 value
+  for app in $(running_apps); do
+    value="$(curl -fsS "http://localhost:${PORTS[$app]}/q/metrics" | awk -v m="$1" '
+      index($1, m) == 1 && (length($1) == length(m) || substr($1, length(m) + 1, 1) == "{") { s += $2 }
+      END { printf "%d", s }')"
+    total=$((total + value))
+  done
+  echo "$total"
+}
 
 reset() {
   log "Resetting data"
@@ -245,9 +260,69 @@ hot_aggregates_chaos() {
   DRAIN_TIMEOUT=$((DRAIN_TIMEOUT > 900 ? DRAIN_TIMEOUT : 900)) finish hot-aggregates-chaos
 }
 
+# Fails unless an outage scenario left no DEAD event behind (stress-dead-<name>.json, saved by
+# requeue_dead before any requeue) and no lease was recovered while the broker was down.
+check_outage() { # check_outage SCENARIO_NAME RECOVERED
+  local dead="$MODULE_DIR/target/stress-dead-$1.json" ok=0
+  jq -e '.dead == 0' "$dead" > /dev/null || { echo "  ! events went DEAD during the outage: $(cat "$dead")"; ok=1; }
+  [ "$2" -eq 0 ] || { echo "  ! $2 lease(s) expired during the outage and were recovered by another replica"; ok=1; }
+  return $ok
+}
+
+# Kafka unreachable for minutes while the replicas are busy. A short burst of load first, so the
+# backlog is claimed early and its FAILED events really get retried (under sustained load, fresh
+# PENDING events fill every batch and FAILED ones wait). Paused mid-traffic, the producers' requests
+# time out, they lose the cluster metadata and every send() then blocks for max.block.ms
+# (= quarkus.cursus.publish.timeout). Expected: no lease is recovered - a cycle stops handing events
+# off at its deadline instead of blocking on one send after another far past its lease - and
+# nothing goes DEAD.
+long_outage() {
+  reset; no_chaos
+  load 100 20
+  sleep 5
+  local before after
+  before="$(metric_sum cursus_events_recovered_total)"
+  log "Pausing Kafka for ${OUTAGE_SECONDS} s"
+  "${COMPOSE[@]}" pause kafka
+  sleep "$OUTAGE_SECONDS"
+  after="$(metric_sum cursus_events_recovered_total)"
+  log "Resuming Kafka (leases recovered during the outage: $((after - before)))"
+  "${COMPOSE[@]}" unpause kafka
+  finish long-outage
+  check_outage long-outage "$((after - before))"
+}
+
+# Kafka down before the traffic starts (idle producer connections: sends fail fast, attempt after
+# attempt), then app-2 and app-3 restarted while it still is - fresh producers without cluster
+# metadata, whose sends block. Expected: the retry schedule (backoff capped at
+# quarkus.cursus.retry.max-delay, enough max-attempts) outlasts the outage, so nothing goes DEAD -
+# an outage must not turn the backlog into DEAD events an operator has to requeue one by one - and
+# no lease is recovered.
+cold_start_outage() {
+  reset; no_chaos
+  log "Pausing Kafka"
+  "${COMPOSE[@]}" pause kafka
+  load "$RATE" 20
+  wait_for_load
+  log "Restarting app-2 and app-3 while Kafka is down (graceful; may wait for the producer flush)"
+  curl -fsS -X POST http://localhost:8082/stress/shutdown > /dev/null
+  curl -fsS -X POST http://localhost:8083/stress/shutdown > /dev/null
+  while [ -n "$(running_apps | grep -E 'app-2|app-3' || true)" ]; do sleep 1; done
+  # --no-deps: starting the dependencies would try to start the paused broker
+  "${COMPOSE[@]}" up -d --no-deps --wait app-2 app-3
+  local before after
+  before="$(metric_sum cursus_events_recovered_total)"
+  sleep 60
+  after="$(metric_sum cursus_events_recovered_total)"
+  log "Resuming Kafka (leases recovered in the 60 s after the restart: $((after - before)))"
+  "${COMPOSE[@]}" unpause kafka
+  finish cold-start-outage
+  check_outage cold-start-outage "$((after - before))"
+}
+
 all() {
   local failed=() s
-  for s in steady flaky_broker kafka_outage instance_crash poison slow_broker hot_aggregates; do
+  for s in steady flaky_broker kafka_outage instance_crash poison slow_broker hot_aggregates long_outage cold_start_outage; do
     if ! "$s"; then failed+=("$s"); fi
   done
   log "Scenarios failed: ${failed[*]:-none}"
@@ -265,5 +340,7 @@ case "$cmd" in
   hot-aggregates) hot_aggregates ;;
   hot-aggregates-heavy) hot_aggregates_heavy ;;
   hot-aggregates-chaos) hot_aggregates_chaos ;;
-  *) sed -n '2,15p' "$0" ;;
+  long-outage) long_outage ;;
+  cold-start-outage) cold_start_outage ;;
+  *) sed -n '2,22p' "$0" ;;
 esac
