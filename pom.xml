@@ -60,12 +60,14 @@
         <module>cursus-mongodb-integration-tests</module>
         <module>cursus-mysql-it</module>
         <module>cursus-mariadb-it</module>
-        <module>cursus-stress-app</module>
+        <module>cursus-stress-core</module>
+        <module>cursus-stress-jdbc</module>
+        <module>cursus-stress-mongodb</module>
     </modules>
     <!--
         Published to Maven Central (mvn deploy -Prelease): this parent plus the four extensions -
         cursus-core, -jdbc, -mongodb, -kafka - and their -deployment modules. The test
-        modules (*-integration-tests, *-it, stress-app) set maven.deploy.skip and are never
+        modules (*-integration-tests, *-it, stress-*) set maven.deploy.skip and are never
         published.
     -->
 
@@ -239,7 +241,9 @@
                                 <excludeArtifact>cursus-mongodb-integration-tests</excludeArtifact>
                                 <excludeArtifact>cursus-mysql-it</excludeArtifact>
                                 <excludeArtifact>cursus-mariadb-it</excludeArtifact>
-                                <excludeArtifact>cursus-stress-app</excludeArtifact>
+                                <excludeArtifact>cursus-stress-core</excludeArtifact>
+                                <excludeArtifact>cursus-stress-jdbc</excludeArtifact>
+                                <excludeArtifact>cursus-stress-mongodb</excludeArtifact>
                             </excludeArtifacts>
                         </configuration>
                     </plugin>
