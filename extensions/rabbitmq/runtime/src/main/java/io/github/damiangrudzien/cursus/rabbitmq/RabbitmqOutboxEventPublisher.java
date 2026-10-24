@@ -112,10 +112,6 @@ public class RabbitmqOutboxEventPublisher implements OutboxEventPublisher {
         }
     }
 
-    @Override
-    public String publisherName() {
-        return "RabbitmqOutboxEventPublisher";
-    }
 
     // Package-private for RabbitmqOutboxEventPublisherTest, like KafkaOutboxEventPublisher.resolveTopic.
     String resolveRoutingKey(OutboxEvent event) {

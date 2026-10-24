@@ -2,6 +2,7 @@ package io.github.damiangrudzien.cursus.rabbitmq.internal;
 
 import com.rabbitmq.client.AMQP;
 import com.rabbitmq.client.AlreadyClosedException;
+import com.rabbitmq.client.BuiltinExchangeType;
 import com.rabbitmq.client.Channel;
 import com.rabbitmq.client.Connection;
 import com.rabbitmq.client.ConnectionFactory;
@@ -177,7 +178,7 @@ public class RabbitmqConfirmingChannel {
             ch.addReturnListener(this::returned);
             ch.addShutdownListener(this::closed);
             if (config.declareExchange() && !config.exchange().isEmpty()) {
-                ch.exchangeDeclare(config.exchange(), config.exchangeType(), true);
+                ch.exchangeDeclare(config.exchange(), BuiltinExchangeType.valueOf(config.exchangeType().name()), true);
             }
             channel = ch;
             return ch;

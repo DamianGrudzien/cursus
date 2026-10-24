@@ -249,7 +249,7 @@ queues, give up per-aggregate order.
  ┌───────────────────────────────┐      ┌────────────────────────────────────────┐
  │ INSERT INTO orders …          │      │ 1. claim a batch of PENDING events     │
  │ INSERT INTO outbox_events …   │ ───▶ │    (FOR UPDATE SKIP LOCKED + lease)    │
- │ COMMIT                        │      │ 2. publish to Kafka, no tx open        │
+ │ COMMIT                        │      │ 2. publish to the broker, no tx open   │
  └───────────────────────────────┘      │ 3. mark PUBLISHED / FAILED / DEAD      │
                                         └────────────────────────────────────────┘
 ```
@@ -283,8 +283,8 @@ PROCESSING whose lease expired (instance crashed) ──▶ PENDING
 
 ### At-least-once
 
-An event is published **at least once**. If an instance crashes after Kafka acknowledged a record
-but before the event was marked `PUBLISHED`, its lease expires and the event is sent again.
+An event is published **at least once**. If an instance crashes after the broker acknowledged a
+message but before the event was marked `PUBLISHED`, its lease expires and the event is sent again.
 **Consumers must be idempotent**, and a redelivery can arrive after later events of the same
 aggregate (see [Ordering](#ordering)). Exactly-once would require Kafka transactions on the producer
 and `read_committed` on every consumer; Cursus deliberately doesn't do that.
@@ -407,12 +407,11 @@ environment variable stops the application instead of breaking the job later.
 | `quarkus.cursus.kafka.topic-prefix` | — | Prefix prepended to the event type to form the topic |
 | `quarkus.cursus.kafka.use-aggregate-type-as-topic-prefix` | `false` | Topic = `{aggregateType}.{eventType}` |
 | `quarkus.cursus.kafka.allow-topic-override-header` | `false` | Let an event's `_outbox_topic` header choose its topic |
-
 | `quarkus.cursus.rabbitmq.uri` | `amqp://guest:guest@localhost:5672/%2F` | The broker; `amqps://…` for TLS (verified against the JVM trust store) |
 | `quarkus.cursus.rabbitmq.connection-name` | `cursus-outbox` | Connection name shown in the management UI |
 | `quarkus.cursus.rabbitmq.exchange` | `outbox` | Exchange every event is published to |
 | `quarkus.cursus.rabbitmq.declare-exchange` | `true` | Declare the exchange (durable) when the channel opens; `false` if the topology is managed elsewhere |
-| `quarkus.cursus.rabbitmq.exchange-type` | `topic` | Type of the declared exchange |
+| `quarkus.cursus.rabbitmq.exchange-type` | `topic` | Type of the declared exchange: `topic`, `direct`, `fanout` or `headers` |
 | `quarkus.cursus.rabbitmq.routing-key-prefix` | — | Prefix prepended to the event type to form the routing key |
 | `quarkus.cursus.rabbitmq.use-aggregate-type-as-routing-key-prefix` | `false` | Routing key = `{aggregateType}.{eventType}` |
 | `quarkus.cursus.rabbitmq.allow-routing-key-override-header` | `false` | Let an event's `_outbox_routing_key` header choose its routing key |
@@ -460,26 +459,29 @@ quarkus.cursus.jdbc.auto-create-table=false
 
 ### Metrics
 
-With a Micrometer registry on the classpath, Cursus exports:
+With a Micrometer registry on the classpath, Cursus exports the metrics below. The names follow
+Micrometer's conventions, so each registry renders them its own way — Prometheus, for example, as
+`cursus_events_dead_total{event_type="…",aggregate_type="…"}`.
 
 | Metric | Type | |
 |---|---|---|
-| `cursus.events.published` / `.failed` / `.dead` | counter | tagged `eventType`, `aggregateType` |
+| `cursus.events.published` / `.failed` / `.dead` | counter | tagged `event.type`, `aggregate.type` |
 | `cursus.events.recovered` / `.released` | counter | leases reclaimed after a crash / released on shutdown |
-| `cursus.publish.latency` | timer | event creation → acknowledged publish |
+| `cursus.publish.latency` | timer | event creation → acknowledged publish, tagged like the counters |
 | `cursus.backlog.pending` / `.failed` / `.dead` | gauge | current counts |
-| `cursus.backlog.oldest-pending-age-seconds` | gauge | age of the oldest `PENDING` event |
-| `cursus.backlog.blocked-aggregates` / `.blocked-pending` | gauge | aggregates (and their events) held back behind a `FAILED`/`DEAD` event |
+| `cursus.backlog.oldest.pending.age` | gauge, seconds | age of the oldest `PENDING` event |
+| `cursus.backlog.blocked.aggregates` / `.blocked.pending` | gauge | aggregates (and their events) held back behind a `FAILED`/`DEAD` event |
 | `cursus.polling.cycle.duration`, `cursus.claim.size`, `cursus.polling.drain.iterations`, `cursus.events.chain.released` | timer / summary / counter | processor internals |
 
 ```promql
-increase(cursus_events_dead_total[5m]) > 0          # new DEAD events
-cursus_backlog_oldest_pending_age_seconds > 300     # the outbox is falling behind
+increase(cursus_events_dead_total[5m]) > 0                     # new DEAD events
+cursus_backlog_oldest_pending_age_seconds > 300                # the outbox is falling behind
+sum by (event_type) (rate(cursus_events_failed_total[5m]))    # failing attempts per event type
 ```
 
-The `eventType` / `aggregateType` tags come from your events — keep them low-cardinality: a fixed
-set of names like `OrderCreated`, never anything per event (an id or a timestamp in `eventType`),
-since every distinct value becomes its own time series.
+The `event.type` / `aggregate.type` tags come from your events — keep them low-cardinality: a
+fixed set of names like `OrderCreated`, never anything per event (an id or a timestamp in
+`eventType`), since every distinct value becomes its own time series.
 
 ### DEAD events
 

@@ -1,6 +1,7 @@
 package io.github.damiangrudzien.cursus.mongodb.internal;
 
 import io.github.damiangrudzien.cursus.core.config.OutboxConfig;
+import io.github.damiangrudzien.cursus.core.internal.config.OutboxConfigRules;
 import io.github.damiangrudzien.cursus.mongodb.MongoOutboxRepository;
 import io.github.damiangrudzien.cursus.mongodb.OutboxMongodbConfig;
 import io.quarkus.arc.runtime.BeanContainer;
@@ -24,7 +25,7 @@ public class MongoOutboxRecorder {
      * supplied at deployment.
      */
     public void validateConfig(BeanContainer beanContainer) {
-        MongoConfigRules.checkLeaseLongerThanPublishTimeout(
+        OutboxConfigRules.checkLeaseLongerThanPublishTimeout("quarkus.cursus.mongodb.lease-duration",
                 beanContainer.beanInstance(OutboxMongodbConfig.class).leaseDuration(),
                 beanContainer.beanInstance(OutboxConfig.class).publish().timeout());
     }

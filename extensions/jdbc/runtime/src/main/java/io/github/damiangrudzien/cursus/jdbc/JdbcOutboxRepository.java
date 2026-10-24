@@ -52,10 +52,11 @@ import java.util.UUID;
  *   <li><b>Pessimistic locking</b> — {@code SELECT ... FOR UPDATE SKIP LOCKED} ensures that
  *       two instances never pick the same row. One instance locks the row; the other skips it.
  *       The same lock statements also carry {@code NOT EXISTS} / earliest-per-aggregate
- *       predicates so that a claimed batch never contains two events with the same
- *       {@code aggregate_id}, which is what lets {@code OutboxProcessor} preserve per-aggregate
- *       delivery order — the documented tradeoff is that throughput per aggregate is capped at
- *       one event per polling cycle, regardless of {@code batch-size}.</li>
+ *       predicates, so a claim only ever takes an aggregate's earliest claimable event (its
+ *       "head", while nothing else of that aggregate is in flight) plus, with
+ *       {@code quarkus.cursus.ordering.max-events-per-aggregate > 1}, the gap-free run of PENDING
+ *       events right after it — what lets {@code OutboxProcessor} preserve per-aggregate
+ *       delivery order across instances.</li>
  *   <li><b>Lease / PROCESSING status</b> — after claiming a batch, rows are immediately
  *       set to {@code PROCESSING} with {@code locked_until = NOW() + lease_duration} and
  *       {@code locked_by = <instance-uuid>}.</li>
@@ -104,7 +105,7 @@ import java.util.UUID;
  * <h2>Configuration</h2>
  * <pre>
  * quarkus.cursus.jdbc.auto-create-table=true
- * quarkus.cursus.jdbc.lease-duration=30
+ * quarkus.cursus.jdbc.lease-duration=PT30S
  * </pre>
  */
 @ApplicationScoped
@@ -122,33 +123,6 @@ public class JdbcOutboxRepository
 
     private final Duration leaseDuration;
 
-    // Timestamp columns are TIMESTAMPTZ on PostgreSQL but timezone-naive DATETIME(3) on MySQL/
-    // MariaDB (TIMESTAMP(3) on other databases). Binding every setTimestamp/getTimestamp
-    // call through this UTC Calendar makes the JDBC driver always read/write those columns as
-    // "wall-clock value == UTC representation of the Instant", regardless of the JVM's or
-    // session's default timezone — otherwise two instances running with different TZ (or one
-    // instance during a DST transition) could disagree on ordering/expiry comparisons by hours.
-    // A fresh Calendar per call, not a shared field: Calendar is mutable and JDBC drivers are not
-    // guaranteed to treat a caller-supplied one as read-only, so sharing one instance across the
-    // concurrent callers of this @ApplicationScoped bean would be a data race.
-    private static final TimeZone UTC = TimeZone.getTimeZone("UTC");
-
-    private static Calendar utcCalendar() {
-        return Calendar.getInstance(UTC);
-    }
-
-    // Binds an optional timestamp through the UTC Calendar above. A null goes through setNull(),
-    // never setTimestamp(i, null, calendar): the MariaDB JDBC driver throws a
-    // NullPointerException ("date must not be null") for a null value with a Calendar, which made
-    // every save() fail on MariaDB (found by cursus-mariadb-it).
-    private static void setUtcTimestamp(PreparedStatement ps, int index, Instant value) throws SQLException {
-        if (value == null) {
-            ps.setNull(index, Types.TIMESTAMP);
-        } else {
-            ps.setTimestamp(index, Timestamp.from(value), utcCalendar());
-        }
-    }
-
     private final AgroalDataSource dataSource;
     private final OutboxHeadersSerializer headersSerializer;
 
@@ -162,11 +136,9 @@ public class JdbcOutboxRepository
     private final String pgLockFailedSql;
     private final String blockedBacklogSql;
 
-    // Whether the datasource is PostgreSQL, which gets its own claim queries (see the
-    // "PostgreSQL claim queries" section of OutboxSql for why). Resolved lazily from the first
-    // connection's metadata rather than in the constructor, so creating this bean never needs a
-    // live database.
-    private volatile Boolean postgres;
+    // The datasource's dialect: PostgreSQL gets its own claim queries (see the "PostgreSQL claim
+    // queries" section of OutboxSql for why), MySQL/MariaDB their own DDL. See dialect(Connection).
+    private volatile OutboxSql.Dialect dialect;
 
     @Inject
     public JdbcOutboxRepository(AgroalDataSource dataSource,
@@ -220,7 +192,8 @@ public class JdbcOutboxRepository
     }
 
     // -------------------------------------------------------------------------
-    // OutboxRepository implementation
+    // SPI implementations (OutboxRepository, OutboxAdministration, OutboxStatsProvider,
+    // StaleLockRecoverable, StaleLockRelease)
     // -------------------------------------------------------------------------
 
     @Override
@@ -252,7 +225,7 @@ public class JdbcOutboxRepository
                     return ps;
                 },
                 (conn, ids, lease) -> {
-                    PreparedStatement ps = conn.prepareStatement(claimSql(OutboxSql.CLAIM_PENDING_SQL_PREFIX, ids.size()));
+                    PreparedStatement ps = conn.prepareStatement(withIdList(OutboxSql.CLAIM_PENDING_SQL_PREFIX, ids.size()));
                     ps.setTimestamp(1, lease, utcCalendar());
                     ps.setString(2, instanceId);
                     bindIds(ps, 3, ids);
@@ -321,7 +294,7 @@ public class JdbcOutboxRepository
             }
 
             try (PreparedStatement claimPs = conn.prepareStatement(
-                    claimSql(OutboxSql.CLAIM_PENDING_SQL_PREFIX, claimedIds.size()))) {
+                    withIdList(OutboxSql.CLAIM_PENDING_SQL_PREFIX, claimedIds.size()))) {
                 claimPs.setTimestamp(1, leaseExpiry, utcCalendar());
                 claimPs.setString(2, instanceId);
                 bindIds(claimPs, 3, claimedIds);
@@ -443,7 +416,7 @@ public class JdbcOutboxRepository
                     return ps;
                 },
                 (conn, ids, lease) -> {
-                    PreparedStatement ps = conn.prepareStatement(claimSql(OutboxSql.CLAIM_FAILED_SQL_PREFIX, ids.size()));
+                    PreparedStatement ps = conn.prepareStatement(withIdList(OutboxSql.CLAIM_FAILED_SQL_PREFIX, ids.size()));
                     ps.setTimestamp(1, lease, utcCalendar());
                     ps.setString(2, instanceId);
                     ps.setInt(3, maxRetryCount);
@@ -492,7 +465,7 @@ public class JdbcOutboxRepository
             }
         } catch (SQLException e) {
             throw new OutboxPersistenceException(
-                    "Failed to batch-update " + events.size() + " outbox event(s)", e);
+                    "Failed to batch-update " + events.size() + " outbox event(s)", e, isTransactionConflict(e));
         }
     }
 
@@ -559,6 +532,49 @@ public class JdbcOutboxRepository
     }
 
     @Override
+    public OutboxBacklogStats currentBacklogStats() {
+        long pending = 0;
+        long failed = 0;
+        long dead = 0;
+        long blockedAggregates = 0;
+        long blockedPending = 0;
+        Instant oldestPendingCreatedAt = null;
+
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(OutboxSql.BACKLOG_STATS_SQL);
+             ResultSet rs = ps.executeQuery();
+             PreparedStatement blockedPs = conn.prepareStatement(blockedBacklogSql);
+             ResultSet blockedRs = blockedPs.executeQuery()) {
+
+            if (blockedRs.next()) {
+                blockedAggregates = blockedRs.getLong("blocked_aggregates");
+                blockedPending = blockedRs.getLong("blocked_pending");
+            }
+            while (rs.next()) {
+                String status = rs.getString("status");
+                long count = rs.getLong("cnt");
+                switch (status) {
+                    case "PENDING" -> {
+                        pending = count;
+                        Timestamp oldest = rs.getTimestamp("oldest_created_at", utcCalendar());
+                        oldestPendingCreatedAt = oldest != null ? oldest.toInstant() : null;
+                    }
+                    case "FAILED" -> failed = count;
+                    case "DEAD" -> dead = count;
+                    default -> { }
+                }
+            }
+        } catch (SQLException e) {
+            throw new OutboxPersistenceException("Failed to compute outbox backlog stats", e);
+        }
+
+        long oldestPendingAgeSeconds = oldestPendingCreatedAt != null
+                ? Math.max(0, Duration.between(oldestPendingCreatedAt, Instant.now()).getSeconds())
+                : 0;
+        return new OutboxBacklogStats(pending, failed, dead, oldestPendingAgeSeconds, blockedAggregates, blockedPending);
+    }
+
+    @Override
     public int deletePublishedOlderThan(Duration olderThan, int batchSize) {
         return deleteOlderThan(OutboxSql.DELETE_PUBLISHED_BATCH_SQL, olderThan, batchSize,
                 "Failed to delete published outbox events");
@@ -593,10 +609,8 @@ public class JdbcOutboxRepository
             }
             if (!expired.isEmpty()) {
                 try (PreparedStatement reset = conn.prepareStatement(
-                        OutboxSql.RECOVER_STALE_LOCKS_SQL_PREFIX + inPlaceholders(expired.size()) + ")")) {
-                    for (int i = 0; i < expired.size(); i++) {
-                        reset.setString(i + 1, expired.get(i));
-                    }
+                        withIdList(OutboxSql.RECOVER_STALE_LOCKS_SQL_PREFIX, expired.size()))) {
+                    bindIds(reset, 1, expired);
                     recovered = reset.executeUpdate();
                 }
             }
@@ -609,6 +623,18 @@ public class JdbcOutboxRepository
                     recovered, instanceId);
         }
         return recovered;
+    }
+
+    @Override
+    public long releaseStaleLocks() {
+        int released = executeUpdate(OutboxSql.RELEASE_STALE_LOCKS_SQL, "Failed to release stale outbox locks",
+                ps -> ps.setString(1, instanceId));
+
+        if (released > 0) {
+            log.warnf("Released %s locked outbox event(s) back to PENDING (instanceId=%s).",
+                    released, instanceId);
+        }
+        return released;
     }
 
     // -------------------------------------------------------------------------
@@ -676,34 +702,6 @@ public class JdbcOutboxRepository
         }
     }
 
-    // SQLState class 40, "transaction rollback": a deadlock (MySQL/MariaDB 40001, PostgreSQL
-    // 40P01) or a serialization failure. The database rolled the transaction back whole.
-    private static boolean isTransactionConflict(SQLException e) {
-        for (SQLException next = e; next != null; next = next.getNextException()) {
-            if (next instanceof SQLTransactionRollbackException
-                    || next.getSQLState() != null && next.getSQLState().startsWith("40")) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private boolean isPostgres(Connection conn) throws SQLException {
-        Boolean known = postgres;
-        if (known == null) {
-            known = conn.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT).contains("postgresql");
-            postgres = known;
-        }
-        return known;
-    }
-
-    private static OutboxSql.Dialect dialect(Connection conn) throws SQLException {
-        String product = conn.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT);
-        if (product.contains("postgresql")) return OutboxSql.Dialect.POSTGRESQL;
-        if (product.contains("mysql") || product.contains("mariadb")) return OutboxSql.Dialect.MYSQL;
-        return OutboxSql.Dialect.OTHER;
-    }
-
     // DatabaseMetaData.getIndexInfo(), not "CREATE INDEX IF NOT EXISTS": that syntax is a
     // PostgreSQL/MariaDB extension MySQL 8.x rejects (see OutboxSql.CREATE_INDEX_SQL), so
     // CREATE_INDEX_SQL and the other CREATE_*_INDEX_SQL constants are plain, portable
@@ -726,59 +724,42 @@ public class JdbcOutboxRepository
         }
     }
 
-    @Override
-    public long releaseStaleLocks() {
-        int released = executeUpdate(OutboxSql.RELEASE_STALE_LOCKS_SQL, "Failed to release stale outbox locks",
-                ps -> ps.setString(1, instanceId));
+    // -------------------------------------------------------------------------
+    // Internal — dialect and error classification
+    // -------------------------------------------------------------------------
 
-        if (released > 0) {
-            log.warnf("Released %s locked outbox event(s) back to PENDING (instanceId=%s).",
-                    released, instanceId);
+    // SQLState class 40, "transaction rollback": a deadlock (MySQL/MariaDB 40001, PostgreSQL
+    // 40P01) or a serialization failure. The database rolled the transaction back whole.
+    private static boolean isTransactionConflict(SQLException e) {
+        for (SQLException next = e; next != null; next = next.getNextException()) {
+            if (next instanceof SQLTransactionRollbackException
+                    || next.getSQLState() != null && next.getSQLState().startsWith("40")) {
+                return true;
+            }
         }
-        return released;
+        return false;
     }
 
-    @Override
-    public OutboxBacklogStats currentBacklogStats() {
-        long pending = 0;
-        long failed = 0;
-        long dead = 0;
-        long blockedAggregates = 0;
-        long blockedPending = 0;
-        Instant oldestPendingCreatedAt = null;
+    private boolean isPostgres(Connection conn) throws SQLException {
+        return dialect(conn) == OutboxSql.Dialect.POSTGRESQL;
+    }
 
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(OutboxSql.BACKLOG_STATS_SQL);
-             ResultSet rs = ps.executeQuery();
-             PreparedStatement blockedPs = conn.prepareStatement(blockedBacklogSql);
-             ResultSet blockedRs = blockedPs.executeQuery()) {
-
-            if (blockedRs.next()) {
-                blockedAggregates = blockedRs.getLong("blocked_aggregates");
-                blockedPending = blockedRs.getLong("blocked_pending");
+    // Resolved from the first connection's metadata and cached (the datasource doesn't change),
+    // rather than in the constructor, so creating this bean never needs a live database.
+    private OutboxSql.Dialect dialect(Connection conn) throws SQLException {
+        OutboxSql.Dialect known = dialect;
+        if (known == null) {
+            String product = conn.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT);
+            if (product.contains("postgresql")) {
+                known = OutboxSql.Dialect.POSTGRESQL;
+            } else if (product.contains("mysql") || product.contains("mariadb")) {
+                known = OutboxSql.Dialect.MYSQL;
+            } else {
+                known = OutboxSql.Dialect.OTHER;
             }
-            while (rs.next()) {
-                String status = rs.getString("status");
-                long count = rs.getLong("cnt");
-                switch (status) {
-                    case "PENDING" -> {
-                        pending = count;
-                        Timestamp oldest = rs.getTimestamp("oldest_created_at", utcCalendar());
-                        oldestPendingCreatedAt = oldest != null ? oldest.toInstant() : null;
-                    }
-                    case "FAILED" -> failed = count;
-                    case "DEAD" -> dead = count;
-                    default -> { }
-                }
-            }
-        } catch (SQLException e) {
-            throw new OutboxPersistenceException("Failed to compute outbox backlog stats", e);
+            dialect = known;
         }
-
-        long oldestPendingAgeSeconds = oldestPendingCreatedAt != null
-                ? Math.max(0, Duration.between(oldestPendingCreatedAt, Instant.now()).getSeconds())
-                : 0;
-        return new OutboxBacklogStats(pending, failed, dead, oldestPendingAgeSeconds, blockedAggregates, blockedPending);
+        return known;
     }
 
     // -------------------------------------------------------------------------
@@ -851,7 +832,7 @@ public class JdbcOutboxRepository
     private List<OutboxEvent> loadByIds(List<String> ids) {
         if (ids.isEmpty()) return List.of();
 
-        String sql = OutboxSql.SELECT_BY_IDS_PREFIX + inPlaceholders(ids.size()) + ")" + OutboxSql.ORDER_BY_SEQ_SUFFIX;
+        String sql = withIdList(OutboxSql.SELECT_BY_IDS_PREFIX, ids.size()) + OutboxSql.ORDER_BY_SEQ_SUFFIX;
 
         List<OutboxEvent> events = new ArrayList<>();
         try (Connection conn = dataSource.getConnection();
@@ -870,26 +851,21 @@ public class JdbcOutboxRepository
         return events;
     }
 
-    // Completes an OutboxSql.CLAIM_*_SQL_PREFIX (which ends in an open "id IN (") into a full
-    // statement for exactly ids.size() placeholders, mirroring loadByIds()'s use of
-    // OutboxSql.SELECT_BY_IDS_PREFIX.
-    private String claimSql(String sqlPrefix, int idCount) {
-        return sqlPrefix + inPlaceholders(idCount) + ")";
+    // Completes an OutboxSql *_PREFIX statement (which ends in an open "id IN (") with exactly
+    // idCount placeholders; bindIds() then fills them.
+    private static String withIdList(String sqlPrefix, int idCount) {
+        String placeholders = "?,".repeat(idCount);
+        return sqlPrefix + placeholders.substring(0, placeholders.length() - 1) + ")";
     }
 
-    private String inPlaceholders(int count) {
-        String placeholders = "?,".repeat(count);
-        return placeholders.substring(0, placeholders.length() - 1);
-    }
-
-    private void bindIds(PreparedStatement ps, int firstParamIndex, List<String> ids) throws SQLException {
+    private static void bindIds(PreparedStatement ps, int firstParamIndex, List<String> ids) throws SQLException {
         for (int i = 0; i < ids.size(); i++) {
             ps.setString(firstParamIndex + i, ids.get(i));
         }
     }
 
     // -------------------------------------------------------------------------
-    // Row mapping
+    // Row mapping and timestamps
     // -------------------------------------------------------------------------
 
     private OutboxEvent mapRow(ResultSet rs) throws SQLException {
@@ -909,5 +885,32 @@ public class JdbcOutboxRepository
                 .publishedAt(publishedAt != null ? publishedAt.toInstant() : null)
                 .nextRetryAt(nextRetryAt != null ? nextRetryAt.toInstant() : null)
                 .build();
+    }
+
+    // Timestamp columns are TIMESTAMPTZ on PostgreSQL but timezone-naive DATETIME(3) on MySQL/
+    // MariaDB (TIMESTAMP(3) on other databases). Binding every setTimestamp/getTimestamp
+    // call through this UTC Calendar makes the JDBC driver always read/write those columns as
+    // "wall-clock value == UTC representation of the Instant", regardless of the JVM's or
+    // session's default timezone — otherwise two instances running with different TZ (or one
+    // instance during a DST transition) could disagree on ordering/expiry comparisons by hours.
+    // A fresh Calendar per call, not a shared field: Calendar is mutable and JDBC drivers are not
+    // guaranteed to treat a caller-supplied one as read-only, so sharing one instance across the
+    // concurrent callers of this @ApplicationScoped bean would be a data race.
+    private static final TimeZone UTC = TimeZone.getTimeZone("UTC");
+
+    private static Calendar utcCalendar() {
+        return Calendar.getInstance(UTC);
+    }
+
+    // Binds an optional timestamp through the UTC Calendar above. A null goes through setNull(),
+    // never setTimestamp(i, null, calendar): the MariaDB JDBC driver throws a
+    // NullPointerException ("date must not be null") for a null value with a Calendar, which made
+    // every save() fail on MariaDB (found by cursus-mariadb-it).
+    private static void setUtcTimestamp(PreparedStatement ps, int index, Instant value) throws SQLException {
+        if (value == null) {
+            ps.setNull(index, Types.TIMESTAMP);
+        } else {
+            ps.setTimestamp(index, Timestamp.from(value), utcCalendar());
+        }
     }
 }

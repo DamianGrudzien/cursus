@@ -15,8 +15,6 @@ import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
 import org.jboss.logging.Logger;
 
-import java.util.Set;
-
 /**
  * Build-time steps for the {@code cursus-rabbitmq} extension: the feature, the publisher name
  * {@code "rabbitmq"} for {@code quarkus.cursus.publisher.type}, the CDI beans, and checks of
@@ -24,9 +22,9 @@ import java.util.Set;
  */
 public class QuarkusRabbitmqBuildSteps {
 
-    private static final Logger LOG = Logger.getLogger(QuarkusRabbitmqBuildSteps.class);
+    private static final Logger log = Logger.getLogger(QuarkusRabbitmqBuildSteps.class);
 
-    private static final Set<String> EXCHANGE_TYPES = Set.of("topic", "direct", "fanout", "headers");
+    private static final String RABBITMQ = "rabbitmq";
 
     @BuildStep
     public FeatureBuildItem feature() {
@@ -36,18 +34,18 @@ public class QuarkusRabbitmqBuildSteps {
     /** See {@code QuarkusCoreBuildSteps.validatePublisherType}. */
     @BuildStep
     public OutboxPublisherBuildItem publisher() {
-        return new OutboxPublisherBuildItem("rabbitmq");
+        return new OutboxPublisherBuildItem(RABBITMQ);
     }
 
     /**
      * Registers the publisher and its channel as CDI beans (this jar has no Jandex index, so their
      * annotations are not scanned otherwise) - only with {@code quarkus.cursus.publisher.type=rabbitmq}:
-     * see {@code QuarkusKafkaBuildSteps.additionalBuildStep} for why this step, not the
+     * see {@code QuarkusKafkaBuildSteps.beans} for why this step, not the
      * {@code @IfBuildProperty} on the classes, is the gate.
      */
     @BuildStep
     public void beans(OutboxBuildTimeConfig buildTimeConfig, BuildProducer<AdditionalBeanBuildItem> beans) {
-        if ("rabbitmq".equals(buildTimeConfig.publisher().type())) {
+        if (RABBITMQ.equals(buildTimeConfig.publisher().type())) {
             beans.produce(new AdditionalBeanBuildItem(RabbitmqOutboxEventPublisher.class, RabbitmqConfirmingChannel.class));
         }
     }
@@ -62,25 +60,21 @@ public class QuarkusRabbitmqBuildSteps {
     }
 
     /**
-     * Fails the build for an exchange type RabbitMQ doesn't know, and warns when
-     * {@code mandatory=false} lets unroutable events count as published. Read through plain
-     * MicroProfile Config (the mapping is a runtime one) - best-effort against the sources
-     * visible at build time, like every build-time check here.
+     * Warns when {@code mandatory=false} lets unroutable events count as published. Read through
+     * plain MicroProfile Config (the mapping is a runtime one) - best-effort against the sources
+     * visible at build time, like every build-time check here. (An unknown
+     * {@code exchange-type} needs no check here: it is an enum, which the config mapping itself
+     * rejects at startup.)
      */
     @BuildStep
     @Produce(ServiceStartBuildItem.class)
-    public void validateRabbitmqConfig() {
-        Config config = ConfigProvider.getConfig();
-        if (!"rabbitmq".equals(config.getOptionalValue("quarkus.cursus.publisher.type", String.class).orElse("kafka"))) {
+    public void validateRabbitmqConfig(OutboxBuildTimeConfig buildTimeConfig) {
+        if (!RABBITMQ.equals(buildTimeConfig.publisher().type())) {
             return;
         }
-        String exchangeType = config.getOptionalValue("quarkus.cursus.rabbitmq.exchange-type", String.class).orElse("topic");
-        if (!EXCHANGE_TYPES.contains(exchangeType)) {
-            throw new IllegalStateException("quarkus.cursus.rabbitmq.exchange-type must be one of " + EXCHANGE_TYPES
-                    + ", but was: " + exchangeType);
-        }
+        Config config = ConfigProvider.getConfig();
         if (!config.getOptionalValue("quarkus.cursus.rabbitmq.mandatory", Boolean.class).orElse(true)) {
-            LOG.warn("quarkus.cursus.rabbitmq.mandatory=false: a message no queue is bound for is dropped by the "
+            log.warn("quarkus.cursus.rabbitmq.mandatory=false: a message no queue is bound for is dropped by the "
                     + "broker, and its event is still marked PUBLISHED.");
         }
     }

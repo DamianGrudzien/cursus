@@ -69,7 +69,7 @@ public class OutboxService {
      * @throws IllegalArgumentException if any required field on {@code event} is null or blank,
      *         or if {@code event} was built with a {@code status} other than {@code PENDING} or
      *         a non-zero {@code retryCount}/non-null {@code publishedAt} — {@code OutboxEvent}'s
-     *         generated builder exposes every field, including ones only {@code OutboxProcessor}
+     *         builder exposes every field, including ones only {@code OutboxProcessor}
      *         is supposed to set as an event moves through its lifecycle; publishing an event
      *         built with, say, {@code status(PUBLISHED)} would persist a row that claims to have
      *         been delivered without ever actually reaching the broker

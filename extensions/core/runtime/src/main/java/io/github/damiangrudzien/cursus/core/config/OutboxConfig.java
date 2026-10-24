@@ -4,7 +4,6 @@ import io.quarkus.runtime.annotations.ConfigPhase;
 import io.quarkus.runtime.annotations.ConfigRoot;
 import io.smallrye.config.ConfigMapping;
 import io.smallrye.config.WithDefault;
-import io.smallrye.config.WithName;
 
 import java.time.Duration;
 
@@ -13,8 +12,9 @@ import java.time.Duration;
  * {@code OutboxProcessor} and the storage/publisher modules.
  * <p>
  * Module-specific settings live in each module's own config root —
- * {@code quarkus.cursus.jdbc.*}, {@code quarkus.cursus.mongodb.*}, {@code quarkus.cursus.kafka.*}
- * — and the build-time storage selector in {@link OutboxBuildTimeConfig}. See the README's
+ * {@code quarkus.cursus.jdbc.*}, {@code quarkus.cursus.mongodb.*}, {@code quarkus.cursus.kafka.*},
+ * {@code quarkus.cursus.rabbitmq.*} — and the build-time storage and publisher selectors in
+ * {@link OutboxBuildTimeConfig}. See the README's
  * configuration reference for the full table of properties and their behavioral effects.
  * Durations accept ISO-8601 ({@code PT5S}) or the short Quarkus form ({@code 5s}, {@code 100ms},
  * {@code 7d}).
@@ -24,7 +24,7 @@ import java.time.Duration;
  * quarkus.cursus.enabled=true
  * quarkus.cursus.polling.interval=PT5S
  * quarkus.cursus.polling.batch-size=100
- * quarkus.cursus.retry.max-attempts=5
+ * quarkus.cursus.retry.max-attempts=10
  * quarkus.cursus.cleanup.enabled=true
  * quarkus.cursus.cleanup.retention=P7D
  * </pre>
@@ -86,11 +86,11 @@ public interface OutboxConfig {
         /**
          * Maximum number of events claimed per polling cycle, shared between newly-claimed
          * {@code PENDING} events and, if {@link Retry#enabled()}, {@code FAILED} events eligible
-         * for a retry. Note that per-aggregate ordering guarantees mean a single batch never
-         * contains two events for the same {@code aggregateId}, so throughput per aggregate is
-         * capped at one event per claim regardless of this value — see {@link #drainMaxDuration()}
-         * for how consecutive claims within one scheduled run lift that cap above one event per
-         * {@link #interval()}.
+         * for a retry. Per aggregate a claim takes at most
+         * {@link Ordering#maxEventsPerAggregate()} consecutive events (a "chain", published one
+         * after another), regardless of this value — see {@link #drainMaxDuration()} for how
+         * consecutive claims within one scheduled run lift that per-aggregate cap above one chain
+         * per {@link #interval()}.
          * Default: {@code 100}
          */
         @WithDefault("100")
@@ -106,15 +106,15 @@ public interface OutboxConfig {
          * sends didn't run into {@link Publish#timeout()} — this budget hasn't elapsed,
          * and the application isn't shutting down. The loop continues on <em>any</em> non-empty
          * claim, not only on a full batch: a handful of hot aggregates never fill a batch (each
-         * contributes at most one event per claim), yet are exactly the backlog draining exists
+         * contributes at most one chain per claim), yet are exactly the backlog draining exists
          * for. Partial publish failures don't stop it — a failed event blocks only its own
          * aggregate until its retry backoff elapses — but a cycle that published nothing does,
          * which keeps a broker outage from churning every aggregate's head event through FAILED
          * in one run.
          * <p>
-         * This lifts the per-aggregate throughput ceiling from one event per {@link #interval()}
-         * to roughly one event per cycle round-trip (claim + broker ack + persist), without
-         * changing the ordering guarantee: each cycle still claims at most one event per
+         * This lifts the per-aggregate throughput ceiling from one chain per {@link #interval()}
+         * to roughly one chain per cycle round-trip (claim + broker acks + persist), without
+         * changing the ordering guarantee: each cycle still claims at most one chain per
          * aggregate, and only after the previous one's outcome is committed. {@code PT0S}
          * disables draining (exactly one cycle per scheduled run, the pre-drain behavior). An
          * idle outbox is unaffected either way — an empty claim always ends the run.
@@ -178,7 +178,6 @@ public interface OutboxConfig {
          * Default: {@code PT15M} (15 minutes)
          */
         @WithDefault("PT15M")
-        @WithName("max-delay")
         Duration maxDelay();
     }
 
@@ -206,7 +205,6 @@ public interface OutboxConfig {
          * Default: {@code true}
          */
         @WithDefault("true")
-        @WithName("dead-blocks-aggregate")
         boolean deadBlocksAggregate();
 
         /**
@@ -250,10 +248,10 @@ public interface OutboxConfig {
          * concurrently, so a shared deadline bounds total wall-clock wait at this value
          * regardless of {@code quarkus.cursus.polling.batch-size}, instead of letting per-event
          * timeouts stack up to {@code batch-size * timeout} in the worst case. Also used as-is by
-         * the built-in Kafka publisher's synchronous {@code publish()} method (a single-event
-         * call, so there the whole value applies to that one event) and by
-         * {@code KafkaProducerFactory} to bound the producer's {@code max.block.ms}, so it only
-         * needs to be tuned in one place.
+         * the built-in publishers' synchronous {@code publish()} method (a single-event call, so
+         * there the whole value applies to that one event), to bound the Kafka producer's
+         * {@code max.block.ms}, and as the RabbitMQ client's connection, handshake and RPC
+         * timeout (a third of it per written frame), so it only needs to be tuned in one place.
          * Default: {@code PT10S}
          */
         @WithDefault("PT10S")
@@ -284,7 +282,6 @@ public interface OutboxConfig {
          * Default: {@code false}
          */
         @WithDefault("false")
-        @WithName("dead-enabled")
         boolean deadEnabled();
 
         /**
@@ -294,7 +291,6 @@ public interface OutboxConfig {
          * Default: {@code P30D} (30 days)
          */
         @WithDefault("P30D")
-        @WithName("dead-retention")
         Duration deadRetention();
 
         /**
@@ -307,7 +303,6 @@ public interface OutboxConfig {
          * Default: {@code 1000}
          */
         @WithDefault("1000")
-        @WithName("batch-size")
         int batchSize();
 
         /**
@@ -330,7 +325,6 @@ public interface OutboxConfig {
          * Default: {@code PT30S} (every 30 seconds)
          */
         @WithDefault("PT30S")
-        @WithName("stats-interval")
         String statsInterval();
     }
 }

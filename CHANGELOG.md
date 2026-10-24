@@ -27,7 +27,9 @@ First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
   - Stale-lease recovery after a crash, and release of the instance's own leases on graceful
     shutdown.
   - Cleanup jobs that delete old `PUBLISHED` events (and, if enabled, old `DEAD` events).
-  - Micrometer metrics and `cursus.backlog.*` gauges.
+  - Micrometer metrics and `cursus.backlog.*` gauges, named after Micrometer's conventions
+    (`cursus.events.dead` with tags `event.type` and `aggregate.type`; in Prometheus
+    `cursus_events_dead_total{event_type=…}`).
   - SPIs: `OutboxRepository`, `OutboxEventPublisher`, `OutboxPayloadTransformer` (e.g. payload
     encryption at rest), `OutboxAdministration` (count, browse and requeue `DEAD` events),
     `OutboxStatsProvider`, `StaleLockRecoverable`, `StaleLockRelease`.
@@ -49,6 +51,8 @@ First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
   - The topic is the event type, optionally prefixed (`topic-prefix`) or combined with the
     aggregate type; the `_outbox_topic` header can override it when explicitly allowed.
   - Outbox headers are forwarded as Kafka headers.
+  - The library's own producer is a qualified bean, so it never collides with a
+    `KafkaProducer` the application produces itself.
 - `cursus-rabbitmq`: RabbitMQ publisher (`quarkus.cursus.publisher.type=rabbitmq`).
   - Persistent messages on one exchange (declared by default), routing key resolved like Kafka's
     topic; an event counts as published once the broker confirmed it (publisher confirms).

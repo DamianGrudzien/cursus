@@ -2,7 +2,7 @@ package io.github.damiangrudzien.cursus.jdbc.deployment;
 
 import io.github.damiangrudzien.cursus.core.config.OutboxBuildTimeConfig;
 import io.github.damiangrudzien.cursus.core.deployment.OutboxStorageBuildItem;
-import io.github.damiangrudzien.cursus.jdbc.internal.JdbcConfigRules;
+import io.github.damiangrudzien.cursus.core.internal.config.OutboxConfigRules;
 import io.github.damiangrudzien.cursus.jdbc.internal.JdbcOutboxRecorder;
 import io.github.damiangrudzien.cursus.jdbc.JdbcOutboxRepository;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
@@ -31,11 +31,11 @@ public class QuarkusJdbcBuildSteps {
 
     /**
      * Registers this extension under the feature name {@code "cursus-jdbc"} — see
-     * {@code QuarkusCoreBuildSteps.buildSteps()} for why every extension deployment module
+     * {@code QuarkusCoreBuildSteps.feature()} for why every extension deployment module
      * needs to produce one of these.
      */
     @BuildStep
-    public FeatureBuildItem buildSteps() {
+    public FeatureBuildItem feature() {
         return new FeatureBuildItem("cursus-jdbc");
     }
 
@@ -64,7 +64,7 @@ public class QuarkusJdbcBuildSteps {
      * {@link AdditionalBeanBuildItem}s have been folded into the bean container.
      */
     @BuildStep
-    public void additionalBuildStep(OutboxBuildTimeConfig buildTimeConfig, BuildProducer<AdditionalBeanBuildItem> beans) {
+    public void beans(OutboxBuildTimeConfig buildTimeConfig, BuildProducer<AdditionalBeanBuildItem> beans) {
         if (selected(buildTimeConfig)) {
             beans.produce(new AdditionalBeanBuildItem(JdbcOutboxRepository.class));
         }
@@ -87,7 +87,7 @@ public class QuarkusJdbcBuildSteps {
     public ServiceStartBuildItem initOutboxTable(JdbcOutboxRecorder recorder, BeanContainerBuildItem beanContainer,
                                                  OutboxBuildTimeConfig buildTimeConfig) {
         if (!selected(buildTimeConfig)) {
-            return null; // no JdbcOutboxRepository bean, see additionalBuildStep
+            return null; // no JdbcOutboxRepository bean, see beans()
         }
         recorder.validateConfig(beanContainer.getValue());
         recorder.checkIsolationLevel(beanContainer.getValue());
@@ -105,7 +105,10 @@ public class QuarkusJdbcBuildSteps {
      */
     @BuildStep
     @Produce(ServiceStartBuildItem.class)
-    public void validateJdbcConfig() {
+    public void validateJdbcConfig(OutboxBuildTimeConfig buildTimeConfig) {
+        if (!selected(buildTimeConfig)) {
+            return; // another storage is selected: its own lease rule applies, not this one
+        }
         Config config = ConfigProvider.getConfig();
 
         Duration leaseDuration = config.getOptionalValue("quarkus.cursus.jdbc.lease-duration", Duration.class)
@@ -113,6 +116,7 @@ public class QuarkusJdbcBuildSteps {
         Duration publishTimeout = config.getOptionalValue("quarkus.cursus.publish.timeout", Duration.class)
                 .orElse(Duration.ofSeconds(10));
 
-        JdbcConfigRules.checkLeaseLongerThanPublishTimeout(leaseDuration, publishTimeout);
+        OutboxConfigRules.checkLeaseLongerThanPublishTimeout("quarkus.cursus.jdbc.lease-duration",
+                leaseDuration, publishTimeout);
     }
 }

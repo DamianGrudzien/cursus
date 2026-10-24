@@ -4,7 +4,6 @@ import io.quarkus.runtime.annotations.ConfigPhase;
 import io.quarkus.runtime.annotations.ConfigRoot;
 import io.smallrye.config.ConfigMapping;
 import io.smallrye.config.WithDefault;
-import io.smallrye.config.WithName;
 
 import java.time.Duration;
 import java.util.Optional;
@@ -32,7 +31,6 @@ public interface OutboxRabbitmqConfig {
      * Default: {@code cursus-outbox}
      */
     @WithDefault("cursus-outbox")
-    @WithName("connection-name")
     String connectionName();
 
     /**
@@ -50,24 +48,32 @@ public interface OutboxRabbitmqConfig {
      * Default: {@code true}
      */
     @WithDefault("true")
-    @WithName("declare-exchange")
     boolean declareExchange();
 
     /**
-     * Type of the declared exchange: {@code topic}, {@code direct}, {@code fanout} or
-     * {@code headers}.
+     * Type of the declared exchange.
      * Default: {@code topic}
      */
     @WithDefault("topic")
-    @WithName("exchange-type")
-    String exchangeType();
+    ExchangeType exchangeType();
+
+    /** The exchange types RabbitMQ has built in, for {@link #exchangeType()}. */
+    enum ExchangeType {
+        /** Routes by a routing-key pattern ({@code shop.*}, {@code #.created}). */
+        TOPIC,
+        /** Routes by exact routing key. */
+        DIRECT,
+        /** Routes to every bound queue, ignoring the routing key. */
+        FANOUT,
+        /** Routes by message headers instead of the routing key. */
+        HEADERS
+    }
 
     /**
      * Prefix prepended to the event type to form the routing key - e.g. {@code shop.} turns
      * {@code OrderCreated} into {@code shop.OrderCreated}. Ignored when
      * {@link #useAggregateTypeAsRoutingKeyPrefix()} applies or a header override is in effect.
      */
-    @WithName("routing-key-prefix")
     Optional<String> routingKeyPrefix();
 
     /**
@@ -76,7 +82,6 @@ public interface OutboxRabbitmqConfig {
      * Default: {@code false}
      */
     @WithDefault("false")
-    @WithName("use-aggregate-type-as-routing-key-prefix")
     boolean useAggregateTypeAsRoutingKeyPrefix();
 
     /**
@@ -86,7 +91,6 @@ public interface OutboxRabbitmqConfig {
      * Default: {@code false}
      */
     @WithDefault("false")
-    @WithName("allow-routing-key-override-header")
     boolean allowRoutingKeyOverrideHeader();
 
     /**
@@ -104,7 +108,6 @@ public interface OutboxRabbitmqConfig {
      * Default: {@code application/json}
      */
     @WithDefault("application/json")
-    @WithName("content-type")
     String contentType();
 
     /**
@@ -113,6 +116,5 @@ public interface OutboxRabbitmqConfig {
      * Default: {@code PT10S}
      */
     @WithDefault("PT10S")
-    @WithName("close-timeout")
     Duration closeTimeout();
 }

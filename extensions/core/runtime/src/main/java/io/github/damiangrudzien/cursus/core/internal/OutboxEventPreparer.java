@@ -22,11 +22,11 @@ public final class OutboxEventPreparer {
      * Fails fast on a required-but-blank field, rather than letting an incomplete event reach
      * the storage layer and surface as an opaque storage-level error far from where the mistake
      * was actually made. Also fails fast on a caller-supplied {@code status}/{@code retryCount}/
-     * {@code publishedAt} that isn't the builder's own default: {@link OutboxEvent}'s generated
-     * builder exposes every field, but only {@code OutboxProcessor}'s {@code markPublished}/
-     * {@code markFailed}/{@code markDead} are supposed to ever set these — a caller passing e.g.
-     * {@code status(PUBLISHED)} would silently persist a row claiming delivery that never
-     * happened.
+     * {@code publishedAt} that isn't the builder's own default: {@link OutboxEvent}'s builder
+     * exposes every field (storage implementations need them), but only {@code OutboxProcessor}'s
+     * {@code markPublished}/{@code markFailed}/{@code markDead} are supposed to ever set these —
+     * a caller passing e.g. {@code status(PUBLISHED)} would silently persist a row claiming
+     * delivery that never happened.
      *
      * @throws IllegalArgumentException if any required field is null/blank, or if {@code status}/
      *         {@code retryCount}/{@code publishedAt} aren't the builder's PENDING-event defaults

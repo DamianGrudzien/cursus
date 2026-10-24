@@ -4,16 +4,16 @@ import io.github.damiangrudzien.cursus.core.config.OutboxConfig;
 import io.github.damiangrudzien.cursus.core.model.OutboxEvent;
 import io.github.damiangrudzien.cursus.core.spi.OutboxEventPublisher;
 import io.github.damiangrudzien.cursus.core.spi.OutboxPublishException;
+import io.github.damiangrudzien.cursus.kafka.internal.KafkaProducerFactory;
 import io.quarkus.arc.properties.IfBuildProperty;
+import io.smallrye.common.annotation.Identifier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.apache.kafka.clients.producer.Callback;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.jboss.logging.Logger;
-import org.jspecify.annotations.NonNull;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -44,7 +44,7 @@ import java.util.regex.Pattern;
  *       repository) fails with {@link OutboxPublishException}</li>
  * </ol>
  * Whichever step resolves the topic, the result is validated against Kafka's legal topic-name
- * charset before every send ({@code getProducerRecord}) — an invalid name fails the same way any
+ * charset before every send ({@code toProducerRecord}) — an invalid name fails the same way any
  * other publish failure does (FAILED, then retried/DEAD per {@code quarkus.cursus.retry.*}), not with a
  * broker round-trip first.
  * <p>
@@ -84,7 +84,8 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
     private final Duration publishTimeout;
 
     @Inject
-    public KafkaOutboxEventPublisher(KafkaProducer<String, String> producer, OutboxKafkaConfig config,
+    public KafkaOutboxEventPublisher(@Identifier(KafkaProducerFactory.PRODUCER) KafkaProducer<String, String> producer,
+                                     OutboxKafkaConfig config,
                                      OutboxConfig outboxConfig) {
         this.producer = producer;
         this.config = config;
@@ -93,7 +94,7 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
 
     @Override
     public void publish(OutboxEvent event) {
-        ProducerRecord<String, String> record = getProducerRecord(event);
+        ProducerRecord<String, String> record = toProducerRecord(event);
 
         try {
             Future<RecordMetadata> future = producer.send(record);
@@ -111,22 +112,17 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
     }
 
     @Override
-    public String publisherName() {
-        return "KafkaOutboxEventPublisher";
-    }
-
-    @Override
     public CompletableFuture<Void> publishAsync(OutboxEvent event) {
-        ProducerRecord<String, String> record = getProducerRecord(event);
+        ProducerRecord<String, String> record = toProducerRecord(event);
 
         CompletableFuture<Void> completableFuture = new CompletableFuture<>();
         try {
             producer.send(record, (metadata, exception) -> {
-            if (exception == null) {
-                completableFuture.complete(null);
-            } else {
-                completableFuture.completeExceptionally(exception);
-            }
+                if (exception == null) {
+                    completableFuture.complete(null);
+                } else {
+                    completableFuture.completeExceptionally(exception);
+                }
             });
         } catch (org.apache.kafka.common.errors.InterruptException e) {
             // The only case among producer.send()'s synchronous exceptions that actually
@@ -146,7 +142,7 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
         return completableFuture;
     }
 
-    private @NonNull ProducerRecord<String, String> getProducerRecord(OutboxEvent event) {
+    private ProducerRecord<String, String> toProducerRecord(OutboxEvent event) {
         String topic = resolveTopic(event);
         validateTopicName(topic, event);
         String key = event.getAggregateId();
@@ -159,6 +155,7 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
                 topic, key, event.getId());
         return record;
     }
+
     // ---- Topic resolution ----
 
     // Package-private, not private: lets KafkaOutboxEventPublisherTest exercise this pure
@@ -191,7 +188,7 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
     // application-supplied strings, not a fixed enum, so a typo or an unexpected character in any
     // of them can just as easily produce an illegal topic name — this is a uniform shape check on
     // the final result, not specific to one resolution path. Thrown from within
-    // getProducerRecord(), called before the try blocks in publish()/publishAsync() even start —
+    // toProducerRecord(), called before the try blocks in publish()/publishAsync() even start —
     // OutboxProcessor's own catch-all around publishAsync() (see processAsyncEvent()'s Javadoc)
     // turns this into the same FAILED/retry/DEAD handling as any other publish failure, it just
     // never reaches the broker first.

@@ -1,6 +1,7 @@
 package io.github.damiangrudzien.cursus.jdbc.internal;
 
 import io.github.damiangrudzien.cursus.core.config.OutboxConfig;
+import io.github.damiangrudzien.cursus.core.internal.config.OutboxConfigRules;
 import io.github.damiangrudzien.cursus.jdbc.JdbcOutboxRepository;
 import io.github.damiangrudzien.cursus.jdbc.OutboxJdbcConfig;
 import io.quarkus.arc.runtime.BeanContainer;
@@ -26,21 +27,8 @@ public class JdbcOutboxRecorder {
     private static final Logger log = Logger.getLogger(JdbcOutboxRecorder.class);
 
     /**
-     * Bytecode-recorded at {@code RUNTIME_INIT} to conditionally create the outbox table before
-     * the application starts.
-     * <p>
-     * Looks up the already-initialized {@link JdbcOutboxRepository} and {@link OutboxConfig}
-     * CDI beans from the given {@code beanContainer} rather than receiving them as recorder
-     * arguments, since build-time recorded values can't carry live bean references. Delegates
-     * to {@link JdbcOutboxRepository#createTableIfNotExists()} only when
-     * {@code quarkus.cursus.jdbc.auto-create-table=true}; otherwise this is a no-op and schema
-     * management is left to the consumer (e.g. the bundled Flyway/Liquibase migrations).
-     *
-     * @param beanContainer the running ArC bean container, supplied by the
-     *                      {@code @Record(RUNTIME_INIT)} build step at application startup
-     */
-    /**
-     * Re-checks the JDBC-specific config rules ({@link JdbcConfigRules}) against the real runtime
+     * Re-checks the JDBC-specific config rule (lease longer than the publish timeout, see
+     * {@link OutboxConfigRules#checkLeaseLongerThanPublishTimeout}) against the real runtime
      * values at {@code RUNTIME_INIT}, before the table is created and before the scheduler starts
      * — the build-time check in {@code QuarkusJdbcBuildSteps} can't see values supplied at
      * deployment.
@@ -48,7 +36,7 @@ public class JdbcOutboxRecorder {
      * @param beanContainer the running ArC bean container
      */
     public void validateConfig(BeanContainer beanContainer) {
-        JdbcConfigRules.checkLeaseLongerThanPublishTimeout(
+        OutboxConfigRules.checkLeaseLongerThanPublishTimeout("quarkus.cursus.jdbc.lease-duration",
                 beanContainer.beanInstance(OutboxJdbcConfig.class).leaseDuration(),
                 beanContainer.beanInstance(OutboxConfig.class).publish().timeout());
     }
@@ -58,6 +46,20 @@ public class JdbcOutboxRecorder {
         beanContainer.beanInstance(JdbcOutboxRepository.class).warnIfGapLockingIsolation();
     }
 
+    /**
+     * Bytecode-recorded at {@code RUNTIME_INIT} to conditionally create the outbox table before
+     * the application starts.
+     * <p>
+     * Looks up the already-initialized {@link JdbcOutboxRepository} and {@link OutboxJdbcConfig}
+     * CDI beans from the given {@code beanContainer} rather than receiving them as recorder
+     * arguments, since build-time recorded values can't carry live bean references. Delegates
+     * to {@link JdbcOutboxRepository#createTableIfNotExists()} only when
+     * {@code quarkus.cursus.jdbc.auto-create-table=true}; otherwise this is a no-op and schema
+     * management is left to the consumer (e.g. the bundled Flyway/Liquibase migrations).
+     *
+     * @param beanContainer the running ArC bean container, supplied by the
+     *                      {@code @Record(RUNTIME_INIT)} build step at application startup
+     */
     public void createTableIfNeeded(BeanContainer beanContainer) {
         JdbcOutboxRepository repository = beanContainer.beanInstance(JdbcOutboxRepository.class);
         OutboxJdbcConfig config = beanContainer.beanInstance(OutboxJdbcConfig.class);

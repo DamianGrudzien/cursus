@@ -38,7 +38,7 @@ class OutboxMetricsTest {
             assertThat(gauge(OutboxMetrics.METRIC_BACKLOG_PENDING)).isEqualTo(10.0);
             assertThat(gauge(OutboxMetrics.METRIC_BACKLOG_FAILED)).isEqualTo(2.0);
             assertThat(gauge(OutboxMetrics.METRIC_BACKLOG_DEAD)).isEqualTo(1.0);
-            assertThat(gauge(OutboxMetrics.METRIC_BACKLOG_OLDEST_PENDING_AGE_SECONDS)).isEqualTo(42.0);
+            assertThat(gauge(OutboxMetrics.METRIC_BACKLOG_OLDEST_PENDING_AGE)).isEqualTo(42.0);
             assertThat(gauge(OutboxMetrics.METRIC_BACKLOG_BLOCKED_AGGREGATES)).isEqualTo(3.0);
             assertThat(gauge(OutboxMetrics.METRIC_BACKLOG_BLOCKED_PENDING)).isEqualTo(7.0);
         }

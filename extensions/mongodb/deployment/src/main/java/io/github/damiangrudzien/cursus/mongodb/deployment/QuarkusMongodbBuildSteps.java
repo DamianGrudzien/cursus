@@ -3,7 +3,7 @@ package io.github.damiangrudzien.cursus.mongodb.deployment;
 import io.github.damiangrudzien.cursus.core.config.OutboxBuildTimeConfig;
 import io.github.damiangrudzien.cursus.core.deployment.OutboxStorageBuildItem;
 import io.github.damiangrudzien.cursus.core.service.OutboxService;
-import io.github.damiangrudzien.cursus.mongodb.internal.MongoConfigRules;
+import io.github.damiangrudzien.cursus.core.internal.config.OutboxConfigRules;
 import io.github.damiangrudzien.cursus.mongodb.internal.MongoOutboxRecorder;
 import io.github.damiangrudzien.cursus.mongodb.MongoOutboxRepository;
 import io.github.damiangrudzien.cursus.mongodb.MongoOutboxService;
@@ -39,11 +39,11 @@ public class QuarkusMongodbBuildSteps {
 
     /**
      * Registers this extension under the feature name {@code "cursus-mongodb"} — see
-     * {@code QuarkusCoreBuildSteps.buildSteps()} for why every extension deployment module
+     * {@code QuarkusCoreBuildSteps.feature()} for why every extension deployment module
      * needs to produce one of these.
      */
     @BuildStep
-    public FeatureBuildItem buildSteps() {
+    public FeatureBuildItem feature() {
         return new FeatureBuildItem("cursus-mongodb");
     }
 
@@ -63,7 +63,7 @@ public class QuarkusMongodbBuildSteps {
      * {@code cursus-jdbc}'s equivalent step.
      */
     @BuildStep
-    public void additionalBuildStep(OutboxBuildTimeConfig buildTimeConfig, BuildProducer<AdditionalBeanBuildItem> beans) {
+    public void beans(OutboxBuildTimeConfig buildTimeConfig, BuildProducer<AdditionalBeanBuildItem> beans) {
         if (MONGODB.equals(buildTimeConfig.repository().type())) {
             beans.produce(new AdditionalBeanBuildItem(MongoOutboxRepository.class, MongoOutboxService.class));
         }
@@ -106,7 +106,7 @@ public class QuarkusMongodbBuildSteps {
     public ServiceStartBuildItem initOutboxCollection(MongoOutboxRecorder recorder, BeanContainerBuildItem beanContainer,
                                                       OutboxBuildTimeConfig buildTimeConfig) {
         if (!MONGODB.equals(buildTimeConfig.repository().type())) {
-            return null; // no MongoOutboxRepository bean, see additionalBuildStep
+            return null; // no MongoOutboxRepository bean, see beans()
         }
         recorder.validateConfig(beanContainer.getValue());
         recorder.createCollectionIfNeeded(beanContainer.getValue());
@@ -122,7 +122,10 @@ public class QuarkusMongodbBuildSteps {
      */
     @BuildStep
     @Produce(ServiceStartBuildItem.class)
-    public void validateMongodbConfig() {
+    public void validateMongodbConfig(OutboxBuildTimeConfig buildTimeConfig) {
+        if (!MONGODB.equals(buildTimeConfig.repository().type())) {
+            return; // another storage is selected: its own lease rule applies, not this one
+        }
         Config config = ConfigProvider.getConfig();
 
         Duration leaseDuration = config.getOptionalValue("quarkus.cursus.mongodb.lease-duration", Duration.class)
@@ -130,6 +133,7 @@ public class QuarkusMongodbBuildSteps {
         Duration publishTimeout = config.getOptionalValue("quarkus.cursus.publish.timeout", Duration.class)
                 .orElse(Duration.ofSeconds(10));
 
-        MongoConfigRules.checkLeaseLongerThanPublishTimeout(leaseDuration, publishTimeout);
+        OutboxConfigRules.checkLeaseLongerThanPublishTimeout("quarkus.cursus.mongodb.lease-duration",
+                leaseDuration, publishTimeout);
     }
 }

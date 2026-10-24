@@ -46,7 +46,7 @@ public class QuarkusCoreBuildSteps {
      * a proper extension at all.
      */
     @BuildStep
-    public FeatureBuildItem buildSteps() {
+    public FeatureBuildItem feature() {
         return new FeatureBuildItem("cursus-core");
     }
 
@@ -69,7 +69,7 @@ public class QuarkusCoreBuildSteps {
      * self-invoked.
      */
     @BuildStep
-    public AdditionalBeanBuildItem additionalBuildStep() {
+    public AdditionalBeanBuildItem beans() {
         return new AdditionalBeanBuildItem(OutboxService.class, OutboxMetrics.class, OutboxProcessor.class,
                 OutboxProcessingTransactions.class, OutboxHeadersSerializer.class, OutboxDisabledSkipPredicate.class);
     }
@@ -186,9 +186,9 @@ public class QuarkusCoreBuildSteps {
      * Skips validation entirely when the list is empty: that happens in a deployment-module-only
      * test context with no storage module on the classpath at all (e.g. this module's own
      * {@code InvalidBatchSizeConfigTest}-style tests), where there is nothing to validate against
-     * and nothing will actually activate via {@code @IfBuildProperty} anyway — not a real app
-     * missing a storage module, which would instead fail later at CDI injection of
-     * {@code OutboxRepository} into {@code OutboxService}.
+     * and no storage bean to register anyway — not a real app missing a storage module, which
+     * would instead fail later at CDI injection of {@code OutboxRepository} into
+     * {@code OutboxService}.
      */
     @BuildStep
     @Produce(ServiceStartBuildItem.class)

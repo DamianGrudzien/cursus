@@ -39,12 +39,6 @@ public interface OutboxEventPublisher {
      */
     void publish(OutboxEvent event);
 
-    /**
-     * Returns a human-readable name for this publisher (used in logs).
-     */
-    default String publisherName() {
-        return getClass().getSimpleName();
-    }
 
     /**
      * Publishes the event to the message broker asynchronously. This is the method
@@ -69,9 +63,7 @@ public interface OutboxEventPublisher {
             this.publish(event);
             return CompletableFuture.completedFuture(null);
         } catch (RuntimeException e) {
-            CompletableFuture<Void> failed = new CompletableFuture<>();
-            failed.completeExceptionally(e);
-            return failed;
+            return CompletableFuture.failedFuture(e);
         }
     }
 }

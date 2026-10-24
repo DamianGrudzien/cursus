@@ -2,7 +2,6 @@ package io.github.damiangrudzien.cursus.core.internal;
 
 import io.github.damiangrudzien.cursus.core.config.OutboxConfig;
 import io.github.damiangrudzien.cursus.core.model.OutboxEvent;
-import io.github.damiangrudzien.cursus.core.internal.OutboxMetrics;
 import io.github.damiangrudzien.cursus.core.spi.OutboxRepository;
 import io.github.damiangrudzien.cursus.core.spi.StaleLockRecoverable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -22,7 +21,7 @@ import java.util.List;
  * normal-scoped bean's {@code @Transactional} interceptor only fires on calls that arrive through
  * its CDI client proxy, and a bean invoking its own methods directly (e.g. a private
  * {@code this.claimBatch()}) bypasses that proxy — the annotation would silently do nothing.
- * Routing these two steps through a collaborator that {@code OutboxProcessor} calls via injection
+ * Routing these steps through a collaborator that {@code OutboxProcessor} calls via injection
  * is what makes each one a real, separately-committed transaction instead of accidentally
  * inheriting whatever (if any) transaction the caller happens to be in.
  * <p>

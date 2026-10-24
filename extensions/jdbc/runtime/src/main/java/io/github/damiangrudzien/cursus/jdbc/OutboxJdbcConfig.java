@@ -4,7 +4,6 @@ import io.quarkus.runtime.annotations.ConfigPhase;
 import io.quarkus.runtime.annotations.ConfigRoot;
 import io.smallrye.config.ConfigMapping;
 import io.smallrye.config.WithDefault;
-import io.smallrye.config.WithName;
 
 import java.time.Duration;
 
@@ -23,7 +22,6 @@ public interface OutboxJdbcConfig {
      * Default: {@code true}
      */
     @WithDefault("true")
-    @WithName("auto-create-table")
     boolean autoCreateTable();
 
     /**
@@ -36,6 +34,5 @@ public interface OutboxJdbcConfig {
      * Default: {@code PT30S}
      */
     @WithDefault("PT30S")
-    @WithName("lease-duration")
     Duration leaseDuration();
 }

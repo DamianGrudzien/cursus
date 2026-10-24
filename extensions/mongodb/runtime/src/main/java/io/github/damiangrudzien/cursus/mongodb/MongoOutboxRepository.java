@@ -117,7 +117,11 @@ public class MongoOutboxRepository
     }
 
     private MongoCollection<Document> countersCollection() {
-        return database().getCollection(mongoConfig.collectionName() + "_counters");
+        return database().getCollection(countersCollectionName());
+    }
+
+    private String countersCollectionName() {
+        return mongoConfig.collectionName() + "_counters";
     }
 
     /**
@@ -128,28 +132,14 @@ public class MongoOutboxRepository
     public void createCollectionIfNotExists() {
         MongoDatabase db = database();
         String name = mongoConfig.collectionName();
-        boolean exists = false;
-        for (String existing : db.listCollectionNames()) {
-            if (existing.equals(name)) {
-                exists = true;
-                break;
-            }
-        }
-        if (!exists) {
+        Set<String> existing = db.listCollectionNames().into(new HashSet<>());
+        if (!existing.contains(name)) {
             db.createCollection(name);
         }
         // Created up front: implicitly creating it inside the first publishing transactions
         // makes concurrent ones conflict on the collection's creation itself.
-        String counters = name + "_counters";
-        boolean countersExist = false;
-        for (String existing : db.listCollectionNames()) {
-            if (existing.equals(counters)) {
-                countersExist = true;
-                break;
-            }
-        }
-        if (!countersExist) {
-            db.createCollection(counters);
+        if (!existing.contains(countersCollectionName())) {
+            db.createCollection(countersCollectionName());
         }
         MongoCollection<Document> coll = db.getCollection(name);
         // Covers the claim's pass over the PENDING events (see claimPending): no document fetch.
@@ -289,7 +279,7 @@ public class MongoOutboxRepository
         // Only exclude aggregates with something else PROCESSING right now - a FAILED event's own
         // aggregate naturally has this one FAILED row (that's what's being claimed), and the
         // claim invariant guarantees no other non-terminal row can exist for it at the same time
-        // (see this method's class-level claim algorithm Javadoc).
+        // (see the claim algorithm in the class Javadoc).
         Set<String> blocked = blockedAggregateIds(session, Set.of(OutboxEventStatus.PROCESSING.name()));
 
         List<Document> selected = collection()
@@ -519,12 +509,7 @@ public class MongoOutboxRepository
 
     @Override
     public long recoverStaleLocks() {
-        UpdateResult result = collection().updateMany(
-                Filters.and(Filters.eq("status", OutboxEventStatus.PROCESSING.name()),
-                        Filters.lt("lockedUntil", new Date())),
-                Updates.combine(Updates.set("status", OutboxEventStatus.PENDING.name()),
-                        Updates.set("lockedBy", null), Updates.set("lockedUntil", null)));
-        long recovered = result.getModifiedCount();
+        long recovered = resetLeases(Filters.lt("lockedUntil", new Date()), "Failed to recover stale outbox locks");
         if (recovered > 0) {
             log.warnf("Recovered %s stale-locked outbox event(s) back to PENDING (instanceId=%s).",
                     recovered, instanceId);
@@ -534,12 +519,25 @@ public class MongoOutboxRepository
 
     @Override
     public long releaseStaleLocks() {
-        UpdateResult result = collection().updateMany(
-                Filters.and(Filters.eq("status", OutboxEventStatus.PROCESSING.name()),
-                        Filters.eq("lockedBy", instanceId)),
-                Updates.combine(Updates.set("status", OutboxEventStatus.PENDING.name()),
-                        Updates.set("lockedBy", null), Updates.set("lockedUntil", null)));
-        return result.getModifiedCount();
+        long released = resetLeases(Filters.eq("lockedBy", instanceId), "Failed to release stale outbox locks");
+        if (released > 0) {
+            log.warnf("Released %s locked outbox event(s) back to PENDING (instanceId=%s).",
+                    released, instanceId);
+        }
+        return released;
+    }
+
+    // Resets the PROCESSING events matching leaseFilter back to PENDING, without a lease.
+    private long resetLeases(Bson leaseFilter, String errorMessage) {
+        try {
+            return collection().updateMany(
+                    Filters.and(Filters.eq("status", OutboxEventStatus.PROCESSING.name()), leaseFilter),
+                    Updates.combine(Updates.set("status", OutboxEventStatus.PENDING.name()),
+                            Updates.set("lockedBy", null), Updates.set("lockedUntil", null)))
+                    .getModifiedCount();
+        } catch (RuntimeException e) {
+            throw new OutboxPersistenceException(errorMessage, e);
+        }
     }
 
     private Document toDocument(OutboxEvent event, long seq) {

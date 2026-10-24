@@ -4,7 +4,6 @@ import io.quarkus.runtime.annotations.ConfigPhase;
 import io.quarkus.runtime.annotations.ConfigRoot;
 import io.smallrye.config.ConfigMapping;
 import io.smallrye.config.WithDefault;
-import io.smallrye.config.WithName;
 
 import java.time.Duration;
 
@@ -25,7 +24,6 @@ public interface OutboxMongodbConfig {
      * Default: {@code true}
      */
     @WithDefault("true")
-    @WithName("auto-create-collection")
     boolean autoCreateCollection();
 
     /**
@@ -34,7 +32,6 @@ public interface OutboxMongodbConfig {
      * Default: {@code outbox_events}
      */
     @WithDefault("outbox_events")
-    @WithName("collection-name")
     String collectionName();
 
     /**
@@ -44,6 +41,5 @@ public interface OutboxMongodbConfig {
      * Default: {@code PT30S}
      */
     @WithDefault("PT30S")
-    @WithName("lease-duration")
     Duration leaseDuration();
 }

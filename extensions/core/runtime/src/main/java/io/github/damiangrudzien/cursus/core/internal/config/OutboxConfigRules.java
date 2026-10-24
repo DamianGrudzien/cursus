@@ -134,4 +134,25 @@ public final class OutboxConfigRules {
                     "quarkus.cursus.publish.timeout must be positive, but was: " + publishTimeout);
         }
     }
+
+    /**
+     * For a storage module with leases (JDBC, MongoDB): a claimed event stays PROCESSING for as
+     * long as its cycle's publish phase legitimately runs, which is bounded by
+     * {@code quarkus.cursus.publish.timeout} (the processor's batch deadline). The lease must
+     * outlive that, otherwise stale-lock recovery on another instance could reclaim (and
+     * re-publish) an event while the instance that claimed it is still within its normal publish
+     * timeout — a duplicate delivery, not just a delay.
+     *
+     * @param leaseProperty the module's lease property, e.g. {@code quarkus.cursus.jdbc.lease-duration}
+     */
+    public static void checkLeaseLongerThanPublishTimeout(String leaseProperty, Duration leaseDuration,
+                                                          Duration publishTimeout) {
+        if (leaseDuration.compareTo(publishTimeout) <= 0) {
+            throw new IllegalStateException(
+                    leaseProperty + " (" + leaseDuration + ") must be greater than "
+                            + "quarkus.cursus.publish.timeout (" + publishTimeout + ") — otherwise "
+                            + "stale-lock recovery could reclaim an event's lease while another instance is "
+                            + "still within its normal publish timeout for it, causing a duplicate delivery.");
+        }
+    }
 }

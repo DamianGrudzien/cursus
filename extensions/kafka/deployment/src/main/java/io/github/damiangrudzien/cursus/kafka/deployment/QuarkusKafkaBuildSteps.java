@@ -23,15 +23,17 @@ import org.jboss.logging.Logger;
  */
 public class QuarkusKafkaBuildSteps {
 
-    private static final Logger LOG = Logger.getLogger(QuarkusKafkaBuildSteps.class);
+    private static final Logger log = Logger.getLogger(QuarkusKafkaBuildSteps.class);
+
+    private static final String KAFKA = "kafka";
 
     /**
      * Registers this extension under the feature name {@code "cursus-kafka"} — see
-     * {@code QuarkusCoreBuildSteps.buildSteps()} for why every extension deployment module
+     * {@code QuarkusCoreBuildSteps.feature()} for why every extension deployment module
      * needs to produce one of these.
      */
     @BuildStep
-    public FeatureBuildItem buildSteps() {
+    public FeatureBuildItem feature() {
         return new FeatureBuildItem("cursus-kafka");
     }
 
@@ -41,7 +43,7 @@ public class QuarkusKafkaBuildSteps {
      */
     @BuildStep
     public OutboxPublisherBuildItem publisher() {
-        return new OutboxPublisherBuildItem("kafka");
+        return new OutboxPublisherBuildItem(KAFKA);
     }
 
     /**
@@ -60,8 +62,8 @@ public class QuarkusKafkaBuildSteps {
      * Jandex index isn't part of - so this step is the gate.
      */
     @BuildStep
-    public void additionalBuildStep(OutboxBuildTimeConfig buildTimeConfig, BuildProducer<AdditionalBeanBuildItem> beans) {
-        if ("kafka".equals(buildTimeConfig.publisher().type())) {
+    public void beans(OutboxBuildTimeConfig buildTimeConfig, BuildProducer<AdditionalBeanBuildItem> beans) {
+        if (KAFKA.equals(buildTimeConfig.publisher().type())) {
             beans.produce(new AdditionalBeanBuildItem(KafkaOutboxEventPublisher.class, KafkaProducerFactory.class));
         }
     }
@@ -81,7 +83,10 @@ public class QuarkusKafkaBuildSteps {
      */
     @BuildStep
     @Produce(ServiceStartBuildItem.class)
-    public void validateKafkaConfig() {
+    public void validateKafkaConfig(OutboxBuildTimeConfig buildTimeConfig) {
+        if (!KAFKA.equals(buildTimeConfig.publisher().type())) {
+            return;
+        }
         Config config = ConfigProvider.getConfig();
 
         boolean idempotenceEnabled = config
@@ -92,7 +97,7 @@ public class QuarkusKafkaBuildSteps {
                             "quarkus.cursus.kafka.producer.properties.max.in.flight.requests.per.connection", Integer.class)
                     .orElse(5);
             if (maxInFlight > 1) {
-                LOG.warnf("quarkus.cursus.kafka.producer.enable-idempotence=false without pinning "
+                log.warnf("quarkus.cursus.kafka.producer.enable-idempotence=false without pinning "
                         + "quarkus.cursus.kafka.producer.properties.max.in.flight.requests.per.connection=1: "
                         + "Kafka's default of 5 in-flight requests per connection, combined with retries, "
                         + "can reorder records within a partition on a retry — silently breaking the "

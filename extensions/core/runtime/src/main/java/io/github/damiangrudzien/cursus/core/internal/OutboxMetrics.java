@@ -10,7 +10,6 @@ import io.micrometer.core.instrument.Tags;
 import io.micrometer.core.instrument.Timer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
 
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicLong;
@@ -23,30 +22,39 @@ import java.util.concurrent.atomic.AtomicLong;
  * {@code quarkus-micrometer} extension.
  *
  * <h2>Exposed metrics</h2>
+ * Names and tags follow Micrometer's convention (lower case, dot-separated, units as base units);
+ * each registry renders them its own way, e.g. Prometheus as {@code cursus_events_dead_total} and
+ * {@code event_type}.
  * <pre>
- * cursus.events.published                       — counter, tags: eventType, aggregateType
- * cursus.events.failed                          — counter, tags: eventType, aggregateType
- * cursus.events.dead                            — counter, tags: eventType, aggregateType
- * cursus.events.recovered                       — counter (stale lock recoveries per cycle)
- * cursus.events.released                        — counter (leases released on shutdown)
- * cursus.publish.latency                        — timer, tags: eventType, aggregateType
- *                                                  (createdAt → confirmed publish)
- * cursus.backlog.pending                        — gauge (current PENDING count)
- * cursus.backlog.failed                         — gauge (current FAILED count)
- * cursus.backlog.dead                           — gauge (current DEAD count)
- * cursus.backlog.oldest-pending-age-seconds     — gauge (0 if no PENDING events)
+ * cursus.events.published               — counter, tags: event.type, aggregate.type
+ * cursus.events.failed                  — counter, tags: event.type, aggregate.type
+ * cursus.events.dead                    — counter, tags: event.type, aggregate.type
+ * cursus.events.recovered               — counter (expired leases reset to PENDING)
+ * cursus.events.released                — counter (leases released on shutdown)
+ * cursus.events.chain.released          — counter (chain events reset to PENDING unsent)
+ * cursus.publish.latency                — timer, tags: event.type, aggregate.type
+ *                                          (createdAt → confirmed publish)
+ * cursus.polling.cycle.duration         — timer (one claim-publish-persist cycle)
+ * cursus.polling.drain.iterations       — summary (cycles per scheduled run)
+ * cursus.claim.size                     — summary (events claimed per cycle)
+ * cursus.backlog.pending                — gauge (current PENDING count)
+ * cursus.backlog.failed                 — gauge (current FAILED count)
+ * cursus.backlog.dead                   — gauge (current DEAD count)
+ * cursus.backlog.oldest.pending.age     — gauge, seconds (0 if no PENDING events)
+ * cursus.backlog.blocked.aggregates     — gauge (aggregates held back by a FAILED/DEAD event)
+ * cursus.backlog.blocked.pending        — gauge (PENDING events of those aggregates)
  * </pre>
- * The backlog gauges and the {@code eventType}/{@code aggregateType} tags on every event-scoped
- * meter above are unbounded-cardinality by construction — both come directly from application
- * input ({@link OutboxEvent#getEventType()}/{@link OutboxEvent#getAggregateType()}), not a fixed
- * enum, so an application that puts high-cardinality values there (e.g. an id) will produce a
- * high-cardinality series here. This library does not cap or allow-list tag values.
+ * The {@code event.type}/{@code aggregate.type} tags are unbounded-cardinality by construction —
+ * both come directly from application input ({@link OutboxEvent#getEventType()}/
+ * {@link OutboxEvent#getAggregateType()}), not a fixed enum, so an application that puts
+ * high-cardinality values there (e.g. an id) will produce a high-cardinality series here. This
+ * library does not cap or allow-list tag values.
  *
  * <h2>Prometheus scrape example</h2>
  * <pre>
- * cursus_events_dead_total{eventType="OrderCreated",aggregateType="Order"} 3.0
- * cursus_events_published_total{eventType="OrderCreated",aggregateType="Order"} 1042.0
- * cursus_events_failed_total{eventType="PaymentFailed",aggregateType="Payment"} 7.0
+ * cursus_events_dead_total{event_type="OrderCreated",aggregate_type="Order"} 3.0
+ * cursus_events_published_total{event_type="OrderCreated",aggregate_type="Order"} 1042.0
+ * cursus_events_failed_total{event_type="PaymentFailed",aggregate_type="Payment"} 7.0
  * cursus_events_recovered_total 2.0
  * cursus_backlog_pending 12.0
  * cursus_backlog_oldest_pending_age_seconds 4.0
@@ -64,14 +72,12 @@ import java.util.concurrent.atomic.AtomicLong;
 @ApplicationScoped
 public class OutboxMetrics {
 
-    private static final Logger log = Logger.getLogger(OutboxMetrics.class);
-
     // Metric names
     public static final String METRIC_PUBLISHED  = "cursus.events.published";
     public static final String METRIC_FAILED     = "cursus.events.failed";
     public static final String METRIC_DEAD       = "cursus.events.dead";
     public static final String METRIC_RECOVERED  = "cursus.events.recovered";
-    public static final String METRIC_RELEASED  = "cursus.events.released";
+    public static final String METRIC_RELEASED   = "cursus.events.released";
     public static final String METRIC_PUBLISH_LATENCY = "cursus.publish.latency";
     public static final String METRIC_CYCLE_DURATION = "cursus.polling.cycle.duration";
     public static final String METRIC_CLAIM_SIZE = "cursus.claim.size";
@@ -84,13 +90,13 @@ public class OutboxMetrics {
     public static final String METRIC_BACKLOG_PENDING = "cursus.backlog.pending";
     public static final String METRIC_BACKLOG_FAILED  = "cursus.backlog.failed";
     public static final String METRIC_BACKLOG_DEAD    = "cursus.backlog.dead";
-    public static final String METRIC_BACKLOG_OLDEST_PENDING_AGE_SECONDS = "cursus.backlog.oldest-pending-age-seconds";
-    public static final String METRIC_BACKLOG_BLOCKED_AGGREGATES = "cursus.backlog.blocked-aggregates";
-    public static final String METRIC_BACKLOG_BLOCKED_PENDING = "cursus.backlog.blocked-pending";
+    public static final String METRIC_BACKLOG_OLDEST_PENDING_AGE = "cursus.backlog.oldest.pending.age";
+    public static final String METRIC_BACKLOG_BLOCKED_AGGREGATES = "cursus.backlog.blocked.aggregates";
+    public static final String METRIC_BACKLOG_BLOCKED_PENDING = "cursus.backlog.blocked.pending";
 
     // Tag names
-    public static final String TAG_EVENT_TYPE    = "eventType";
-    public static final String TAG_AGGREGATE_TYPE = "aggregateType";
+    public static final String TAG_EVENT_TYPE     = "event.type";
+    public static final String TAG_AGGREGATE_TYPE = "aggregate.type";
 
     private final MeterRegistry registry;
 
@@ -118,10 +124,11 @@ public class OutboxMetrics {
         Gauge.builder(METRIC_BACKLOG_DEAD, backlogDead, AtomicLong::get)
                 .description("Current number of DEAD outbox events requiring manual intervention")
                 .register(registry);
-        Gauge.builder(METRIC_BACKLOG_OLDEST_PENDING_AGE_SECONDS, oldestPendingAgeSeconds, AtomicLong::get)
-                .description("Age in seconds of the oldest PENDING outbox event, 0 if there are none — "
+        Gauge.builder(METRIC_BACKLOG_OLDEST_PENDING_AGE, oldestPendingAgeSeconds, AtomicLong::get)
+                .description("Age of the oldest PENDING outbox event, 0 if there are none — "
                         + "the earliest signal that the outbox is falling behind, before anything is "
                         + "actually failing")
+                .baseUnit("seconds")
                 .register(registry);
         Gauge.builder(METRIC_BACKLOG_BLOCKED_AGGREGATES, blockedAggregates, AtomicLong::get)
                 .description("Aggregates whose PENDING events wait behind a FAILED (or blocking DEAD) event "
@@ -298,7 +305,7 @@ public class OutboxMetrics {
     public void recordReleased(long count) {
         if (count > 0) {
             Counter.builder(METRIC_RELEASED)
-                    .description("Outbox events released from stale PROCESSING locks")
+                    .description("Outbox events whose leases were released back to PENDING on shutdown")
                     .register(registry)
                     .increment(count);
         }

@@ -40,9 +40,9 @@ public enum OutboxEventStatus {
     /**
      * Set by {@link OutboxEvent#markFailed(String, java.time.Duration)} after an unsuccessful
      * publish attempt. Eligible for another attempt via
-     * {@code OutboxRepository.findFailedEvents(int, int)} once {@code quarkus.cursus.retry.enabled=true}
-     * and {@link OutboxEvent#getNextRetryAt()} has elapsed; otherwise stays {@code FAILED}
-     * indefinitely.
+     * {@code OutboxRepository.findFailedEvents(int, int)} once {@link OutboxEvent#getNextRetryAt()}
+     * has elapsed. With {@code quarkus.cursus.retry.enabled=false} a failed attempt goes straight
+     * to {@code DEAD} instead, so no event waits in {@code FAILED} unnoticed.
      */
     FAILED,
 

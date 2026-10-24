@@ -43,10 +43,6 @@ public class OutboxEventPublisherMock implements OutboxEventPublisher {
         }
     }
 
-    @Override
-    public String publisherName() {
-        return OutboxEventPublisher.super.publisherName();
-    }
 
     @Override
     public CompletableFuture<Void> publishAsync(OutboxEvent event) {

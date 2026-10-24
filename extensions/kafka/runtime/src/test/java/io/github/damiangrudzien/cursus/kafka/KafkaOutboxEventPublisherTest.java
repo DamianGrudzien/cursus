@@ -162,7 +162,7 @@ class KafkaOutboxEventPublisherTest {
     @Test
     void givenHeaderOverrideAllowedWithIllegalTopicName_whenResolvingViaGetProducerRecordPath_thenValidationRejectsIt() {
         // resolveTopic() itself doesn't validate — validateTopicName() is a separate step
-        // getProducerRecord() applies afterward — so a header override can still resolve to an
+        // toProducerRecord() applies afterward — so a header override can still resolve to an
         // illegal topic name; this confirms resolveTopic() alone lets it through, and validation
         // is what's responsible for catching it.
         KafkaOutboxEventPublisher publisher = publisherWith(

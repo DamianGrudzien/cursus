@@ -4,7 +4,6 @@ import io.quarkus.runtime.annotations.ConfigPhase;
 import io.quarkus.runtime.annotations.ConfigRoot;
 import io.smallrye.config.ConfigMapping;
 import io.smallrye.config.WithDefault;
-import io.smallrye.config.WithName;
 
 import java.time.Duration;
 import java.util.Map;
@@ -33,7 +32,6 @@ public interface OutboxKafkaConfig {
      * converter treats an empty value as absent, so a required {@code String} property
      * with {@code @WithDefault("")} fails eager {@code @ConfigMapping} validation.
      */
-    @WithName("topic-prefix")
     Optional<String> topicPrefix();
 
     /**
@@ -44,7 +42,6 @@ public interface OutboxKafkaConfig {
      * Default: {@code false}
      */
     @WithDefault("false")
-    @WithName("use-aggregate-type-as-topic-prefix")
     boolean useAggregateTypeAsTopicPrefix();
 
     /**
@@ -61,7 +58,6 @@ public interface OutboxKafkaConfig {
      * Default: {@code false}
      */
     @WithDefault("false")
-    @WithName("allow-topic-override-header")
     boolean allowTopicOverrideHeader();
 
     /**
@@ -78,7 +74,6 @@ public interface OutboxKafkaConfig {
          * Default: {@code ${kafka.bootstrap.servers:localhost:9092}}
          */
         @WithDefault("${kafka.bootstrap.servers:localhost:9092}")
-        @WithName("bootstrap-servers")
         String bootstrapServers();
 
         /**
@@ -96,7 +91,6 @@ public interface OutboxKafkaConfig {
          * event then goes {@code FAILED} and waits for the next backoff-scheduled retry cycle
          * instead of the producer itself riding out the blip within its send window.
          */
-        @WithName("retries")
         Optional<Integer> retries();
 
         /**
@@ -114,13 +108,11 @@ public interface OutboxKafkaConfig {
          * Default: {@code true}
          */
         @WithDefault("true")
-        @WithName("enable-idempotence")
         boolean enableIdempotence();
 
         /**
          * Optional Kafka producer {@code client.id}. Unset by default.
          */
-        @WithName("client-id")
         Optional<String> clientId();
 
         /**
@@ -129,7 +121,6 @@ public interface OutboxKafkaConfig {
          * Default: {@code PT30S}
          */
         @WithDefault("PT30S")
-        @WithName("close-timeout")
         Duration closeTimeout();
 
         /**

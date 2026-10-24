@@ -4,6 +4,7 @@ import io.github.damiangrudzien.cursus.core.config.OutboxConfig;
 import io.github.damiangrudzien.cursus.kafka.KafkaOutboxEventPublisher;
 import io.github.damiangrudzien.cursus.kafka.OutboxKafkaConfig;
 import io.quarkus.arc.properties.IfBuildProperty;
+import io.smallrye.common.annotation.Identifier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Disposes;
 import jakarta.enterprise.inject.Produces;
@@ -43,6 +44,9 @@ public class KafkaProducerFactory {
 
     private static final Logger log = Logger.getLogger(KafkaProducerFactory.class);
 
+    /** The {@code @Identifier} of the outbox's own producer bean. */
+    public static final String PRODUCER = "cursus-outbox";
+
     private final OutboxKafkaConfig.Producer config;
     private final Duration publishTimeout;
 
@@ -56,11 +60,16 @@ public class KafkaProducerFactory {
      * Produces the singleton {@link KafkaProducer} bean injected into
      * {@link KafkaOutboxEventPublisher}, configured from {@code quarkus.cursus.kafka.producer.*} with
      * a {@link StringSerializer} for both key and value.
+     * <p>
+     * Qualified with {@code @Identifier(PRODUCER)}: an unqualified {@code KafkaProducer<String,
+     * String>} bean would land in the application's own container, and an application producing
+     * one of its own would then fail with an ambiguous dependency - or get this one injected.
      *
      * @return a ready-to-use {@link KafkaProducer}, shared for the lifetime of the application
      */
     @Produces
     @Singleton
+    @Identifier(PRODUCER)
     public KafkaProducer<String, String> kafkaProducer() {
         Properties props = new Properties();
         props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, config.bootstrapServers());
@@ -98,19 +107,15 @@ public class KafkaProducerFactory {
      * <p>
      * Without this, records still sitting in the producer's accumulator (the outbox uses
      * {@code linger.ms}, so there is almost always a buffer) are lost on a graceful shutdown.
-     * {@code flush()} blocks until every buffered record has been acknowledged or has failed;
-     * {@code close(Duration)} then bounds how long shutdown may hang if the broker is
-     * unreachable — anything still pending after the timeout is aborted.
+     * {@code close(Duration)} sends them and waits for their acks, bounded by
+     * {@code quarkus.cursus.kafka.producer.close-timeout} — anything still pending after it is
+     * aborted. No {@code flush()} first: it has no timeout of its own and, with the broker
+     * unreachable, would hold shutdown until {@code delivery.timeout.ms} (2 minutes by default).
      */
-    void closeProducer(@Disposes KafkaProducer<String, String> producer) {
+    void closeProducer(@Disposes @Identifier(PRODUCER) KafkaProducer<String, String> producer) {
         Duration closeTimeout = config.closeTimeout();
-        log.infof("Closing outbox Kafka producer (flushing buffered records, timeout=%s)...",
+        log.infof("Closing outbox Kafka producer (sending buffered records, timeout=%s)...",
                 closeTimeout);
-        try {
-            producer.flush();
-        } catch (Exception e) {
-            log.warnf(e, "Failed to flush outbox Kafka producer during shutdown: %s", e.getMessage());
-        }
         try {
             producer.close(closeTimeout);
             log.info("Outbox Kafka producer closed.");

@@ -4,7 +4,6 @@ import io.github.damiangrudzien.cursus.core.config.OutboxConfig;
 import io.github.damiangrudzien.cursus.core.model.OutboxEvent;
 import io.github.damiangrudzien.cursus.core.model.OutboxEventStatus;
 import io.github.damiangrudzien.cursus.core.monitoring.OutboxDeadEvent;
-import io.github.damiangrudzien.cursus.core.internal.OutboxMetrics;
 import io.github.damiangrudzien.cursus.core.spi.OutboxEventPublisher;
 import io.github.damiangrudzien.cursus.core.spi.OutboxPayloadTransformer;
 import io.github.damiangrudzien.cursus.core.spi.OutboxPersistenceException;
@@ -20,7 +19,7 @@ import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
-import org.slf4j.MDC;
+import org.jboss.logging.MDC;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -34,6 +33,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.IntSupplier;
 
 /**
  * Storage- and broker-agnostic orchestrator for the outbox pattern: the only place in this
@@ -237,7 +237,7 @@ public class OutboxProcessor {
             // Lost a race with a concurrent claim (e.g. a deadlock on MySQL/MariaDB): rolled back,
             // nothing claimed - the next cycle simply tries again.
             log.warnf("Outbox claim conflicted with a concurrent transaction and was rolled back; "
-                    + "trying again next cycle (%s)", e.getCause() != null ? e.getCause().getMessage() : e.getMessage());
+                    + "trying again next cycle (%s)", rootMessage(e));
             return CycleResult.EMPTY;
         }
 
@@ -377,9 +377,9 @@ public class OutboxProcessor {
      * on failure it is marked FAILED/DEAD and persisted right away, in its own transaction, by
      * {@link #handlePublishFailure}.
      * <p>
-     * Any {@link RuntimeException} escaping the failure path (e.g. an overflow in
-     * {@code markFailed}'s backoff math, a broken {@code MeterRegistry}, a bug in a custom
-     * publisher/repository, or {@code persist} itself failing) is deliberately caught and logged
+     * Any {@link RuntimeException} escaping the failure path (e.g. a broken
+     * {@code MeterRegistry}, a bug in a custom publisher/repository, or {@code persist} itself
+     * failing) is deliberately caught and logged
      * rather than left to propagate: it can only roll back this one event's own short
      * transaction, never another event's status, so there is nothing left here for the exception
      * to protect by propagating further. An {@link Error} is intentionally left to propagate,
@@ -408,10 +408,10 @@ public class OutboxProcessor {
                 // claimed until its lease expires, then it is recovered and retried.
                 log.warnf("Could not record the outcome of outbox event %s (conflict with a concurrent "
                         + "transaction, rolled back); it is retried once its lease expires (%s)", event.getId(),
-                        persistence.getCause() != null ? persistence.getCause().getMessage() : persistence.getMessage());
+                        rootMessage(persistence));
             } else {
-                log.errorf(unexpected, "Unexpected error while finalizing outbox event; skipping it for this " +
-                                "cycle: id=%s, type=%s, aggregateId=%s",
+                log.errorf(unexpected, "Unexpected error while finalizing outbox event; skipping it for this "
+                                + "cycle: id=%s, type=%s, aggregateId=%s",
                         event.getId(), event.getEventType(), event.getAggregateId());
             }
         }
@@ -440,8 +440,8 @@ public class OutboxProcessor {
             outcomes.forEach(this::recordPersisted);
             return true;
         } catch (RuntimeException batchFailure) {
-            log.warnf(batchFailure, "Persisting %s outbox event outcome(s) in one transaction failed; " +
-                    "falling back to one transaction per event.", outcomes.size());
+            log.warnf(batchFailure, "Persisting %s outbox event outcome(s) in one transaction failed; "
+                    + "falling back to one transaction per event.", outcomes.size());
         }
 
         for (OutboxEvent event : outcomes) {
@@ -449,8 +449,8 @@ public class OutboxProcessor {
                 transactions.persist(event);
                 recordPersisted(event);
             } catch (RuntimeException unexpected) {
-                log.errorf(unexpected, "Failed to persist %s status of outbox event; it stays PROCESSING " +
-                                "until its lease expires: id=%s, type=%s, aggregateId=%s",
+                log.errorf(unexpected, "Failed to persist %s status of outbox event; it stays PROCESSING "
+                                + "until its lease expires: id=%s, type=%s, aggregateId=%s",
                         event.getStatus(), event.getId(), event.getEventType(), event.getAggregateId());
             }
         }
@@ -469,6 +469,11 @@ public class OutboxProcessor {
                 Duration.between(event.getCreatedAt(), Instant.now()));
         log.debugf("Outbox event published: id=%s, type=%s, aggregateId=%s",
                 event.getId(), event.getEventType(), event.getAggregateId());
+    }
+
+    // The database's own message for a wrapped driver exception, for one-line WARNs.
+    private static String rootMessage(OutboxPersistenceException e) {
+        return e.getCause() != null ? e.getCause().getMessage() : e.getMessage();
     }
 
     /** Outcome of one {@link #runCycle()}: events claimed, and whether draining may continue. */
@@ -522,26 +527,26 @@ public class OutboxProcessor {
         if (!config.cleanup().enabled()) return;
 
         int batchSize = config.cleanup().batchSize();
-
-        int totalPublished = 0;
-        int deletedInBatch;
-        do {
-            deletedInBatch = transactions.deletePublishedBatch(config.cleanup().retention(), batchSize);
-            totalPublished += deletedInBatch;
-        } while (deletedInBatch == batchSize);
-        log.infof("Outbox cleanup: deleted %s published event(s) older than %s.",
-                totalPublished, config.cleanup().retention());
+        Duration retention = config.cleanup().retention();
+        int published = deleteInBatches(() -> transactions.deletePublishedBatch(retention, batchSize), batchSize);
+        log.infof("Outbox cleanup: deleted %s published event(s) older than %s.", published, retention);
 
         if (config.cleanup().deadEnabled()) {
-            int totalDead = 0;
-            int deletedDeadInBatch;
-            do {
-                deletedDeadInBatch = transactions.deleteDeadBatch(config.cleanup().deadRetention(), batchSize);
-                totalDead += deletedDeadInBatch;
-            } while (deletedDeadInBatch == batchSize);
-            log.infof("Outbox cleanup: deleted %s dead event(s) older than %s.",
-                    totalDead, config.cleanup().deadRetention());
+            Duration deadRetention = config.cleanup().deadRetention();
+            int dead = deleteInBatches(() -> transactions.deleteDeadBatch(deadRetention, batchSize), batchSize);
+            log.infof("Outbox cleanup: deleted %s dead event(s) older than %s.", dead, deadRetention);
         }
+    }
+
+    // Repeats one batch delete (its own transaction) until a batch comes back short.
+    private static int deleteInBatches(IntSupplier deleteBatch, int batchSize) {
+        int total = 0;
+        int deleted;
+        do {
+            deleted = deleteBatch.getAsInt();
+            total += deleted;
+        } while (deleted == batchSize);
+        return total;
     }
 
     /**
