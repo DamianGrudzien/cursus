@@ -58,4 +58,4 @@ jobs:
           cache: 'maven'
 
       - name: Native build and packaged end-to-end test
-        run: mvn -B verify -Dnative -pl cursus-integration-tests,cursus-mongodb-integration-tests,cursus-rabbitmq-integration-tests -am
+        run: mvn -B verify -Dnative -pl :cursus-integration-tests,:cursus-mongodb-integration-tests,:cursus-rabbitmq-integration-tests -am

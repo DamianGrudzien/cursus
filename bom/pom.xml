@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Cursus BOM: import it and leave the versions out of the cursus-* dependencies.
+
+        <dependencyManagement>
+            <dependencies>
+                <dependency>
+                    <groupId>io.github.damiangrudzien</groupId>
+                    <artifactId>cursus-bom</artifactId>
+                    <version>1.0.0</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                </dependency>
+            </dependencies>
+        </dependencyManagement>
+
+    Deliberately not a child of cursus-parent: an imported BOM brings its whole effective
+    dependencyManagement, and the parent's (the Quarkus BOM import, amqp-client) would leak into the
+    application. Hence the Central metadata and the release profile repeated here; keep them in
+    sync with the root pom.xml. The version is set together with the rest by
+    mvn versions:set -DnewVersion=... -DprocessAllModules.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>io.github.damiangrudzien</groupId>
+    <artifactId>cursus-bom</artifactId>
+    <version>1.0.0-SNAPSHOT</version>
+    <packaging>pom</packaging>
+
+    <name>Cursus - BOM</name>
+    <description>Bill of materials of Cursus, a transactional outbox for Quarkus: the versions of every cursus-* artifact.</description>
+    <url>https://github.com/DamianGrudzien/cursus</url>
+    <inceptionYear>2026</inceptionYear>
+
+    <licenses>
+        <license>
+            <name>MIT License</name>
+            <url>https://opensource.org/licenses/MIT</url>
+            <distribution>repo</distribution>
+        </license>
+    </licenses>
+
+    <developers>
+        <developer>
+            <id>DamianGrudzien</id>
+            <name>Damian Grudzień</name>
+            <url>https://github.com/DamianGrudzien</url>
+        </developer>
+    </developers>
+
+    <scm>
+        <connection>scm:git:https://github.com/DamianGrudzien/cursus.git</connection>
+        <developerConnection>scm:git:git@github.com:DamianGrudzien/cursus.git</developerConnection>
+        <url>https://github.com/DamianGrudzien/cursus</url>
+        <tag>HEAD</tag>
+    </scm>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>io.github.damiangrudzien</groupId>
+                <artifactId>cursus-core</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.damiangrudzien</groupId>
+                <artifactId>cursus-core-deployment</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.damiangrudzien</groupId>
+                <artifactId>cursus-jdbc</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.damiangrudzien</groupId>
+                <artifactId>cursus-jdbc-deployment</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.damiangrudzien</groupId>
+                <artifactId>cursus-mongodb</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.damiangrudzien</groupId>
+                <artifactId>cursus-mongodb-deployment</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.damiangrudzien</groupId>
+                <artifactId>cursus-kafka</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.damiangrudzien</groupId>
+                <artifactId>cursus-kafka-deployment</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.damiangrudzien</groupId>
+                <artifactId>cursus-rabbitmq</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.damiangrudzien</groupId>
+                <artifactId>cursus-rabbitmq-deployment</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <profiles>
+        <profile>
+            <id>release</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-gpg-plugin</artifactId>
+                        <version>3.2.8</version>
+                        <executions>
+                            <execution>
+                                <id>sign-artifacts</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>sign</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.sonatype.central</groupId>
+                        <artifactId>central-publishing-maven-plugin</artifactId>
+                        <version>0.11.0</version>
+                        <extensions>true</extensions>
+                        <configuration>
+                            <publishingServerId>central</publishingServerId>
+                            <autoPublish>false</autoPublish>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
+</project>

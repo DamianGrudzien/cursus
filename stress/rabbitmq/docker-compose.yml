@@ -1,0 +1,85 @@
+# Three replicas of the PostgreSQL stress app publishing to one RabbitMQ broker. app-1 also runs
+# the verifier (exactly one replica must). The verifier's database and Prometheus come from
+# stress/core/docker-compose.common.yml.
+#
+#   ../core/scripts/stress.sh up     # build + start everything (with STORAGE=rabbitmq)
+#   ../core/scripts/stress.sh all    # run every scenario, print the verdicts
+
+include:
+  - ../core/docker-compose.common.yml
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: ../core/src/main/docker/Dockerfile.jvm
+  image: cursus-stress-rabbitmq:latest
+  depends_on:
+    postgres:
+      condition: service_healthy
+    verifier-db:
+      condition: service_healthy
+    rabbitmq:
+      condition: service_healthy
+  environment: &app-env
+    DB_URL: jdbc:postgresql://postgres:5432/outbox
+    VERIFIER_DB_URL: jdbc:postgresql://verifier-db:5432/verifier
+    RABBITMQ_URI: amqp://guest:guest@rabbitmq:5672/%2F
+    VERIFIER_ENABLED: "false"
+    DB_POOL_MAX_SIZE: "40"
+    # Overridable per run: DRAIN=PT0S disables the drain loop, MAX_EVENTS_PER_AGGREGATE sets
+    # quarkus.cursus.ordering.max-events-per-aggregate (chain length).
+    QUARKUS_CURSUS_POLLING_DRAIN_MAX_DURATION: ${DRAIN:-PT5S}
+    QUARKUS_CURSUS_ORDERING_MAX_EVENTS_PER_AGGREGATE: ${MAX_EVENTS_PER_AGGREGATE:-20}
+  restart: "no"
+  healthcheck:
+    test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/localhost/8080 && printf \"GET /q/health/ready HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q UP <&3'"]
+    interval: 5s
+    timeout: 3s
+    retries: 30
+  deploy:
+    resources:
+      limits:
+        cpus: "2"
+        memory: 1g
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: outbox
+      POSTGRES_USER: outbox
+      POSTGRES_PASSWORD: outbox
+    command: ["postgres", "-c", "max_connections=300", "-c", "shared_buffers=256MB"]
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U outbox -d outbox"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  rabbitmq:
+    image: rabbitmq:4.1-management
+    ports: ["5672:5672", "15672:15672"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  app-1:
+    <<: *app
+    hostname: app-1
+    environment:
+      <<: *app-env
+      VERIFIER_ENABLED: "true"
+    ports: ["8081:8080"]
+
+  app-2:
+    <<: *app
+    hostname: app-2
+    ports: ["8082:8080"]
+
+  app-3:
+    <<: *app
+    hostname: app-3
+    ports: ["8083:8080"]

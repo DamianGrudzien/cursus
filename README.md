@@ -75,6 +75,22 @@ This example uses PostgreSQL with Hibernate ORM and Kafka.
 </dependency>
 ```
 
+Or import the BOM once and leave the versions out of every `cursus-*` dependency:
+
+```xml
+<dependencyManagement>
+    <dependencies>
+        <dependency>
+            <groupId>io.github.damiangrudzien</groupId>
+            <artifactId>cursus-bom</artifactId>
+            <version>1.0.0</version>
+            <type>pom</type>
+            <scope>import</scope>
+        </dependency>
+    </dependencies>
+</dependencyManagement>
+```
+
 Declare them **after** your other HTTP-capable extensions (`quarkus-rest`, `quarkus-smallrye-health`,
 `quarkus-micrometer-registry-prometheus`, …). Declared before them, the whole Dev UI
 (`/q/dev-ui`) answers 404 in `quarkus dev` — every extension's card, not only this one. This is a
@@ -575,7 +591,10 @@ mvn install
 ```
 
 The build needs JDK 17 or newer (a full JDK, not a JRE) and Docker for the Testcontainers-based
-tests; `mvn install -DskipTests` skips them.
+tests; `mvn install -DskipTests` skips them. The extensions live in `extensions/<name>/runtime`
+and `extensions/<name>/deployment`, the end-to-end tests in `integration-tests/`, the load and
+chaos tests in `stress/` (see `stress/core/README.md`); `mvn -pl :cursus-core test` builds one
+module by its artifactId.
 
 ## License
 

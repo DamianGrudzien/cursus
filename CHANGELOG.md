@@ -55,6 +55,7 @@ First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
   - `mandatory` by default: an unroutable message fails its attempt instead of being dropped.
   - Reconnects on the next publish, bounded by `publish.timeout`; fails fast while the broker
     blocks the connection.
+- `cursus-bom`: import it once and leave the versions out of the `cursus-*` dependencies.
 - `quarkus.cursus.publisher.type` (build time, default `kafka`) selects the publisher when more
   than one publisher module is on the classpath.
 - Native image support for the JDBC + Kafka, MongoDB + Kafka and JDBC + RabbitMQ setups, tested

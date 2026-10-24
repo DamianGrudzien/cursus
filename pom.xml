@@ -13,7 +13,7 @@
     <packaging>pom</packaging>
 
     <name>Cursus - Parent</name>
-    <description>Cursus - transactional outbox for Quarkus: JDBC or MongoDB storage, Kafka publishing</description>
+    <description>Cursus - transactional outbox for Quarkus: JDBC or MongoDB storage, Kafka or RabbitMQ publishing</description>
     <url>https://github.com/DamianGrudzien/cursus</url>
     <inceptionYear>2026</inceptionYear>
 
@@ -48,31 +48,34 @@
     </issueManagement>
 
     <modules>
-        <module>cursus-core</module>
-        <module>cursus-jdbc</module>
-        <module>cursus-kafka</module>
-        <module>cursus-mongodb</module>
-        <module>cursus-rabbitmq</module>
-        <module>cursus-core-deployment</module>
-        <module>cursus-jdbc-deployment</module>
-        <module>cursus-kafka-deployment</module>
-        <module>cursus-mongodb-deployment</module>
-        <module>cursus-rabbitmq-deployment</module>
-        <module>cursus-integration-tests</module>
-        <module>cursus-mongodb-integration-tests</module>
-        <module>cursus-rabbitmq-integration-tests</module>
-        <module>cursus-mysql-it</module>
-        <module>cursus-mariadb-it</module>
-        <module>cursus-stress-core</module>
-        <module>cursus-stress-jdbc</module>
-        <module>cursus-stress-mongodb</module>
-        <module>cursus-stress-mysql</module>
-        <module>cursus-stress-mariadb</module>
-        <module>cursus-stress-rabbitmq</module>
+        <!-- Published: the BOM and the five extensions, runtime + deployment each. -->
+        <module>bom</module>
+        <module>extensions/core/runtime</module>
+        <module>extensions/core/deployment</module>
+        <module>extensions/jdbc/runtime</module>
+        <module>extensions/jdbc/deployment</module>
+        <module>extensions/mongodb/runtime</module>
+        <module>extensions/mongodb/deployment</module>
+        <module>extensions/kafka/runtime</module>
+        <module>extensions/kafka/deployment</module>
+        <module>extensions/rabbitmq/runtime</module>
+        <module>extensions/rabbitmq/deployment</module>
+        <!-- Not published: integration tests and stress apps. -->
+        <module>integration-tests/jdbc-kafka</module>
+        <module>integration-tests/mongodb-kafka</module>
+        <module>integration-tests/jdbc-rabbitmq</module>
+        <module>integration-tests/mysql</module>
+        <module>integration-tests/mariadb</module>
+        <module>stress/core</module>
+        <module>stress/jdbc</module>
+        <module>stress/mysql</module>
+        <module>stress/mariadb</module>
+        <module>stress/mongodb</module>
+        <module>stress/rabbitmq</module>
     </modules>
     <!--
-        Published to Maven Central (mvn deploy -Prelease): this parent plus the five extensions -
-        cursus-core, -jdbc, -mongodb, -kafka, -rabbitmq - and their -deployment modules. The test
+        Published to Maven Central (mvn deploy -Prelease): this parent, cursus-bom and the five
+        extensions - cursus-core, -jdbc, -mongodb, -kafka, -rabbitmq - and their -deployment modules. The test
         modules (*-integration-tests, *-it, stress-*) set maven.deploy.skip and are never
         published.
     -->
