@@ -16,7 +16,8 @@ First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
     (`@Transactional(MANDATORY)`), so the event and the business data commit or roll back together.
   - A scheduled processor claims events, publishes them with no transaction open, and keeps
     draining while there is a backlog (`polling.drain-max-duration`). Events of one aggregate are
-    delivered in insertion order, across instances.
+    delivered in order across instances (JDBC: given serialized writes per aggregate; MongoDB: by
+    construction).
   - Several consecutive events of one aggregate can be claimed in one cycle
     (`ordering.max-events-per-aggregate`). They are published strictly one after another.
   - Retries with exponential backoff, capped at `retry.max-delay`. After `retry.max-attempts`

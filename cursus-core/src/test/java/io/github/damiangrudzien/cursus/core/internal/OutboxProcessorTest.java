@@ -102,6 +102,29 @@ class OutboxProcessorTest {
         assertThat(counter(OutboxMetrics.METRIC_FAILED)).isEqualTo(1.0);
     }
 
+    /**
+     * Published without its headers, the event could go to another topic (no _outbox_topic) and
+     * reach consumers without the headers they rely on - it fails instead, and is retried.
+     */
+    @Test
+    void givenEventWhoseStoredHeadersAreUnreadable_whenProcessing_thenItFailsWithoutBeingPublished() {
+        repository.save(OutboxEvent.builder()
+                .id("A")
+                .eventType("OrderCreated")
+                .aggregateType("Order")
+                .aggregateId("order-1")
+                .payload("{}")
+                .headers(Map.of(OutboxHeadersSerializer.UNREADABLE_HEADERS, "true"))
+                .build());
+
+        newProcessor().processOutbox();
+
+        assertThat(publisher.getPublishAttempts()).isEmpty();
+        OutboxEvent updated = repository.get("A");
+        assertThat(updated.getStatus()).isEqualTo(OutboxEventStatus.FAILED);
+        assertThat(updated.getLastError()).contains("not a valid JSON object");
+    }
+
     @Test
     void givenPendingEvent_whenPublisherFailsAsynchronously_thenRetryCountIncrementsExactlyOnce() {
         repository.save(OutboxRepositoryMock.pendingEvent("A"));

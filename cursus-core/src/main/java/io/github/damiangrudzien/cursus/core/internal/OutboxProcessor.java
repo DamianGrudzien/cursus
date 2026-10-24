@@ -7,6 +7,7 @@ import io.github.damiangrudzien.cursus.core.monitoring.OutboxDeadEvent;
 import io.github.damiangrudzien.cursus.core.internal.OutboxMetrics;
 import io.github.damiangrudzien.cursus.core.spi.OutboxEventPublisher;
 import io.github.damiangrudzien.cursus.core.spi.OutboxPayloadTransformer;
+import io.github.damiangrudzien.cursus.core.spi.OutboxPublishException;
 import io.github.damiangrudzien.cursus.core.spi.OutboxRepository;
 import io.github.damiangrudzien.cursus.core.spi.OutboxStatsProvider;
 import io.github.damiangrudzien.cursus.core.spi.StaleLockRecoverable;
@@ -555,6 +556,11 @@ public class OutboxProcessor {
      * publisher that fails synchronously instead of returning an already-failed future.
      */
     private CompletableFuture<Void> processAsyncEvent(OutboxEvent event) {
+        if (event.getHeaders().containsKey(OutboxHeadersSerializer.UNREADABLE_HEADERS)) {
+            return CompletableFuture.failedFuture(new OutboxPublishException("Stored headers of outbox event "
+                    + event.getId() + " are not a valid JSON object; not published without them (fix the "
+                    + "headers column and it is published on its next retry)"));
+        }
         try {
             log.debugf("Publishing async outbox event: id=%s, type=%s, aggregateId=%s",
                     event.getId(), event.getEventType(), event.getAggregateId());

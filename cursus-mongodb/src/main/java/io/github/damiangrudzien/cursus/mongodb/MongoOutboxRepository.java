@@ -152,7 +152,8 @@ public class MongoOutboxRepository
             db.createCollection(counters);
         }
         MongoCollection<Document> coll = db.getCollection(name);
-        coll.createIndex(Indexes.ascending("status", "aggregateId", "seq"));
+        // Covers the claim's pass over the PENDING events (see claimPending): no document fetch.
+        coll.createIndex(Indexes.ascending("status", "aggregateId", "seq", "createdAt", "_id"));
         coll.createIndex(Indexes.ascending("aggregateId", "status"));
         coll.createIndex(Indexes.ascending("status", "nextRetryAt"));
         coll.createIndex(Indexes.ascending("status", "publishedAt"));
@@ -225,18 +226,32 @@ public class MongoOutboxRepository
                 : Set.of(OutboxEventStatus.PROCESSING.name(), OutboxEventStatus.FAILED.name());
         Set<String> blocked = blockedAggregateIds(session, blockingStatuses);
 
-        // Only the fields the selection needs: full documents (payloads) are loaded afterwards,
-        // for the claimed events alone, not for the whole PENDING backlog on every claim.
+        // One pass over the PENDING events of the unblocked aggregates, covered by the
+        // (status, aggregateId, seq, createdAt, _id) index - no document is fetched. The server
+        // groups them by aggregate (in seq order: the head and up to maxEventsPerAggregate of its
+        // chain), orders the aggregates by their head's createdAt and returns only the first
+        // batchSize of them: before, every claim shipped a group for every aggregate of the backlog
+        // to the application and fetched every PENDING document, so a claim's cost grew with the
+        // backlog (22 ms to 400 ms over a stress run) - and with the claim conflicts between
+        // instances (no SKIP LOCKED here, see the class Javadoc) it was paid several times over.
+        int chainLength = Math.max(maxEventsPerAggregate, 1);
         List<List<Document>> chains = new ArrayList<>();
         collection().aggregate(session, List.of(
                         Aggregates.match(Filters.and(
                                 Filters.eq("status", OutboxEventStatus.PENDING.name()),
                                 Filters.nin("aggregateId", blocked))),
                         Aggregates.sort(Sorts.ascending("aggregateId", "seq")),
-                        Aggregates.project(Projections.include("_id", "aggregateId", "seq", "createdAt")),
-                        Aggregates.group("$aggregateId", Accumulators.push("docs", "$$ROOT"))))
+                        Aggregates.group("$aggregateId",
+                                Accumulators.first("headCreatedAt", "$createdAt"),
+                                Accumulators.first("headId", "$_id"),
+                                Accumulators.push("chain", new Document("_id", "$_id").append("seq", "$seq"))),
+                        Aggregates.sort(Sorts.ascending("headCreatedAt", "headId")),
+                        Aggregates.limit(batchSize),
+                        Aggregates.project(Projections.fields(
+                                Projections.include("headCreatedAt"),
+                                Projections.computed("chain", new Document("$slice", List.of("$chain", chainLength)))))))
                 .forEach(group -> {
-                    List<Document> docs = new ArrayList<>(group.getList("docs", Document.class));
+                    List<Document> docs = new ArrayList<>(group.getList("chain", Document.class));
                     docs.sort(Comparator.comparingLong(doc -> doc.getLong("seq")));
                     chains.add(docs);
                 });
@@ -245,18 +260,14 @@ public class MongoOutboxRepository
         }
 
         // Same selection as JdbcOutboxRepository.findPendingEvents(int, int): heads first, oldest
-        // createdAt first (seq is per aggregate, so it can't order across aggregates), up to
-        // batchSize, so a few hot aggregates can't crowd out cold ones; then each head's
-        // following events while capacity remains. Always a prefix of an aggregate's events.
-        chains.sort(Comparator.<List<Document>, Date>comparing(chain -> chain.get(0).getDate("createdAt"),
-                        Comparator.nullsFirst(Comparator.naturalOrder()))
-                .thenComparing(chain -> chain.get(0).getString("_id")));
-        List<List<Document>> served = chains.subList(0, Math.min(batchSize, chains.size()));
-        int capacity = batchSize - served.size();
-        int maxTail = Math.max(maxEventsPerAggregate, 1) - 1;
+        // createdAt first (seq is per aggregate, so it can't order across aggregates - the
+        // pipeline above already ordered the chains so), up to batchSize, so a few hot aggregates
+        // can't crowd out cold ones; then each head's following events while capacity remains.
+        // Always a prefix of an aggregate's events.
+        int capacity = batchSize - chains.size();
         List<String> selected = new ArrayList<>();
-        for (List<Document> chain : served) {
-            int tail = Math.min(Math.min(maxTail, chain.size() - 1), capacity);
+        for (List<Document> chain : chains) {
+            int tail = Math.min(Math.min(chainLength - 1, chain.size() - 1), capacity);
             capacity -= tail;
             chain.subList(0, 1 + tail).forEach(doc -> selected.add(doc.getString("_id")));
         }

@@ -233,6 +233,10 @@ but before the event was marked `PUBLISHED`, its lease expires and the event is 
 aggregate (see [Ordering](#ordering)). Exactly-once would require Kafka transactions on the producer
 and `read_committed` on every consumer; Cursus deliberately doesn't do that.
 
+A recovered lease doesn't count as a failed attempt, so an event that crashes the instance
+publishing it (a payload too large for its memory, say) is retried without end instead of going
+`DEAD` — a steadily rising `cursus.events.recovered` is the sign.
+
 Every record carries these headers, plus all headers of the `OutboxEvent`:
 
 | Header | Value |
@@ -269,14 +273,21 @@ Naturally idempotent handlers (upserts, "set status to X") need no table.
 
 ### Ordering
 
-The events of one `aggregateId` are delivered in the order they were **inserted** — across
-instances, topics and retries. A `FAILED` event holds back the later events of its aggregate until
-it is published; with `quarkus.cursus.ordering.dead-blocks-aggregate=true` (the default) a `DEAD`
-one does too, until it is requeued.
+The events of one `aggregateId` are delivered in order — across instances, topics and retries —
+as long as the transactions publishing them for that aggregate don't run concurrently. A `FAILED`
+event holds back the later events of its aggregate until it is published; with
+`quarkus.cursus.ordering.dead-blocks-aggregate=true` (the default) a `DEAD` one does too, until it
+is requeued.
 
 - The order is a database-assigned sequence, never your clock.
-- Insertion order equals your intended order only if you serialize writes per aggregate, e.g. by
-  locking the aggregate row (`PESSIMISTIC_WRITE`) in the transaction that publishes the event.
+- **JDBC:** the sequence is assigned when the row is inserted, not when it commits. Two concurrent
+  transactions publishing for the same aggregate can commit in the opposite order of their
+  numbers; the event committed first is then claimed and delivered first, whatever order you
+  meant. Serialize the writes of an aggregate — e.g. lock its row (`PESSIMISTIC_WRITE`) in the
+  transaction that publishes the event — and the delivery order is your order.
+- **MongoDB:** serialized by construction: the aggregate's sequence counter is written in the
+  publishing transaction, so a second concurrent one conflicts and is retried after the first has
+  committed (see [MongoDB](#mongodb)).
 - One claim takes up to `quarkus.cursus.ordering.max-events-per-aggregate` (default 20) consecutive
   events of an aggregate and sends them strictly in sequence — each only after the previous one was
   acknowledged.

@@ -150,21 +150,22 @@ class OutboxHeadersSerializerTest {
         // ---- Unreadable values never fail the read ----
 
         @Test
-        @DisplayName("a value that is not JSON is read as an empty map")
-        void nonJsonValueIsEmpty() {
-            assertThat(serializer.deserialize("Content-Type=application/json;X-Id=123;")).isEmpty();
+        @DisplayName("a value that is not JSON is read as the unreadable-headers marker")
+        void nonJsonValueIsMarked() {
+            assertThat(serializer.deserialize("Content-Type=application/json;X-Id=123;"))
+                    .containsOnlyKeys(OutboxHeadersSerializer.UNREADABLE_HEADERS);
         }
 
         @Test
-        @DisplayName("malformed JSON is read as an empty map")
-        void malformedJsonIsEmpty() {
-            assertThat(serializer.deserialize("{\"k\":")).isEmpty();
+        @DisplayName("malformed JSON is read as the unreadable-headers marker")
+        void malformedJsonIsMarked() {
+            assertThat(serializer.deserialize("{\"k\":")).containsOnlyKeys(OutboxHeadersSerializer.UNREADABLE_HEADERS);
         }
 
         @Test
-        @DisplayName("JSON that is not an object is read as an empty map")
-        void jsonNonObjectIsEmpty() {
-            assertThat(serializer.deserialize("[\"a\",\"b\"]")).isEmpty();
+        @DisplayName("JSON that is not an object is read as the marker; JSON null as no headers")
+        void jsonNonObjectIsMarked() {
+            assertThat(serializer.deserialize("[\"a\",\"b\"]")).containsOnlyKeys(OutboxHeadersSerializer.UNREADABLE_HEADERS);
             assertThat(serializer.deserialize("null")).isEmpty();
         }
     }
