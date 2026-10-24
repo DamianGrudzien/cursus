@@ -463,13 +463,25 @@ final class OutboxSql {
     static final String BLOCKED_BACKLOG_SQL_DEAD_BLOCKS = BLOCKED_BACKLOG_TEMPLATE.formatted("'FAILED', 'DEAD'");
     static final String BLOCKED_BACKLOG_SQL_DEAD_ALLOWS = BLOCKED_BACKLOG_TEMPLATE.formatted("'FAILED'");
 
-    static final String RECOVER_STALE_LOCKS_SQL = """
+    // Stale-lease recovery in two steps, like a claim: lock the expired leases with SKIP LOCKED,
+    // then reset exactly those by id. One "UPDATE ... WHERE status = 'PROCESSING' AND
+    // locked_until < ?" - what every instance runs at the start of every cycle - waited on the
+    // PROCESSING rows other instances' claims had just locked, and on MySQL/MariaDB those waits
+    // deadlocked (81 of 82 deadlocks in a stress run, each aborting the scheduled run).
+    static final String LOCK_STALE_LOCKS_SQL = """
+            SELECT id FROM outbox_events
+            WHERE status = 'PROCESSING'
+              AND locked_until < ?
+            FOR UPDATE SKIP LOCKED
+            """;
+
+    static final String RECOVER_STALE_LOCKS_SQL_PREFIX = """
             UPDATE outbox_events
             SET status       = 'PENDING',
                 locked_until = NULL,
                 locked_by    = NULL
             WHERE status = 'PROCESSING'
-              AND locked_until < ?
+              AND id IN (
             """;
 
     static final String RELEASE_STALE_LOCKS_SQL = """

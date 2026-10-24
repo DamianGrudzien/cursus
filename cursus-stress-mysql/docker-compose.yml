@@ -1,0 +1,80 @@
+# Three replicas of the MySQL stress app sharing one MySQL and one Kafka broker - the
+# multi-instance deployment the outbox's SKIP LOCKED / lease logic exists for. app-1 also runs
+# the verifier (exactly one replica must). Kafka, the verifier's database and Prometheus come
+# from cursus-stress-core/docker-compose.common.yml.
+#
+#   ../cursus-stress-core/scripts/stress.sh up     # build + start everything (with STORAGE=mysql)
+#   ../cursus-stress-core/scripts/stress.sh all    # run every scenario, print the verdicts
+
+include:
+  - ../cursus-stress-core/docker-compose.common.yml
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: ../cursus-stress-core/src/main/docker/Dockerfile.jvm
+  image: cursus-stress-mysql:latest
+  depends_on:
+    mysql:
+      condition: service_healthy
+    verifier-db:
+      condition: service_healthy
+    kafka:
+      condition: service_healthy
+  environment: &app-env
+    DB_URL: jdbc:mysql://mysql:3306/outbox
+    VERIFIER_DB_URL: jdbc:postgresql://verifier-db:5432/verifier
+    KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    VERIFIER_ENABLED: "false"
+    DB_POOL_MAX_SIZE: "40"
+    # Overridable per run: DRAIN=PT0S disables the drain loop, MAX_EVENTS_PER_AGGREGATE sets
+    # quarkus.cursus.ordering.max-events-per-aggregate (chain length).
+    QUARKUS_CURSUS_POLLING_DRAIN_MAX_DURATION: ${DRAIN:-PT5S}
+    QUARKUS_CURSUS_ORDERING_MAX_EVENTS_PER_AGGREGATE: ${MAX_EVENTS_PER_AGGREGATE:-20}
+    QUARKUS_CURSUS_KAFKA_PRODUCER_LINGER: ${LINGER_MS:-5}ms
+  restart: "no"
+  healthcheck:
+    test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/localhost/8080 && printf \"GET /q/health/ready HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q UP <&3'"]
+    interval: 5s
+    timeout: 3s
+    retries: 30
+  deploy:
+    resources:
+      limits:
+        cpus: "2"
+        memory: 1g
+
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: outbox
+      MYSQL_USER: outbox
+      MYSQL_PASSWORD: outbox
+      MYSQL_ROOT_PASSWORD: root
+    command: ["--max-connections=300"]
+    ports: ["3306:3306"]
+    # TCP ping: during its init the image runs a temporary server without networking.
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uoutbox -poutbox --silent"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+  app-1:
+    <<: *app
+    hostname: app-1
+    environment:
+      <<: *app-env
+      VERIFIER_ENABLED: "true"
+    ports: ["8081:8080"]
+
+  app-2:
+    <<: *app
+    hostname: app-2
+    ports: ["8082:8080"]
+
+  app-3:
+    <<: *app
+    hostname: app-3
+    ports: ["8083:8080"]

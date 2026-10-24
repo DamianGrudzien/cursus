@@ -120,9 +120,14 @@ quarkus.shutdown.timeout=PT30S
 ```
 
 That's all: the outbox table is created at startup (in production you'll usually let Flyway or
-Liquibase own it instead, see [Database schema](#database-schema)), and every event is published to the topic
-named after its event type (`OrderCreated` here) with the `aggregateId` as the record key. In dev
-mode and tests, Quarkus Dev Services provide the database and Kafka.
+Liquibase own it instead, see [Database schema](#database-schema)), and every event is published
+to the topic named after its event type (`OrderCreated` here) with the `aggregateId` as the record
+key. In dev mode and tests, Quarkus Dev Services provide the database and Kafka.
+
+**MySQL / MariaDB:** also set `quarkus.datasource.jdbc.transaction-isolation-level=read-committed`.
+At InnoDB's default `REPEATABLE READ`, the outbox claims' locking reads take gap locks that
+deadlock with your transactions' outbox inserts, so some business transactions fail with
+"Deadlock found". Cursus logs a warning at startup when the datasource runs at that level.
 
 ### 4. Shut down cleanly
 

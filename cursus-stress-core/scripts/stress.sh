@@ -2,7 +2,8 @@
 # Drives a 3-replica stress cluster through a set of scenarios and prints the verifier's verdict
 # after each one. Requires docker, curl and jq. STORAGE picks the stress app, and with it the
 # storage under test and its docker-compose.yml: jdbc (cursus-stress-jdbc, PostgreSQL - the
-# default) or mongodb (cursus-stress-mongodb). Use the same STORAGE for every command of a run.
+# default), mysql, mariadb or mongodb (cursus-stress-<STORAGE>). Use the same STORAGE for every
+# command of a run.
 #
 #   ./scripts/stress.sh up                 build the app and start the cluster
 #   ./scripts/stress.sh all                run every scenario below, one after another

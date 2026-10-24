@@ -13,15 +13,17 @@ import jakarta.transaction.Transactional;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 
 /**
- * The shop on PostgreSQL: Hibernate ORM Panache entities, with {@link OutboxService#publish}
- * sharing their JTA transaction - how a real JDBC consumer uses the library. Writes of one
- * aggregate are serialized by {@code PESSIMISTIC_WRITE} on its row.
+ * The shop on a JDBC database (PostgreSQL, MySQL or MariaDB - this source is compiled into
+ * cursus-stress-jdbc, -mysql and -mariadb): Hibernate ORM Panache entities, with
+ * {@link OutboxService#publish} sharing their JTA transaction - how a real JDBC consumer uses the
+ * library. Writes of one aggregate are serialized by {@code PESSIMISTIC_WRITE} on its row.
  */
 @ApplicationScoped
 public class JdbcShopStore implements ShopStore {
@@ -34,6 +36,9 @@ public class JdbcShopStore implements ShopStore {
 
     @Inject
     EntityManager entityManager;
+
+    @ConfigProperty(name = "quarkus.datasource.db-kind")
+    String dbKind;
 
     @Override
     @Transactional
@@ -90,9 +95,13 @@ public class JdbcShopStore implements ShopStore {
     @Override
     @Transactional
     public Shop.StockItem adjustStock(String sku, long delta) {
-        // Concurrent first adjustments of the same SKU must not race on the INSERT.
-        entityManager.createNativeQuery(
-                        "INSERT INTO inventory_item (sku, quantity, event_seq) VALUES (?1, 0, 0) ON CONFLICT (sku) DO NOTHING")
+        // Concurrent first adjustments of the same SKU must not race on the INSERT. On MySQL/MariaDB
+        // not INSERT IGNORE: on an existing row it takes a shared lock, and two transactions of a
+        // hot SKU then deadlock upgrading it for the FOR UPDATE below. ON DUPLICATE KEY UPDATE
+        // takes the exclusive lock straight away.
+        entityManager.createNativeQuery(Dialect.of(dbKind) == Dialect.POSTGRESQL
+                        ? "INSERT INTO inventory_item (sku, quantity, event_seq) VALUES (?1, 0, 0) ON CONFLICT (sku) DO NOTHING"
+                        : "INSERT INTO inventory_item (sku, quantity, event_seq) VALUES (?1, 0, 0) ON DUPLICATE KEY UPDATE sku = sku")
                 .setParameter(1, sku)
                 .executeUpdate();
         InventoryItem item = InventoryItem.findById(sku, LockModeType.PESSIMISTIC_WRITE);

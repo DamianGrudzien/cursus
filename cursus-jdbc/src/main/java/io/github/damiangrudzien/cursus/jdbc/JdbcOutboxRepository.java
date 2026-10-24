@@ -22,6 +22,7 @@ import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLTransactionRollbackException;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Types;
@@ -214,7 +215,7 @@ public class JdbcOutboxRepository
             return ps.executeUpdate();
 
         } catch (SQLException e) {
-            throw new OutboxPersistenceException(errorMessage, e);
+            throw new OutboxPersistenceException(errorMessage, e, isTransactionConflict(e));
         }
     }
 
@@ -333,7 +334,7 @@ public class JdbcOutboxRepository
         } catch (SQLException e) {
             // Same as claimEvents(): unchecked, so the ambient transaction rolls back and
             // releases every row lock taken above.
-            throw new OutboxPersistenceException("Failed to claim outbox event chains", e);
+            throw new OutboxPersistenceException("Failed to claim outbox event chains", e, isTransactionConflict(e));
         }
 
         return loadByIds(claimedIds);
@@ -579,8 +580,29 @@ public class JdbcOutboxRepository
 
     @Override
     public long recoverStaleLocks() {
-        int recovered = executeUpdate(OutboxSql.RECOVER_STALE_LOCKS_SQL, "Failed to recover stale outbox locks",
-                ps -> ps.setTimestamp(1, Timestamp.from(Instant.now()), utcCalendar()));
+        int recovered = 0;
+        try (Connection conn = dataSource.getConnection()) {
+            List<String> expired = new ArrayList<>();
+            try (PreparedStatement lock = conn.prepareStatement(OutboxSql.LOCK_STALE_LOCKS_SQL)) {
+                lock.setTimestamp(1, Timestamp.from(Instant.now()), utcCalendar());
+                try (ResultSet rs = lock.executeQuery()) {
+                    while (rs.next()) {
+                        expired.add(rs.getString(1));
+                    }
+                }
+            }
+            if (!expired.isEmpty()) {
+                try (PreparedStatement reset = conn.prepareStatement(
+                        OutboxSql.RECOVER_STALE_LOCKS_SQL_PREFIX + inPlaceholders(expired.size()) + ")")) {
+                    for (int i = 0; i < expired.size(); i++) {
+                        reset.setString(i + 1, expired.get(i));
+                    }
+                    recovered = reset.executeUpdate();
+                }
+            }
+        } catch (SQLException e) {
+            throw new OutboxPersistenceException("Failed to recover stale outbox locks", e, isTransactionConflict(e));
+        }
 
         if (recovered > 0) {
             log.warnf("Recovered %s stale-locked outbox event(s) back to PENDING (instanceId=%s).",
@@ -625,6 +647,45 @@ public class JdbcOutboxRepository
         } catch (SQLException e) {
             throw new OutboxPersistenceException("Failed to create outbox table", e);
         }
+    }
+
+    /**
+     * Warns when a MySQL/MariaDB datasource runs at {@code REPEATABLE READ} (InnoDB's default) or
+     * {@code SERIALIZABLE}: there the claim's locking reads ({@code FOR UPDATE SKIP LOCKED}, the
+     * lease {@code UPDATE}) take next-key (gap) locks on the outbox indexes, which deadlock with
+     * the application's concurrent outbox {@code INSERT}s - business transactions then fail in
+     * {@code OutboxService.publish} with "Deadlock found" (stress: 5-8 in 3000 transactions on
+     * both). {@code READ COMMITTED} takes no gap locks for these statements. A warning, not a
+     * failure: the outbox itself stays correct, and the deadlocked transactions roll back whole.
+     * Called once at startup ({@code JdbcOutboxRecorder}).
+     */
+    public void warnIfGapLockingIsolation() {
+        try (Connection conn = dataSource.getConnection()) {
+            if (dialect(conn) != OutboxSql.Dialect.MYSQL) return;
+            int isolation = conn.getTransactionIsolation();
+            if (isolation == Connection.TRANSACTION_REPEATABLE_READ || isolation == Connection.TRANSACTION_SERIALIZABLE) {
+                log.warnf("The outbox datasource runs at %s on %s: the outbox claims' locking reads take gap "
+                                + "locks there, which deadlock with concurrent outbox inserts (your business "
+                                + "transactions fail with \"Deadlock found\"). Set "
+                                + "quarkus.datasource.jdbc.transaction-isolation-level=read-committed.",
+                        isolation == Connection.TRANSACTION_SERIALIZABLE ? "SERIALIZABLE" : "REPEATABLE READ",
+                        conn.getMetaData().getDatabaseProductName());
+            }
+        } catch (SQLException e) {
+            log.debugf(e, "Could not check the outbox datasource's transaction isolation level");
+        }
+    }
+
+    // SQLState class 40, "transaction rollback": a deadlock (MySQL/MariaDB 40001, PostgreSQL
+    // 40P01) or a serialization failure. The database rolled the transaction back whole.
+    private static boolean isTransactionConflict(SQLException e) {
+        for (SQLException next = e; next != null; next = next.getNextException()) {
+            if (next instanceof SQLTransactionRollbackException
+                    || next.getSQLState() != null && next.getSQLState().startsWith("40")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean isPostgres(Connection conn) throws SQLException {
@@ -778,7 +839,7 @@ public class JdbcOutboxRepository
         } catch (SQLException e) {
             // Rethrow as unchecked so the ambient @Transactional method rolls back
             // the whole JTA transaction (releasing the row locks) automatically.
-            throw new OutboxPersistenceException("Failed to claim outbox events", e);
+            throw new OutboxPersistenceException("Failed to claim outbox events", e, isTransactionConflict(e));
         }
 
         return loadByIds(claimedIds);

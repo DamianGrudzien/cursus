@@ -1,10 +1,14 @@
 package io.github.damiangrudzien.cursus.stress.jdbc;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.github.damiangrudzien.cursus.stress.shop.Shop;
+import io.github.damiangrudzien.cursus.stress.shop.StressEvents;
 import io.github.damiangrudzien.cursus.stress.storage.StorageInspector;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -15,16 +19,27 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
-/** The report's view of PostgreSQL: the library's {@code outbox_events} and the shop tables. */
+/**
+ * The report's view of a JDBC database (PostgreSQL, MySQL or MariaDB): the library's
+ * {@code outbox_events} and the shop tables.
+ */
 @ApplicationScoped
 public class JdbcStorageInspector implements StorageInspector {
 
     @Inject
     AgroalDataSource dataSource;
+
+    @Inject
+    ObjectMapper objectMapper;
+
+    @ConfigProperty(name = "quarkus.datasource.db-kind")
+    String dbKind;
 
     @Override
     public Backlog backlog() {
@@ -39,6 +54,9 @@ public class JdbcStorageInspector implements StorageInspector {
     public Snapshot snapshot(Instant now) {
         try (Connection c = dataSource.getConnection()) {
             // One REPEATABLE READ snapshot for every number below (see StorageInspector.snapshot).
+            // The pooled connection goes back with its own isolation level (MySQL's default is
+            // REPEATABLE READ, PostgreSQL's READ COMMITTED), not one this method picked.
+            int isolation = c.getTransactionIsolation();
             c.setAutoCommit(false);
             c.setReadOnly(true);
             c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
@@ -48,7 +66,7 @@ public class JdbcStorageInspector implements StorageInspector {
                 c.rollback();
                 c.setAutoCommit(true);
                 c.setReadOnly(false);
-                c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+                c.setTransactionIsolation(isolation);
             }
         } catch (SQLException e) {
             throw new IllegalStateException("Cannot read the storage snapshot", e);
@@ -74,7 +92,7 @@ public class JdbcStorageInspector implements StorageInspector {
         return new Backlog(byStatus, oldest == null ? null : oldest.toInstant());
     }
 
-    private static Snapshot snapshot(Connection c, Instant now) throws SQLException {
+    private Snapshot snapshot(Connection c, Instant now) throws SQLException {
         Backlog backlog = backlog(c);
         long publishedLastMinute = count(c,
                 "SELECT count(*) FROM outbox_events WHERE status = 'PUBLISHED' AND published_at > ?",
@@ -104,42 +122,70 @@ public class JdbcStorageInspector implements StorageInspector {
                 inventoryMutations, inventoryOutboxRows, mismatches);
     }
 
-    /** Aggregates whose business-side event_seq differs from their number of outbox rows. */
-    private static List<String> mismatches(Connection c, String table, String idColumn, String aggregateType)
+    /**
+     * Aggregates whose business-side event_seq differs from their number of outbox rows. Compared
+     * in Java (portable SQL only; this runs only when the totals already differ).
+     */
+    private List<String> mismatches(Connection c, String table, String idColumn, String aggregateType)
             throws SQLException {
-        String sql = """
-                SELECT coalesce(b.%2$s, e.aggregate_id), b.event_seq, coalesce(e.n, 0), e.types
-                FROM %1$s b
-                FULL OUTER JOIN (SELECT aggregate_id, count(*) AS n,
-                                        string_agg(event_type || '/' || status || '@' || coalesce(headers::json->>'x-source-instance', '?')
-                                                   || ' ' || created_at, ', ' ORDER BY seq) AS types
-                                 FROM outbox_events WHERE aggregate_type = ? GROUP BY aggregate_id) e
-                  ON e.aggregate_id = b.%2$s
-                WHERE b.event_seq IS DISTINCT FROM coalesce(e.n, 0)
-                LIMIT 20
-                """.formatted(table, idColumn);
-        List<String> result = new ArrayList<>();
-        try (PreparedStatement ps = c.prepareStatement(sql)) {
+        Map<String, Long> eventSeq = new LinkedHashMap<>();
+        try (Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery("SELECT " + idColumn + ", event_seq FROM " + table)) {
+            while (rs.next()) {
+                eventSeq.put(rs.getString(1), rs.getLong(2));
+            }
+        }
+        Map<String, List<String>> events = new LinkedHashMap<>();
+        try (PreparedStatement ps = c.prepareStatement("""
+                SELECT aggregate_id, event_type, status, headers, created_at FROM outbox_events
+                WHERE aggregate_type = ? ORDER BY aggregate_id, seq
+                """)) {
             ps.setString(1, aggregateType);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    Object seq = rs.getObject(2);
-                    result.add(aggregateType + " " + rs.getString(1) + ": eventSeq=" + (seq == null ? "none" : seq)
-                            + ", outbox rows=" + rs.getLong(3) + " [" + (rs.getString(4) == null ? "" : rs.getString(4)) + "]");
+                    events.computeIfAbsent(rs.getString(1), k -> new ArrayList<>()).add(rs.getString(2) + "/"
+                            + rs.getString(3) + "@" + sourceInstance(rs.getString(4)) + " " + rs.getTimestamp(5).toInstant());
+                }
+            }
+        }
+        Set<String> ids = new LinkedHashSet<>(eventSeq.keySet());
+        ids.addAll(events.keySet());
+        List<String> result = new ArrayList<>();
+        for (String id : ids) {
+            Long seq = eventSeq.get(id);
+            List<String> ofAggregate = events.getOrDefault(id, List.of());
+            if (seq == null || seq != ofAggregate.size()) {
+                result.add(aggregateType + " " + id + ": eventSeq=" + (seq == null ? "none" : seq)
+                        + ", outbox rows=" + ofAggregate.size() + " [" + String.join(", ", ofAggregate) + "]");
+                if (result.size() == 20) {
+                    break;
                 }
             }
         }
         return result;
     }
 
+    private String sourceInstance(String headers) {
+        try {
+            Map<?, ?> parsed = headers == null ? Map.of() : objectMapper.readValue(headers, Map.class);
+            Object instance = parsed.get(StressEvents.HEADER_SOURCE_INSTANCE);
+            return instance == null ? "?" : instance.toString();
+        } catch (JsonProcessingException e) {
+            return "?";
+        }
+    }
+
     @Override
     public void forEachOutboxEvent(Consumer<OutboxRow> action) {
+        boolean postgres = Dialect.of(dbKind) == Dialect.POSTGRESQL;
         try (Connection c = dataSource.getConnection()) {
             c.setAutoCommit(false); // the PostgreSQL driver only streams with a fetch size inside a transaction
             try (Statement s = c.createStatement()) {
-                s.setFetchSize(5000);
-                try (ResultSet rs = s.executeQuery(
-                        "SELECT id, status, published_at FROM outbox_events ORDER BY id COLLATE \"C\"")) {
+                // MySQL Connector/J streams row by row only with Integer.MIN_VALUE; MariaDB takes any size.
+                s.setFetchSize(postgres || "mariadb".equals(dbKind) ? 5000 : Integer.MIN_VALUE);
+                // Binary order, as the verifier's events are walked in (see StorageInspector).
+                try (ResultSet rs = s.executeQuery("SELECT id, status, published_at FROM outbox_events ORDER BY "
+                        + (postgres ? "id COLLATE \"C\"" : "CAST(id AS BINARY)"))) {
                     while (rs.next()) {
                         Timestamp publishedAt = rs.getTimestamp(3);
                         action.accept(new OutboxRow(rs.getString(1), rs.getString(2),
@@ -158,7 +204,9 @@ public class JdbcStorageInspector implements StorageInspector {
     @Override
     public void reset() {
         try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
-            s.execute("TRUNCATE outbox_events, shop_order, inventory_item");
+            for (String table : List.of("outbox_events", "shop_order", "inventory_item")) {
+                s.execute("TRUNCATE TABLE " + table);
+            }
         } catch (SQLException e) {
             throw new IllegalStateException("Cannot reset the storage", e);
         }

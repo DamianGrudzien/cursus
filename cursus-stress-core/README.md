@@ -11,6 +11,7 @@ every guarantee the outbox claims still holds.
 |---|---|
 | `cursus-stress-core` | The harness, storage-agnostic: load generator, chaos publisher decorator, the verifier and its database, the report, the control API (`/stress/*`, `/shop/*`), the scenario script and the shared docker-compose services. Not an app on its own. |
 | `cursus-stress-jdbc` | The stress app on **PostgreSQL**: Hibernate ORM Panache entities sharing the JTA transaction with `OutboxService`, schema from the library's own Flyway scripts plus the shop's `V100+` (`quarkus.cursus.jdbc.auto-create-table=false`, which also tests the migrations). |
+| `cursus-stress-mysql`, `cursus-stress-mariadb` | The same JDBC app on **MySQL 8.4** / **MariaDB 11.4**: `cursus-stress-jdbc`'s code compiled against their driver (build-helper), the library's MySQL Flyway scripts, `READ COMMITTED` (see the README). |
 | `cursus-stress-mongodb` | The stress app on a **MongoDB replica set**: business documents written in the same `ClientSession` transaction as `MongoOutboxService.publish`, through `withTransaction`. |
 
 A stress app is the harness plus one storage module plus two small classes implementing the
@@ -24,7 +25,7 @@ harness's ports:
   status, the business-vs-outbox counts from one consistent snapshot, and every outbox event in id
   order.
 
-Adding a storage (MySQL, a third storage module, ...) means a new `cursus-stress-<storage>` module
+Adding a storage (another database, a third storage module, ...) means a new `cursus-stress-<storage>` module
 with those two classes, an `application.properties` and a `docker-compose.yml` that includes
 `cursus-stress-core/docker-compose.common.yml`. The scenarios, checks and script stay as they are.
 
@@ -75,7 +76,7 @@ mvn -pl cursus-stress-mongodb -am verify
 
 ### Full cluster (docker-compose: 3 replicas + storage + Kafka + verifier database + Prometheus)
 
-`STORAGE` selects the app: `jdbc` (the default) or `mongodb`.
+`STORAGE` selects the app: `jdbc` (PostgreSQL, the default), `mysql`, `mariadb` or `mongodb`.
 
 ```
 cursus-stress-core/scripts/stress.sh up                  # mvn package + docker compose up

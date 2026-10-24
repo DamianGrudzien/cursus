@@ -10,6 +10,7 @@ import io.github.damiangrudzien.cursus.core.service.OutboxEventPublisherMock;
 import io.github.damiangrudzien.cursus.core.service.OutboxRepositoryMock;
 import io.github.damiangrudzien.cursus.core.service.ReversingPayloadTransformer;
 import io.github.damiangrudzien.cursus.core.spi.OutboxEventPublisher;
+import io.github.damiangrudzien.cursus.core.spi.OutboxPersistenceException;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -31,6 +32,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class OutboxProcessorTest {
 
@@ -884,6 +886,48 @@ class OutboxProcessorTest {
      * Mimics the real repositories' per-aggregate cap (never two events of one aggregate per
      * claim) in its simplest form — at most one event per claim — and counts claims.
      */
+    /** Throws on its first claim, then claims normally. */
+    private static class ConflictingClaimRepository extends OutboxRepositoryMock {
+        final boolean transientConflict;
+        int claims;
+
+        ConflictingClaimRepository(boolean transientConflict) {
+            this.transientConflict = transientConflict;
+        }
+
+        @Override
+        public List<OutboxEvent> findPendingEvents(int batchSize) {
+            if (claims++ == 0) {
+                throw new OutboxPersistenceException("Failed to claim outbox events",
+                        new IllegalStateException("simulated deadlock"), transientConflict);
+            }
+            return super.findPendingEvents(batchSize);
+        }
+    }
+
+    /** A claim that lost a race (a deadlock) skips the cycle; the next one claims normally. */
+    @Test
+    void givenAClaimThatLosesARace_whenProcessing_thenTheCycleIsSkippedAndTheNextOneClaims() {
+        ConflictingClaimRepository conflicting = new ConflictingClaimRepository(true);
+        conflicting.save(OutboxRepositoryMock.pendingEvent("A"));
+        OutboxProcessor processor = newProcessor(conflicting);
+
+        processor.processOutbox();
+        assertThat(conflicting.get("A").getStatus()).isEqualTo(OutboxEventStatus.PENDING);
+
+        processor.processOutbox();
+        assertThat(conflicting.get("A").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
+    }
+
+    @Test
+    void givenAClaimFailingForAnyOtherReason_whenProcessing_thenTheFailurePropagates() {
+        ConflictingClaimRepository failing = new ConflictingClaimRepository(false);
+        failing.save(OutboxRepositoryMock.pendingEvent("A"));
+        OutboxProcessor processor = newProcessor(failing);
+
+        assertThrows(OutboxPersistenceException.class, processor::processOutbox);
+    }
+
     private static class OneEventPerClaimRepository extends OutboxRepositoryMock {
         int claims;
 

@@ -76,6 +76,7 @@ public class QuarkusJdbcBuildSteps {
     @Record(ExecutionTime.RUNTIME_INIT)
     public ServiceStartBuildItem initOutboxTable(JdbcOutboxRecorder recorder, BeanContainerBuildItem beanContainer) {
         recorder.validateConfig(beanContainer.getValue());
+        recorder.checkIsolationLevel(beanContainer.getValue());
         recorder.createTableIfNeeded(beanContainer.getValue());
         return new ServiceStartBuildItem("outbox-jdbc-table-init");
     }

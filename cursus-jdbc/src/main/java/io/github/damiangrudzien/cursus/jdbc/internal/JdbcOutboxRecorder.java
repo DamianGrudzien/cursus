@@ -53,6 +53,11 @@ public class JdbcOutboxRecorder {
                 beanContainer.beanInstance(OutboxConfig.class).publish().timeout());
     }
 
+    /** See {@link JdbcOutboxRepository#warnIfGapLockingIsolation()}. */
+    public void checkIsolationLevel(BeanContainer beanContainer) {
+        beanContainer.beanInstance(JdbcOutboxRepository.class).warnIfGapLockingIsolation();
+    }
+
     public void createTableIfNeeded(BeanContainer beanContainer) {
         JdbcOutboxRepository repository = beanContainer.beanInstance(JdbcOutboxRepository.class);
         OutboxJdbcConfig config = beanContainer.beanInstance(OutboxJdbcConfig.class);

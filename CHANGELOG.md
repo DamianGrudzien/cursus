@@ -33,7 +33,9 @@ First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
     `OutboxStatsProvider`, `StaleLockRecoverable`, `StaleLockRelease`.
   - A Dev UI card in dev mode: backlog, `FAILED`/`DEAD` lists, and requeueing a `DEAD` event.
   - Build-time validation of the configuration.
-- `cursus-jdbc`: storage for PostgreSQL, MySQL and MariaDB.
+- `cursus-jdbc`: storage for PostgreSQL, MySQL and MariaDB. On MySQL/MariaDB the datasource must run at `READ COMMITTED`
+  (a warning at startup otherwise: at `REPEATABLE READ` the claims' gap locks deadlock with
+  concurrent outbox inserts).
   - Claims with `SELECT ... FOR UPDATE SKIP LOCKED` and leases.
   - PostgreSQL has its own claim queries, which stay fast when planner statistics are stale.
   - The table can be created at startup. Alternatively, use the bundled Flyway scripts

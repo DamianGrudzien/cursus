@@ -7,6 +7,7 @@ import io.github.damiangrudzien.cursus.core.monitoring.OutboxDeadEvent;
 import io.github.damiangrudzien.cursus.core.internal.OutboxMetrics;
 import io.github.damiangrudzien.cursus.core.spi.OutboxEventPublisher;
 import io.github.damiangrudzien.cursus.core.spi.OutboxPayloadTransformer;
+import io.github.damiangrudzien.cursus.core.spi.OutboxPersistenceException;
 import io.github.damiangrudzien.cursus.core.spi.OutboxPublishException;
 import io.github.damiangrudzien.cursus.core.spi.OutboxRepository;
 import io.github.damiangrudzien.cursus.core.spi.OutboxStatsProvider;
@@ -226,7 +227,19 @@ public class OutboxProcessor {
      */
     private CycleResult runCycle() {
         long startNanos = System.nanoTime();
-        List<OutboxEvent> events = transactions.claimBatch();
+        List<OutboxEvent> events;
+        try {
+            events = transactions.claimBatch();
+        } catch (OutboxPersistenceException e) {
+            if (!e.isTransientConflict()) {
+                throw e;
+            }
+            // Lost a race with a concurrent claim (e.g. a deadlock on MySQL/MariaDB): rolled back,
+            // nothing claimed - the next cycle simply tries again.
+            log.warnf("Outbox claim conflicted with a concurrent transaction and was rolled back; "
+                    + "trying again next cycle (%s)", e.getCause() != null ? e.getCause().getMessage() : e.getMessage());
+            return CycleResult.EMPTY;
+        }
 
         if (events.isEmpty()) {
             log.trace("No pending outbox events found.");
@@ -390,9 +403,17 @@ public class OutboxProcessor {
                 handlePublishFailure(event, e);
             }
         } catch (RuntimeException unexpected) {
-            log.errorf(unexpected, "Unexpected error while finalizing outbox event; skipping it for this " +
-                            "cycle: id=%s, type=%s, aggregateId=%s",
-                    event.getId(), event.getEventType(), event.getAggregateId());
+            if (unexpected instanceof OutboxPersistenceException persistence && persistence.isTransientConflict()) {
+                // Lost a race (e.g. a deadlock on MySQL/MariaDB) and rolled back: the event stays
+                // claimed until its lease expires, then it is recovered and retried.
+                log.warnf("Could not record the outcome of outbox event %s (conflict with a concurrent "
+                        + "transaction, rolled back); it is retried once its lease expires (%s)", event.getId(),
+                        persistence.getCause() != null ? persistence.getCause().getMessage() : persistence.getMessage());
+            } else {
+                log.errorf(unexpected, "Unexpected error while finalizing outbox event; skipping it for this " +
+                                "cycle: id=%s, type=%s, aggregateId=%s",
+                        event.getId(), event.getEventType(), event.getAggregateId());
+            }
         }
         return false;
     }
