@@ -13,7 +13,7 @@
 
     <artifactId>cursus-jdbc</artifactId>
     <packaging>jar</packaging>
-    <name>Cursus - JDBC Repository</name>
+    <name>Cursus - JDBC Storage</name>
     <description>Transactional outbox storage in a PostgreSQL, MySQL or MariaDB table, written in the same JTA transaction as the business data.</description>
 
     <dependencies>

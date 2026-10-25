@@ -140,8 +140,9 @@ public class JdbcOutboxRepository
     // queries" section of OutboxSql for why), MySQL/MariaDB their own DDL. See dialect(Connection).
     private volatile OutboxSql.Dialect dialect;
 
+    // Package-private: the bean's dependencies are not API (CDI needs no public constructor).
     @Inject
-    public JdbcOutboxRepository(AgroalDataSource dataSource,
+    JdbcOutboxRepository(AgroalDataSource dataSource,
                                 OutboxHeadersSerializer headersSerializer,
                                 OutboxConfig config,
                                 OutboxJdbcConfig jdbcConfig) {

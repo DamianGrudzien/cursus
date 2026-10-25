@@ -75,8 +75,9 @@ public class RabbitmqOutboxEventPublisher implements OutboxEventPublisher {
     private final OutboxRabbitmqConfig config;
     private final Duration publishTimeout;
 
+    // Package-private: the bean's dependencies are not API (CDI needs no public constructor).
     @Inject
-    public RabbitmqOutboxEventPublisher(RabbitmqConfirmingChannel channel, OutboxRabbitmqConfig config,
+    RabbitmqOutboxEventPublisher(RabbitmqConfirmingChannel channel, OutboxRabbitmqConfig config,
                                         OutboxConfig outboxConfig) {
         this.channel = channel;
         this.config = config;

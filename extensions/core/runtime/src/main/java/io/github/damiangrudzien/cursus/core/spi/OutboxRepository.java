@@ -18,7 +18,7 @@ import java.util.List;
  * annotated {@code @Alternative @Priority(1)} so it replaces the built-in one.
  * <p>
  * All methods except {@link #save(OutboxEvent)} are called exclusively by
- * {@code OutboxProcessor}'s two {@code @Scheduled} jobs, via the short-transaction collaborator
+ * {@code OutboxProcessor}'s scheduled polling and cleanup jobs, via the short-transaction collaborator
  * {@code OutboxProcessingTransactions}: {@link #findPendingEvents}/{@link #findFailedEvents} run
  * in one transaction (the claim), a cycle's PUBLISHED outcomes are persisted together via
  * {@link #updateAll} in one transaction (falling back to one {@link #update} transaction per event
@@ -84,7 +84,7 @@ public interface OutboxRepository {
      * can claim any of them or any later event of that aggregate until each of them is persisted
      * or its lease expires. {@code OutboxProcessor} publishes them sequentially in the returned
      * order and may release the unpublished remainder back to {@code PENDING} via
-     * {@link #update(OutboxEvent)}.
+     * {@link #updateAll}/{@link #update(OutboxEvent)}.
      * <p>
      * The default implementation ignores {@code maxEventsPerAggregate} and delegates to
      * {@link #findPendingEvents(int)} — always correct, just without the throughput benefit.

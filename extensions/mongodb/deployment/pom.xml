@@ -13,7 +13,7 @@
 
     <artifactId>cursus-mongodb-deployment</artifactId>
     <packaging>jar</packaging>
-    <name>Cursus - MongoDB Repository Deployment</name>
+    <name>Cursus - MongoDB Storage Deployment</name>
     <description>Build-time part of the cursus-mongodb extension.</description>
 
     <!--

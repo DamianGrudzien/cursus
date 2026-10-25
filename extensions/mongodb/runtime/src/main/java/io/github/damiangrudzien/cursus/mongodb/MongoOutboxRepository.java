@@ -76,7 +76,7 @@ import java.util.UUID;
  * all within one transaction, so no other instance can observe or act on a partial result.
  *
  * <h2>{@code seq}: one counter per aggregate</h2>
- * An aggregate's order is {@code seq}, allocated by {@link #saveWithSession} from a counter
+ * An aggregate's order is {@code seq}, allocated by {@code saveWithSession} from a counter
  * document per {@code aggregateId} (collection {@code <collection-name>_counters}), incremented
  * inside the caller's transaction. Two transactions publishing for the same aggregate both write
  * that counter, so the second gets a {@code WriteConflict} and — retried by
@@ -99,8 +99,9 @@ public class MongoOutboxRepository
     private final String databaseName;
     private final String instanceId = UUID.randomUUID().toString();
 
+    // Package-private: the bean's dependencies are not API (CDI needs no public constructor).
     @Inject
-    public MongoOutboxRepository(MongoClient mongoClient, OutboxConfig config, OutboxMongodbConfig mongoConfig,
+    MongoOutboxRepository(MongoClient mongoClient, OutboxConfig config, OutboxMongodbConfig mongoConfig,
             @ConfigProperty(name = "quarkus.mongodb.database", defaultValue = "outbox") String databaseName) {
         this.mongoClient = mongoClient;
         this.config = config;
@@ -170,7 +171,7 @@ public class MongoOutboxRepository
      * as it is, not wrapped: {@code ClientSession.withTransaction} retries the whole transaction
      * only for such an exception.
      */
-    public void saveWithSession(OutboxEvent event, ClientSession session) {
+    void saveWithSession(OutboxEvent event, ClientSession session) {
         try {
             long seq = nextSeq(session, event.getAggregateId());
             collection().insertOne(session, toDocument(event, seq));

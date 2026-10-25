@@ -1,6 +1,6 @@
 # Merged by quarkus-extension-maven-plugin into the generated descriptor (artifact,
 # description and the built-with/requires-quarkus-core metadata come from the build).
-name: "Cursus - MongoDB storage"
+name: "Cursus - MongoDB Storage"
 metadata:
   keywords:
     - "outbox"

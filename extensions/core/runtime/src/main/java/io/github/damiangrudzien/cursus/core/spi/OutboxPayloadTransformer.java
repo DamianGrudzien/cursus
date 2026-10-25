@@ -11,8 +11,9 @@ import io.github.damiangrudzien.cursus.core.model.OutboxEvent;
  * Register at most one CDI bean implementing this interface; if there is none, payloads are
  * stored and published unchanged. The two directions:
  * <ul>
- *   <li>{@link #encode} — called by {@code OutboxService.publish()}, inside the caller's
- *       transaction, before the event is stored. The caller's own {@code OutboxEvent} object
+ *   <li>{@link #encode} — called by {@code OutboxService.publish()} (and
+ *       {@code MongoOutboxService.publish()}), inside the caller's transaction, before the event
+ *       is stored. The caller's own {@code OutboxEvent} object
  *       is not modified; the repository receives a copy with the encoded payload.</li>
  *   <li>{@link #decode} — called by {@code OutboxProcessor} right before an event is handed to
  *       the {@link OutboxEventPublisher}, which receives a copy with the decoded payload. If

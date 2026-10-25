@@ -58,8 +58,9 @@ public class MongoOutboxService {
     private final MongoOutboxRepository repository;
     private final Instance<OutboxPayloadTransformer> payloadTransformer;
 
+    // Package-private: the bean's dependencies are not API (CDI needs no public constructor).
     @Inject
-    public MongoOutboxService(MongoOutboxRepository repository, Instance<OutboxPayloadTransformer> payloadTransformer) {
+    MongoOutboxService(MongoOutboxRepository repository, Instance<OutboxPayloadTransformer> payloadTransformer) {
         this.repository = repository;
         this.payloadTransformer = payloadTransformer;
     }

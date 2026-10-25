@@ -336,7 +336,8 @@ public class OutboxEvent {
         }
 
         /**
-         * @param id the event id; a random UUID if not set
+         * @param id the event id; a random UUID if not set. Unique, and at most 36 characters
+         *           with the JDBC storage (a UUID's length) — the column is {@code VARCHAR(36)}
          * @return this builder
          */
         public Builder id(String id) {

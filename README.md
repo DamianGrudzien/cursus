@@ -455,6 +455,11 @@ quarkus.cursus.jdbc.auto-create-table=false
 **Plain SQL**, for a schema owned by a DBA: `db/flyway/postgresql/V1__create_outbox_events.sql` or
 `db/flyway/mysql/V1__create_outbox_events.sql`.
 
+**Column limits:** `id` holds up to 36 characters (a UUID, the default when you don't set one);
+`eventType`, `aggregateType` and `aggregateId` up to 255; on MySQL/MariaDB the payload up to 16 MB
+and the headers (as JSON) up to 64 KB. A longer value fails the insert, and with it your
+transaction.
+
 ## Monitoring and operations
 
 ### Metrics

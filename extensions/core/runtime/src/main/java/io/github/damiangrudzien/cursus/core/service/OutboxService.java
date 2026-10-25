@@ -50,8 +50,9 @@ public class OutboxService {
     private final OutboxRepository repository;
     private final Instance<OutboxPayloadTransformer> payloadTransformer;
 
+    // Package-private: the bean's dependencies are not API (CDI needs no public constructor).
     @Inject
-    public OutboxService(OutboxRepository repository, Instance<OutboxPayloadTransformer> payloadTransformer) {
+    OutboxService(OutboxRepository repository, Instance<OutboxPayloadTransformer> payloadTransformer) {
         this.repository = repository;
         this.payloadTransformer = payloadTransformer;
     }

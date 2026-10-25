@@ -83,8 +83,9 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
     private final OutboxKafkaConfig config;
     private final Duration publishTimeout;
 
+    // Package-private: the bean's dependencies are not API (CDI needs no public constructor).
     @Inject
-    public KafkaOutboxEventPublisher(@Identifier(KafkaProducerFactory.PRODUCER) KafkaProducer<String, String> producer,
+    KafkaOutboxEventPublisher(@Identifier(KafkaProducerFactory.PRODUCER) KafkaProducer<String, String> producer,
                                      OutboxKafkaConfig config,
                                      OutboxConfig outboxConfig) {
         this.producer = producer;

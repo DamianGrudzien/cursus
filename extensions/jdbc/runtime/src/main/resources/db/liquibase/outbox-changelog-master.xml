@@ -8,7 +8,7 @@
 
     <!--
     =========================================================================
-    Cursus Pattern — Liquibase master changelog
+    Cursus — Liquibase master changelog
     =========================================================================
 
     To use these migrations, add to application.properties:

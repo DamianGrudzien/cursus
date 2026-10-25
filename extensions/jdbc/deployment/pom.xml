@@ -13,7 +13,7 @@
 
     <artifactId>cursus-jdbc-deployment</artifactId>
     <packaging>jar</packaging>
-    <name>Cursus - JDBC Repository Deployment</name>
+    <name>Cursus - JDBC Storage Deployment</name>
     <description>Build-time part of the cursus-jdbc extension.</description>
 
     <!--

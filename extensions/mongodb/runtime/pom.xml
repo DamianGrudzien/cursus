@@ -13,7 +13,7 @@
 
     <artifactId>cursus-mongodb</artifactId>
     <packaging>jar</packaging>
-    <name>Cursus - MongoDB Repository</name>
+    <name>Cursus - MongoDB Storage</name>
     <description>Transactional outbox storage in a MongoDB collection (replica set), written in the same ClientSession transaction as the business data.</description>
 
     <dependencies>
