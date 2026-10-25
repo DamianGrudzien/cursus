@@ -2,9 +2,9 @@ package io.github.damiangrudzien.cursus.jdbc;
 
 import io.agroal.api.AgroalDataSource;
 import io.github.damiangrudzien.cursus.core.config.OutboxConfig;
+import io.github.damiangrudzien.cursus.core.internal.OutboxHeadersSerializer;
 import io.github.damiangrudzien.cursus.core.model.OutboxEvent;
 import io.github.damiangrudzien.cursus.core.model.OutboxEventStatus;
-import io.github.damiangrudzien.cursus.core.internal.OutboxHeadersSerializer;
 import io.github.damiangrudzien.cursus.core.spi.OutboxAdministration;
 import io.github.damiangrudzien.cursus.core.spi.OutboxBacklogStats;
 import io.github.damiangrudzien.cursus.core.spi.OutboxPersistenceException;
@@ -12,7 +12,9 @@ import io.github.damiangrudzien.cursus.core.spi.OutboxRepository;
 import io.github.damiangrudzien.cursus.core.spi.OutboxStatsProvider;
 import io.github.damiangrudzien.cursus.core.spi.StaleLockRecoverable;
 import io.github.damiangrudzien.cursus.core.spi.StaleLockRelease;
+import io.quarkus.agroal.runtime.AgroalDataSourceUtil;
 import io.quarkus.arc.properties.IfBuildProperty;
+import io.quarkus.datasource.common.runtime.DataSourceUtil;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -41,7 +43,8 @@ import java.util.UUID;
 
 /**
  * JDBC-based implementation of {@link OutboxRepository} safe for multi-instance deployments,
- * targeting PostgreSQL, MySQL and MariaDB through an injected {@link AgroalDataSource}. Also
+ * targeting PostgreSQL, MySQL and MariaDB through the configured datasource
+ * ({@code quarkus.cursus.jdbc.datasource}, the default one if unset). Also
  * implements the optional {@link StaleLockRecoverable} and {@link StaleLockRelease} SPIs, since
  * this repository's multi-instance safety is built on lease-based locking, the optional
  * {@link OutboxStatsProvider} SPI, since a backlog snapshot here is one cheap grouped query, and
@@ -142,10 +145,25 @@ public class JdbcOutboxRepository
 
     // Package-private: the bean's dependencies are not API (CDI needs no public constructor).
     @Inject
+    JdbcOutboxRepository(OutboxJdbcBuildTimeConfig buildTimeConfig,
+                         OutboxHeadersSerializer headersSerializer,
+                         OutboxConfig config,
+                         OutboxJdbcConfig jdbcConfig) {
+        this(dataSource(buildTimeConfig), headersSerializer, config, jdbcConfig);
+    }
+
+    // quarkus.cursus.jdbc.datasource, looked up by name: the build validated that it exists
+    // (QuarkusJdbcBuildSteps), so this fails only for a datasource deactivated at runtime.
+    private static AgroalDataSource dataSource(OutboxJdbcBuildTimeConfig buildTimeConfig) {
+        return AgroalDataSourceUtil.dataSourceInstance(
+                buildTimeConfig.datasource().orElse(DataSourceUtil.DEFAULT_DATASOURCE_NAME)).get();
+    }
+
+    // For the tests: a repository on a given datasource.
     JdbcOutboxRepository(AgroalDataSource dataSource,
-                                OutboxHeadersSerializer headersSerializer,
-                                OutboxConfig config,
-                                OutboxJdbcConfig jdbcConfig) {
+                         OutboxHeadersSerializer headersSerializer,
+                         OutboxConfig config,
+                         OutboxJdbcConfig jdbcConfig) {
         this.dataSource = dataSource;
         this.headersSerializer = headersSerializer;
         this.leaseDuration = jdbcConfig.leaseDuration();

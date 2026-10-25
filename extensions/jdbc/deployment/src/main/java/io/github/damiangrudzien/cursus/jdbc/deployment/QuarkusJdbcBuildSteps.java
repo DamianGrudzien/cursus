@@ -3,10 +3,13 @@ package io.github.damiangrudzien.cursus.jdbc.deployment;
 import io.github.damiangrudzien.cursus.core.config.OutboxBuildTimeConfig;
 import io.github.damiangrudzien.cursus.core.deployment.OutboxStorageBuildItem;
 import io.github.damiangrudzien.cursus.core.internal.config.OutboxConfigRules;
-import io.github.damiangrudzien.cursus.jdbc.internal.JdbcOutboxRecorder;
 import io.github.damiangrudzien.cursus.jdbc.JdbcOutboxRepository;
+import io.github.damiangrudzien.cursus.jdbc.OutboxJdbcBuildTimeConfig;
+import io.github.damiangrudzien.cursus.jdbc.internal.JdbcOutboxRecorder;
+import io.quarkus.agroal.spi.JdbcDataSourceBuildItem;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.arc.deployment.BeanContainerBuildItem;
+import io.quarkus.datasource.common.runtime.DataSourceUtil;
 import io.quarkus.deployment.annotations.BuildProducer;
 import io.quarkus.deployment.annotations.BuildStep;
 import io.quarkus.deployment.annotations.ExecutionTime;
@@ -14,10 +17,12 @@ import io.quarkus.deployment.annotations.Produce;
 import io.quarkus.deployment.annotations.Record;
 import io.quarkus.deployment.builditem.FeatureBuildItem;
 import io.quarkus.deployment.builditem.ServiceStartBuildItem;
+import io.quarkus.runtime.configuration.ConfigurationException;
 import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
 
 import java.time.Duration;
+import java.util.List;
 
 /**
  * Build-time steps for the {@code cursus-jdbc} extension: registering the
@@ -72,6 +77,29 @@ public class QuarkusJdbcBuildSteps {
 
     private static boolean selected(OutboxBuildTimeConfig buildTimeConfig) {
         return "jdbc".equals(buildTimeConfig.repository().type());
+    }
+
+    /**
+     * Fails the build when {@code quarkus.cursus.jdbc.datasource} names a datasource that isn't
+     * configured (or, unset, when there is no default datasource) — instead of the first claim
+     * failing at runtime.
+     */
+    @BuildStep
+    @Produce(ServiceStartBuildItem.class)
+    public void validateDatasource(OutboxBuildTimeConfig buildTimeConfig, OutboxJdbcBuildTimeConfig jdbcBuildTimeConfig,
+                                   List<JdbcDataSourceBuildItem> dataSources) {
+        if (!selected(buildTimeConfig)) {
+            return;
+        }
+        String name = jdbcBuildTimeConfig.datasource().orElse(DataSourceUtil.DEFAULT_DATASOURCE_NAME);
+        List<String> available = dataSources.stream().map(JdbcDataSourceBuildItem::getName).toList();
+        if (!available.contains(name)) {
+            throw new ConfigurationException((DataSourceUtil.isDefault(name)
+                    ? "The outbox uses the default datasource, which isn't configured"
+                    : "quarkus.cursus.jdbc.datasource=" + name + " names no configured JDBC datasource")
+                    + " (configured: " + (available.isEmpty() ? "none" : String.join(", ", available))
+                    + "). Configure it, or set quarkus.cursus.jdbc.datasource to the one your business writes use.");
+        }
     }
 
     /**

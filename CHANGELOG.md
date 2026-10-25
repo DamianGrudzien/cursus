@@ -44,10 +44,12 @@ First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
   - PostgreSQL has its own claim queries, which stay fast when planner statistics are stale.
   - The table can be created at startup. Alternatively, use the bundled Flyway scripts
     (`db/flyway/{postgresql,mysql}`) or the Liquibase changelog.
+  - `quarkus.cursus.jdbc.datasource` keeps the outbox in a named datasource.
 - `cursus-mongodb`: storage for MongoDB (replica set).
   - `MongoOutboxService.publish(event, ClientSession)` writes inside the caller's own MongoDB
     transaction.
   - Feature parity with JDBC, including `OutboxAdministration`, the stats and the Dev UI.
+  - `quarkus.cursus.mongodb.client` keeps the outbox in a named client's database.
 - `cursus-kafka`: Kafka publisher.
   - The record key is the `aggregateId`.
   - The topic is the event type, optionally prefixed (`topic-prefix`) or combined with the

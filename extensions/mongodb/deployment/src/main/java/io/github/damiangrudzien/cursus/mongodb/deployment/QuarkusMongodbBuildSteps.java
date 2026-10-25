@@ -2,11 +2,12 @@ package io.github.damiangrudzien.cursus.mongodb.deployment;
 
 import io.github.damiangrudzien.cursus.core.config.OutboxBuildTimeConfig;
 import io.github.damiangrudzien.cursus.core.deployment.OutboxStorageBuildItem;
-import io.github.damiangrudzien.cursus.core.service.OutboxService;
 import io.github.damiangrudzien.cursus.core.internal.config.OutboxConfigRules;
-import io.github.damiangrudzien.cursus.mongodb.internal.MongoOutboxRecorder;
+import io.github.damiangrudzien.cursus.core.service.OutboxService;
 import io.github.damiangrudzien.cursus.mongodb.MongoOutboxRepository;
 import io.github.damiangrudzien.cursus.mongodb.MongoOutboxService;
+import io.github.damiangrudzien.cursus.mongodb.OutboxMongodbBuildTimeConfig;
+import io.github.damiangrudzien.cursus.mongodb.internal.MongoOutboxRecorder;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.arc.deployment.BeanContainerBuildItem;
 import io.quarkus.arc.deployment.ValidationPhaseBuildItem;
@@ -18,6 +19,7 @@ import io.quarkus.deployment.annotations.Produce;
 import io.quarkus.deployment.annotations.Record;
 import io.quarkus.deployment.builditem.FeatureBuildItem;
 import io.quarkus.deployment.builditem.ServiceStartBuildItem;
+import io.quarkus.mongodb.deployment.spi.MongoClientBuildItem;
 import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
 import org.jboss.jandex.DotName;
@@ -66,6 +68,22 @@ public class QuarkusMongodbBuildSteps {
     public void beans(OutboxBuildTimeConfig buildTimeConfig, BuildProducer<AdditionalBeanBuildItem> beans) {
         if (MONGODB.equals(buildTimeConfig.repository().type())) {
             beans.produce(new AdditionalBeanBuildItem(MongoOutboxRepository.class, MongoOutboxService.class));
+        }
+    }
+
+    /**
+     * The client the outbox uses ({@code quarkus.cursus.mongodb.client}, the default one if unset).
+     * {@code MongoOutboxRepository} looks it up by name instead of injecting it, so without this
+     * Quarkus wouldn't create a named client's bean at all (it creates the ones injection points
+     * ask for) and could remove an unused default one.
+     */
+    @BuildStep
+    public void mongoClient(OutboxBuildTimeConfig buildTimeConfig, OutboxMongodbBuildTimeConfig mongodbBuildTimeConfig,
+                            BuildProducer<MongoClientBuildItem> clients) {
+        if (MONGODB.equals(buildTimeConfig.repository().type())) {
+            clients.produce(mongodbBuildTimeConfig.client()
+                    .map(MongoClientBuildItem::ofUnremovable)
+                    .orElseGet(MongoClientBuildItem::defaultClientUnremovable));
         }
     }
 

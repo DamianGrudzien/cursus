@@ -142,6 +142,10 @@ Liquibase own it instead, see [Database schema](#database-schema)), and every ev
 to the topic named after its event type (`OrderCreated` here) with the `aggregateId` as the record
 key. In dev mode and tests, Quarkus Dev Services provide the database and Kafka.
 
+**A named datasource:** set `quarkus.cursus.jdbc.datasource=orders` to keep the outbox in
+`quarkus.datasource."orders"` — the datasource of the business data, since one transaction can't
+span two (non-XA) datasources.
+
 **MySQL / MariaDB:** also set `quarkus.datasource.jdbc.transaction-isolation-level=read-committed`.
 At InnoDB's default `REPEATABLE READ`, the outbox claims' locking reads take gap locks that
 deadlock with your transactions' outbox inserts, so some business transactions fail with
@@ -199,7 +203,9 @@ public void createOrder(Order order) {
 ```
 
 The guarantee holds when your business write goes to the same MongoDB deployment in the same
-session, and `publish` refuses a session without an active transaction. Use `withTransaction`: two
+session, and `publish` refuses a session without an active transaction. With a named client
+(`quarkus.cursus.mongodb.client=orders`), the outbox lives in that client's database, and the
+session must be one of that client's. Use `withTransaction`: two
 transactions publishing for the same aggregate conflict by design (each aggregate has a sequence
 counter, a small document in `<collection>_counters`), and `withTransaction` retries the second one
 once the first has committed — which is what keeps the aggregate's events in commit order. With
@@ -406,8 +412,10 @@ environment variable stops the application instead of breaking the job later.
 | `quarkus.cursus.cleanup.batch-size` | `1000` | Rows per cleanup `DELETE` |
 | `quarkus.cursus.cleanup.cron` | `0 0 0 * * ?` | When the cleanup job runs |
 | `quarkus.cursus.metrics.stats-interval` | `PT30S` | Refresh interval of the backlog gauges |
+| `quarkus.cursus.jdbc.datasource` | default datasource | Named datasource holding the outbox table — the one your business writes use; fixed at build time |
 | `quarkus.cursus.jdbc.auto-create-table` | `true` | Create the table at startup; set `false` with Flyway/Liquibase |
 | `quarkus.cursus.jdbc.lease-duration` | `PT30S` | Lease of a claimed event before another instance may reclaim it |
+| `quarkus.cursus.mongodb.client` | default client | Named MongoDB client holding the outbox (in that client's `database`); fixed at build time |
 | `quarkus.cursus.mongodb.collection-name` | `outbox_events` | Collection for outbox events |
 | `quarkus.cursus.mongodb.auto-create-collection` | `true` | Create the collection, its `_counters` collection and the indexes at startup |
 | `quarkus.cursus.mongodb.lease-duration` | `PT30S` | As `jdbc.lease-duration`, for MongoDB |

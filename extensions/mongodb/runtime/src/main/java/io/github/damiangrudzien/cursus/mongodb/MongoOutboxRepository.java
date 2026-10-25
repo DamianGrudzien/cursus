@@ -7,8 +7,8 @@ import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Accumulators;
 import com.mongodb.client.model.Aggregates;
-import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.Indexes;
 import com.mongodb.client.model.Projections;
 import com.mongodb.client.model.ReturnDocument;
@@ -27,11 +27,13 @@ import io.github.damiangrudzien.cursus.core.spi.OutboxStatsProvider;
 import io.github.damiangrudzien.cursus.core.spi.StaleLockRecoverable;
 import io.github.damiangrudzien.cursus.core.spi.StaleLockRelease;
 import io.quarkus.arc.properties.IfBuildProperty;
+import io.quarkus.mongodb.runtime.MongoClientBeanUtil;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.bson.Document;
 import org.bson.conversions.Bson;
-import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.eclipse.microprofile.config.Config;
+import org.eclipse.microprofile.config.ConfigProvider;
 import org.jboss.logging.Logger;
 
 import java.time.Duration;
@@ -43,6 +45,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -93,6 +96,12 @@ public class MongoOutboxRepository
 
     private static final Logger log = Logger.getLogger(MongoOutboxRepository.class);
 
+    // The database when the client configures none (quarkus.mongodb[."name"].database).
+    private static final String DEFAULT_DATABASE = "outbox";
+
+    // MongoClientBeanUtil's name of the default client.
+    private static final String DEFAULT_CLIENT_NAME = "<default>";
+
     private final MongoClient mongoClient;
     private final OutboxConfig config;
     private final OutboxMongodbConfig mongoConfig;
@@ -101,8 +110,37 @@ public class MongoOutboxRepository
 
     // Package-private: the bean's dependencies are not API (CDI needs no public constructor).
     @Inject
+    MongoOutboxRepository(OutboxMongodbBuildTimeConfig buildTimeConfig, OutboxConfig config,
+                          OutboxMongodbConfig mongoConfig) {
+        this(MongoClientBeanUtil.mongoClientInstance(clientName(buildTimeConfig)).get(), config, mongoConfig,
+                databaseName(buildTimeConfig.client()));
+    }
+
+    // quarkus.cursus.mongodb.client. Looked up, not injected, so the deployment step registers the
+    // client (MongoClientBuildItem) to have its bean created and kept.
+    private static String clientName(OutboxMongodbBuildTimeConfig buildTimeConfig) {
+        return buildTimeConfig.client().orElse(DEFAULT_CLIENT_NAME);
+    }
+
+    // The client's database, read by its (public) property name rather than through the Mongo
+    // extension's own config classes, which aren't API. A named client's key may be written with
+    // or without quotes around the name, and the lookup doesn't treat the two as the same key.
+    private static String databaseName(Optional<String> clientName) {
+        Config config = ConfigProvider.getConfig();
+        List<String> keys = clientName
+                .map(name -> List.of("quarkus.mongodb.\"" + name + "\".database",
+                        "quarkus.mongodb." + name + ".database"))
+                .orElse(List.of("quarkus.mongodb.database"));
+        return keys.stream()
+                .map(key -> config.getOptionalValue(key, String.class))
+                .flatMap(Optional::stream)
+                .findFirst()
+                .orElse(DEFAULT_DATABASE);
+    }
+
+    // For the tests: a repository on a given client and database.
     MongoOutboxRepository(MongoClient mongoClient, OutboxConfig config, OutboxMongodbConfig mongoConfig,
-            @ConfigProperty(name = "quarkus.mongodb.database", defaultValue = "outbox") String databaseName) {
+                          String databaseName) {
         this.mongoClient = mongoClient;
         this.config = config;
         this.mongoConfig = mongoConfig;
