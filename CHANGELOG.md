@@ -2,10 +2,12 @@
 
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
-[Semantic Versioning](https://semver.org/): from 1.0.0 on, everything outside a `*.internal`
-package, and every `quarkus.cursus.*` property, is public API.
+[Semantic Versioning](https://semver.org/). Everything outside a `*.internal` package, every
+`quarkus.cursus.*` property, metric name and message header is public API. While at 0.x, a minor
+release may change it (listed under **Changed**/**Removed** with migration notes); patch releases
+never do.
 
-## [1.0.0] - Unreleased
+## [0.5.0] - Unreleased
 
 First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
 
@@ -65,4 +67,4 @@ First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
 - Native image support for the JDBC + Kafka, MongoDB + Kafka and JDBC + RabbitMQ setups, tested
   end to end.
 
-[1.0.0]: https://github.com/DamianGrudzien/cursus/releases/tag/v1.0.0
+[0.5.0]: https://github.com/DamianGrudzien/cursus/releases/tag/v0.5.0

@@ -36,7 +36,7 @@ aggregate, from as many application instances as you run.
 ## Requirements
 
 - Java 17 or newer
-- Quarkus 3.38 or newer (1.0.0 is built against 3.38.2)
+- Quarkus 3.38 or newer (0.5.0 is built against 3.38.2)
 - One storage: PostgreSQL, MySQL, MariaDB, or a MongoDB replica set
 - One broker: Apache Kafka or RabbitMQ, unless you plug in your own publisher
 
@@ -58,20 +58,20 @@ This example uses PostgreSQL with Hibernate ORM and Kafka.
 
 ### 1. Add the dependencies
 
-> **Not on Maven Central yet.** Until 1.0.0 is released, build it from source
+> **Not on Maven Central yet.** Until 0.5.0 is released, build it from source
 > (`mvn install`, see [Building from source](#building-from-source)) and use
-> `1.0.0-SNAPSHOT`.
+> `0.5.0-SNAPSHOT`.
 
 ```xml
 <dependency>
     <groupId>io.github.damiangrudzien</groupId>
     <artifactId>cursus-jdbc</artifactId>
-    <version>1.0.0</version>
+    <version>0.5.0</version>
 </dependency>
 <dependency>
     <groupId>io.github.damiangrudzien</groupId>
     <artifactId>cursus-kafka</artifactId>
-    <version>1.0.0</version>
+    <version>0.5.0</version>
 </dependency>
 ```
 
@@ -83,7 +83,7 @@ Or import the BOM once and leave the versions out of every `cursus-*` dependency
         <dependency>
             <groupId>io.github.damiangrudzien</groupId>
             <artifactId>cursus-bom</artifactId>
-            <version>1.0.0</version>
+            <version>0.5.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -167,7 +167,7 @@ build. Use `MongoOutboxService` inside your own MongoDB transaction instead:
 <dependency>
     <groupId>io.github.damiangrudzien</groupId>
     <artifactId>cursus-mongodb</artifactId>
-    <version>1.0.0</version>
+    <version>0.5.0</version>
 </dependency>
 ```
 
@@ -218,7 +218,7 @@ build-time choice):
 <dependency>
     <groupId>io.github.damiangrudzien</groupId>
     <artifactId>cursus-rabbitmq</artifactId>
-    <version>1.0.0</version>
+    <version>0.5.0</version>
 </dependency>
 ```
 
@@ -579,8 +579,14 @@ headers are stored as given, and `OutboxDeadEvent` and `OutboxAdministration` se
 ## Compatibility and versioning
 
 Cursus follows [semantic versioning](https://semver.org/). Everything outside an `*.internal`
-package is public API, and so is every `quarkus.cursus.*` property and metric name: no breaking
-changes before 2.0. `*.internal` packages may change in any release.
+package is public API, and so is every `quarkus.cursus.*` property, metric name and message
+header; `*.internal` packages may change in any release.
+
+**Cursus is at 0.x**, so the API isn't frozen yet: a minor release (0.6.0) may still change it,
+and its release notes say what changed and how to migrate. A patch release (0.5.1) never breaks
+anything. From 1.0.0 on, breaking changes wait for 2.0. Two things are fixed from the first
+release regardless: the database schema only ever moves forward through new migration scripts,
+and a stored event stays readable by every later release.
 
 The bytecode targets Java 17; CI runs the full suite on JDK 17, 21 and 25 and a native build. Each
 release is built against one Quarkus version and declares the minimum it supports in its extension

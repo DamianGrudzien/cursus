@@ -9,6 +9,6 @@ metadata:
   guide: "https://github.com/DamianGrudzien/cursus"
   categories:
     - "messaging"
-  status: "stable"
+  status: "preview"
   config:
     - "quarkus.cursus.kafka."

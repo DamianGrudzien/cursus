@@ -13,6 +13,6 @@ metadata:
   categories:
     - "messaging"
     - "data"
-  status: "stable"
+  status: "preview"
   config:
     - "quarkus.cursus.jdbc."
