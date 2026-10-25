@@ -239,12 +239,14 @@ public class JdbcOutboxRepository
         return claimEvents(
                 batchSize,
                 conn -> {
-                    PreparedStatement ps = conn.prepareStatement(isPostgres(conn) ? pgLockPendingHeadsSql : lockPendingSql);
+                    PreparedStatement ps = conn.prepareStatement(
+                            isPostgres(conn) ? pgLockPendingHeadsSql : lockPendingSql);
                     ps.setInt(1, batchSize);
                     return ps;
                 },
                 (conn, ids, lease) -> {
-                    PreparedStatement ps = conn.prepareStatement(withIdList(OutboxSql.CLAIM_PENDING_SQL_PREFIX, ids.size()));
+                    PreparedStatement ps = conn.prepareStatement(
+                            withIdList(OutboxSql.CLAIM_PENDING_SQL_PREFIX, ids.size()));
                     ps.setTimestamp(1, lease, utcCalendar());
                     ps.setString(2, instanceId);
                     bindIds(ps, 3, ids);
@@ -392,8 +394,8 @@ public class JdbcOutboxRepository
             prefix++;
         }
         if (prefix < locked.size()) {
-            log.debugf("Chain tail of aggregate %s cut from %s to %s event(s): a row in between is " +
-                    "locked by another transaction.", head.aggregateId(), locked.size(), prefix);
+            log.debugf("Chain tail of aggregate %s cut from %s to %s event(s): a row in between is "
+                    + "locked by another transaction.", head.aggregateId(), locked.size(), prefix);
         }
         return locked.subList(0, prefix);
     }
@@ -435,7 +437,8 @@ public class JdbcOutboxRepository
                     return ps;
                 },
                 (conn, ids, lease) -> {
-                    PreparedStatement ps = conn.prepareStatement(withIdList(OutboxSql.CLAIM_FAILED_SQL_PREFIX, ids.size()));
+                    PreparedStatement ps = conn.prepareStatement(
+                            withIdList(OutboxSql.CLAIM_FAILED_SQL_PREFIX, ids.size()));
                     ps.setTimestamp(1, lease, utcCalendar());
                     ps.setString(2, instanceId);
                     ps.setInt(3, maxRetryCount);
@@ -499,9 +502,9 @@ public class JdbcOutboxRepository
     }
 
     private void warnUpdateSkipped(OutboxEvent event) {
-        log.warnf("Outbox event update skipped: lease no longer owned by this instance " +
-                        "(id=%s, attemptedStatus=%s, instanceId=%s). The event was likely " +
-                        "reclaimed by another instance after a stale-lock recovery.",
+        log.warnf("Outbox event update skipped: lease no longer owned by this instance "
+                        + "(id=%s, attemptedStatus=%s, instanceId=%s). The event was likely "
+                        + "reclaimed by another instance after a stale-lock recovery.",
                 event.getId(), event.getStatus(), instanceId);
     }
 
@@ -517,7 +520,8 @@ public class JdbcOutboxRepository
         if (limit < 1) {
             throw new IllegalArgumentException("limit must be at least 1, but was: " + limit);
         }
-        String sql = status == OutboxEventStatus.FAILED ? OutboxSql.SELECT_FAILED_PAGE_SQL : OutboxSql.SELECT_BY_STATUS_PAGE_SQL;
+        String sql = status == OutboxEventStatus.FAILED
+                ? OutboxSql.SELECT_FAILED_PAGE_SQL : OutboxSql.SELECT_BY_STATUS_PAGE_SQL;
         List<OutboxEvent> events = new ArrayList<>();
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -590,7 +594,8 @@ public class JdbcOutboxRepository
         long oldestPendingAgeSeconds = oldestPendingCreatedAt != null
                 ? Math.max(0, Duration.between(oldestPendingCreatedAt, Instant.now()).getSeconds())
                 : 0;
-        return new OutboxBacklogStats(pending, failed, dead, oldestPendingAgeSeconds, blockedAggregates, blockedPending);
+        return new OutboxBacklogStats(pending, failed, dead, oldestPendingAgeSeconds, blockedAggregates,
+                blockedPending);
     }
 
     @Override
@@ -709,7 +714,8 @@ public class JdbcOutboxRepository
         try (Connection conn = dataSource.getConnection()) {
             if (dialect(conn) != OutboxSql.Dialect.MYSQL) return;
             int isolation = conn.getTransactionIsolation();
-            if (isolation == Connection.TRANSACTION_REPEATABLE_READ || isolation == Connection.TRANSACTION_SERIALIZABLE) {
+            if (isolation == Connection.TRANSACTION_REPEATABLE_READ
+                    || isolation == Connection.TRANSACTION_SERIALIZABLE) {
                 log.warnf("The outbox datasource runs at %s on %s: the outbox claims' locking reads take gap "
                                 + "locks there, which deadlock with concurrent outbox inserts (your business "
                                 + "transactions fail with \"Deadlock found\"). Set "
@@ -726,9 +732,13 @@ public class JdbcOutboxRepository
     // PostgreSQL/MariaDB extension MySQL 8.x rejects (see OutboxSql.CREATE_INDEX_SQL), so
     // CREATE_INDEX_SQL and the other CREATE_*_INDEX_SQL constants are plain, portable
     // "CREATE INDEX" statements and existence is checked here instead, uniformly across every
-    // supported dialect.
+    // supported dialect. On PostgreSQL in the connection's current schema - the one the
+    // unqualified CREATE statements write to: with no schema given, an outbox_events table of
+    // another schema in the same database would answer for this one, and its indexes would never
+    // be created. (MySQL/MariaDB have no schemas within a database; the catalog is the database.)
     private void createIndexIfMissing(Connection conn, String indexName, String createIndexSql) throws SQLException {
-        try (ResultSet rs = conn.getMetaData().getIndexInfo(conn.getCatalog(), null, "outbox_events", false, false)) {
+        String schema = isPostgres(conn) ? conn.getSchema() : null;
+        try (ResultSet rs = conn.getMetaData().getIndexInfo(conn.getCatalog(), schema, "outbox_events", false, false)) {
             while (rs.next()) {
                 if (indexName.equalsIgnoreCase(rs.getString("INDEX_NAME"))) {
                     return;
@@ -738,8 +748,8 @@ public class JdbcOutboxRepository
         try (Statement stmt = conn.createStatement()) {
             stmt.execute(createIndexSql);
         } catch (SQLException ex) {
-            log.warnf("Failed to create index %s on outbox_events (may already exist from a " +
-                    "concurrent startup, or the schema is Flyway/Liquibase-managed): %s",
+            log.warnf("Failed to create index %s on outbox_events (may already exist from a "
+                    + "concurrent startup, or the schema is Flyway/Liquibase-managed): %s",
                     indexName, ex.getMessage());
         }
     }

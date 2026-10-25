@@ -1,7 +1,6 @@
 package io.github.damiangrudzien.cursus.core.internal;
 
 import io.github.damiangrudzien.cursus.core.config.OutboxConfig;
-import io.github.damiangrudzien.cursus.core.internal.OutboxMetrics;
 import io.github.damiangrudzien.cursus.core.internal.tracing.OutboxTracing;
 import io.github.damiangrudzien.cursus.core.model.OutboxEvent;
 import io.github.damiangrudzien.cursus.core.model.OutboxEventStatus;
@@ -129,9 +128,9 @@ class OutboxProcessorTest {
 
     /**
      * Regression test for the bug where OutboxProcessor.processAsyncEvent() called
-     * handlePublishFailure() itself on a synchronous publisher exception, AND the
-     * mapEvents.forEach loop called it again after unwrapping the resulting failed future —
-     * double-incrementing retryCount for a single real failure.
+     * handlePublishFailure() itself on a synchronous publisher exception, AND awaiting the
+     * resulting failed future called it again — double-incrementing retryCount for a single real
+     * failure.
      */
     @Test
     void givenPendingEvent_whenPublisherFailsSynchronously_thenRetryCountIncrementsExactlyOnce() {
@@ -251,16 +250,17 @@ class OutboxProcessorTest {
     @Test
     void givenUpdateFailsWhileMarkingEventDead_thenDeadIsNeverNotified() {
         OutboxEvent event = OutboxRepositoryMock.pendingEvent("A");
-        event.markFailed("boom", Duration.ZERO);
-        event.markFailed("boom", Duration.ZERO);
-        event.markFailed("boom", Duration.ZERO);
-        event.markFailed("boom", Duration.ZERO);
-        // retryCount is now 4; default quarkus.cursus.retry.max-attempts is 5, so one more failure kills it.
+        for (int i = 1; i < config.retry().maxAttempts(); i++) {
+            event.markFailed("boom", Duration.ZERO);
+        }
+        // retryCount is now max-attempts - 1, so one more failure kills it.
+        boolean[] deadWriteAttempted = {false};
 
         OutboxRepositoryMock poisonedRepository = new OutboxRepositoryMock() {
             @Override
             public void update(OutboxEvent e) {
                 if (e.getStatus() == OutboxEventStatus.DEAD) {
+                    deadWriteAttempted[0] = true;
                     throw new IllegalStateException("simulated persistence failure while marking DEAD");
                 }
                 super.update(e);
@@ -273,8 +273,44 @@ class OutboxProcessorTest {
 
         processor.processOutbox();
 
+        assertThat(deadWriteAttempted[0]).as("the event must have reached DEAD").isTrue();
         assertThat(deadEvents).isEmpty();
         assertThat(counter(OutboxMetrics.METRIC_DEAD)).isEqualTo(0.0);
+    }
+
+    /**
+     * A timed-out attempt has no exception message of its own (the JDK's TimeoutException has
+     * none): the event must still record why, and going DEAD that way must still be reported -
+     * a null lastError used to make the MDC throw before the ERROR log, the counter and the CDI
+     * event.
+     */
+    @Test
+    void givenAttemptsThatTimeOut_whenTheLastOneDoes_thenTheDeadEventIsReportedWithAReason() {
+        config = new SmallRyeConfigBuilder()
+                .withMapping(OutboxConfig.class)
+                .withDefaultValue("quarkus.cursus.publish.timeout", "PT0.3S")
+                .withDefaultValue("quarkus.cursus.retry.max-attempts", "1")
+                .build()
+                .getConfigMapping(OutboxConfig.class);
+        ChainRepository chainRepository = new ChainRepository();
+        seedChain(chainRepository, "A", 1);
+        RecordingPublisher recordingPublisher = new RecordingPublisher();
+        recordingPublisher.hanging.add("A1");
+
+        newProcessor(chainRepository, recordingPublisher).processOutbox();
+
+        OutboxEvent dead = chainRepository.get("A1");
+        assertThat(dead.getStatus()).isEqualTo(OutboxEventStatus.DEAD);
+        assertThat(dead.getLastError()).contains("publish budget", "PT0.3S");
+        assertThat(counter(OutboxMetrics.METRIC_DEAD)).isEqualTo(1.0);
+        assertThat(deadEvents).extracting(e -> e.getOutboxEvent().getId()).containsExactly("A1");
+    }
+
+    @Test
+    void givenAnExceptionWithoutAMessage_thenTheFailureMessageIsItsType() {
+        assertThat(OutboxProcessor.failureMessage(new NullPointerException()))
+                .isEqualTo("java.lang.NullPointerException");
+        assertThat(OutboxProcessor.failureMessage(new IllegalStateException("boom"))).isEqualTo("boom");
     }
 
     /**
@@ -312,8 +348,8 @@ class OutboxProcessorTest {
     // -------------------------------------------------------------------------
 
     /**
-     * A real repository never returns two events of one aggregate in the same
-     * claim, so a backlog concentrated on one aggregate used to drain at one event per polling
+     * Draining: a real repository never returns two events of one aggregate in the same claim
+     * (without chains), so a backlog concentrated on one aggregate used to drain at one event per polling
      * interval. {@link OneEventPerClaimRepository} reproduces that cap; one scheduled run must now
      * keep claiming until the backlog is empty.
      */
@@ -924,10 +960,6 @@ class OutboxProcessorTest {
                 InstanceMocks.of(transformer));
     }
 
-    /**
-     * Mimics the real repositories' per-aggregate cap (never two events of one aggregate per
-     * claim) in its simplest form — at most one event per claim — and counts claims.
-     */
     /** Throws on its first claim, then claims normally. */
     private static class ConflictingClaimRepository extends OutboxRepositoryMock {
         final boolean transientConflict;
@@ -970,6 +1002,10 @@ class OutboxProcessorTest {
         assertThrows(OutboxPersistenceException.class, processor::processOutbox);
     }
 
+    /**
+     * Mimics the real repositories' per-aggregate cap (never two events of one aggregate per
+     * claim) in its simplest form — at most one event per claim — and counts claims.
+     */
     private static class OneEventPerClaimRepository extends OutboxRepositoryMock {
         int claims;
 

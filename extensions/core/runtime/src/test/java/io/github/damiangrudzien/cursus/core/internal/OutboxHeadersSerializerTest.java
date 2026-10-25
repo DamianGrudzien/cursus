@@ -14,12 +14,9 @@ import static org.assertj.core.api.Assertions.*;
 /**
  * Unit tests for {@link OutboxHeadersSerializer}.
  *
- * Covers:
- * - Happy path: serialize → deserialize round trip
- * - Edge cases: null, empty, single entry
- * - Values with special characters (= ; { } " spaces)
- * - Legacy format backwards compatibility
- * - Immutability of returned map
+ * Covers the serialize → deserialize round trip, null/empty/single-entry edge cases, values with
+ * special characters (= ; { } " spaces), unreadable stored values (read as the marker header) and
+ * the immutability of the returned map.
  */
 class OutboxHeadersSerializerTest {
 

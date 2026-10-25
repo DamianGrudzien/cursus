@@ -589,7 +589,9 @@ quarkus.cursus.health.max-dead=0
 
 A broker outage alone never turns it DOWN: the application should keep accepting writes then —
 that's what the outbox is for — and a DOWN readiness takes the instance out of the load balancer.
-Set `max-oldest-pending-age` well above the outages you want to ride out.
+Set `max-oldest-pending-age` well above the outages you want to ride out. The numbers come from
+the last stats refresh (`measuredAt` in the data); while the storage can't be read, the check keeps
+reporting the last snapshot — the storage's own health check (e.g. the datasource's) covers that.
 `quarkus.cursus.health.enabled=false` (build time) leaves the check out.
 
 ### Dev UI

@@ -173,6 +173,10 @@ public class RabbitmqConfirmingChannel {
         }
         try {
             if (connection == null || !connection.isOpen()) {
+                // A block belongs to the connection it was announced on: one that closed while
+                // blocked never gets its "unblocked", and a stale reason would fail every publish
+                // of the new connection before it even tried.
+                blockedReason = null;
                 connection = factory.newConnection(config.connectionName());
                 connection.addBlockedListener(reason -> {
                     log.warnf("RabbitMQ blocked the outbox publisher's connection: %s", reason);
@@ -234,6 +238,9 @@ public class RabbitmqConfirmingChannel {
     }
 
     private void closed(ShutdownSignalException cause) {
+        if (cause.isHardError()) {
+            blockedReason = null; // the connection is gone, and its block with it
+        }
         List<Pending> lost = new ArrayList<>(byTag.values());
         byTag.clear();
         for (Pending pending : lost) {
@@ -254,6 +261,7 @@ public class RabbitmqConfirmingChannel {
         }
         channel = null;
         connection = null;
+        blockedReason = null;
     }
 
     // The URI without its user info, for messages.

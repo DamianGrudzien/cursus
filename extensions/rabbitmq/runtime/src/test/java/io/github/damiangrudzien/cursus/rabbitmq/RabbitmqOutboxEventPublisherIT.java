@@ -193,6 +193,56 @@ class RabbitmqOutboxEventPublisherIT {
     }
 
     /**
+     * A connection that closes while the broker blocks it never gets its "unblocked": the block
+     * must go with it, or every later publish would fail fast as "blocking" without ever
+     * reconnecting - until the application restarts.
+     */
+    @Test
+    void givenABlockedConnectionThatIsClosed_whenTheAlarmClears_thenPublishingReconnectsAndWorks() throws Exception {
+        String exchange = "ex-" + UUID.randomUUID();
+        String queue = boundQueue(exchange, "OrderCreated");
+        RabbitmqOutboxEventPublisher publisher = publisher(Map.of("quarkus.cursus.rabbitmq.exchange", exchange,
+                "quarkus.cursus.rabbitmq.connection-name", "blocked-then-closed"));
+        publisher.publish(event("order-1", "before"));
+        adminChannel.basicGet(queue, true);
+        try {
+            rabbit.execInContainer("rabbitmqctl", "set_vm_memory_high_watermark", "0.0000001");
+            boolean blocked = false;
+            for (int i = 0; i < 50 && !blocked; i++) {
+                try {
+                    publisher.publishAsync(event("order-1", "during")).get(5, TimeUnit.SECONDS);
+                    Thread.sleep(100);
+                } catch (ExecutionException e) {
+                    blocked = e.getCause().getMessage().contains("blocking");
+                } catch (java.util.concurrent.TimeoutException e) {
+                    // the publish that ran into the alarm
+                }
+            }
+            assertThat(blocked).as("the connection got blocked").isTrue();
+            // Only the publisher's connection (its name is in the client properties): the test's
+            // admin connection must stay. Prints one line per connection closed.
+            var closed = rabbit.execInContainer("sh", "-c", "rabbitmqctl -q list_connections pid client_properties"
+                    + " | grep blocked-then-closed | cut -f1"
+                    + " | while read pid; do rabbitmqctl -q close_connection \"$pid\" 'closed while blocked' && echo closed; done");
+            assertThat(closed.getStdout()).as("the publisher's connection was closed; " + closed.getStderr())
+                    .contains("closed");
+        } finally {
+            rabbit.execInContainer("rabbitmqctl", "set_vm_memory_high_watermark", "0.4");
+        }
+
+        boolean delivered = false;
+        for (int i = 0; i < 50 && !delivered; i++) {
+            try {
+                publisher.publishAsync(event("order-1", "after")).get(5, TimeUnit.SECONDS);
+                delivered = true;
+            } catch (ExecutionException e) {
+                Thread.sleep(200);
+            }
+        }
+        assertThat(delivered).as("publishing works again after the block and the closed connection").isTrue();
+    }
+
+    /**
      * A frozen broker (TCP open, nothing read): once the socket buffers are full, a blocking write
      * would hang until the heartbeat gives up on the connection - minutes, the processor's leases
      * expiring meanwhile. A hand-off may take at most about the publish timeout.

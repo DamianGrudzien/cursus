@@ -105,7 +105,8 @@ public class OtelOutboxTracing implements OutboxTracing {
             public void end(Throwable failure) {
                 if (failure != null) {
                     span.recordException(failure);
-                    span.setStatus(StatusCode.ERROR, String.valueOf(failure.getMessage()));
+                    span.setStatus(StatusCode.ERROR,
+                            failure.getMessage() != null ? failure.getMessage() : failure.getClass().getName());
                 }
                 span.end();
             }

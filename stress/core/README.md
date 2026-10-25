@@ -1,6 +1,8 @@
 # Cursus stress tests
 
 Production-shaped consumer applications for load-testing and chaos-testing the outbox library.
+A test tool only: the control endpoints (`/stress/*`, including crash, shutdown and reset) have no
+authentication — run it locally or in a throwaway environment, never where anyone else can reach it.
 They are not unit tests: each runs as several replicas against a real storage and Kafka,
 generates heavy business traffic, injects faults, and an independent Kafka consumer checks that
 every guarantee the outbox claims still holds.

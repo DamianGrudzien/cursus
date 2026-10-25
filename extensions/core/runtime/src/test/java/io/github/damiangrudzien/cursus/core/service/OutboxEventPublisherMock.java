@@ -43,7 +43,6 @@ public class OutboxEventPublisherMock implements OutboxEventPublisher {
         }
     }
 
-
     @Override
     public CompletableFuture<Void> publishAsync(OutboxEvent event) {
         publishAttempts.add(event);

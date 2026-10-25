@@ -1,18 +1,24 @@
 package io.github.damiangrudzien.cursus.core.service;
 
+import io.github.damiangrudzien.cursus.core.internal.tracing.OutboxTracing;
 import io.github.damiangrudzien.cursus.core.model.OutboxEvent;
 import io.github.damiangrudzien.cursus.core.model.OutboxEventStatus;
+import io.github.damiangrudzien.cursus.core.spi.OutboxPayloadTransformer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.Map;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Regression coverage for {@code OutboxService.validate}'s rejection of a caller-supplied
- * {@code status}/{@code retryCount}/{@code publishedAt} — {@link OutboxEvent}'s generated builder
+ * Regression coverage for the validation {@code OutboxService.publish()} applies
+ * ({@code OutboxEventPreparer.validate}): it rejects a caller-supplied
+ * {@code status}/{@code retryCount}/{@code publishedAt} — {@link OutboxEvent}'s builder
  * exposes every field, including ones only {@code OutboxProcessor}'s {@code mark*()} methods are
  * meant to set, so this is the one place that catches a caller accidentally (or maliciously)
  * publishing an event that already claims to be PUBLISHED/FAILED/DEAD.
@@ -93,13 +99,46 @@ class OutboxServiceTest {
 
         service.publish(event);
 
-        org.assertj.core.api.Assertions.assertThat(repository.get("E1").getPayload()).isEqualTo("}1:\"terces\"{");
-        org.assertj.core.api.Assertions.assertThat(event.getPayload()).isEqualTo("{\"secret\":1}");
+        assertThat(repository.get("E1").getPayload()).isEqualTo("}1:\"terces\"{");
+        assertThat(event.getPayload()).isEqualTo("{\"secret\":1}");
+    }
+
+    @Test
+    void givenAHeaderWithoutAName_whenPublishing_thenThrows() {
+        Map<String, String> headers = new HashMap<>();
+        headers.put(null, "value");
+        OutboxEvent event = validEvent().headers(headers).build();
+
+        assertThatThrownBy(() -> service.publish(event))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("headers must not contain a null or blank name");
+    }
+
+    @Test
+    void givenTracing_whenPublishing_thenTheCapturedEventIsStored() {
+        OutboxTracing capturing = new OutboxTracing() {
+            @Override
+            public OutboxEvent capture(OutboxEvent event) {
+                return OutboxEvent.builder().id(event.getId()).eventType(event.getEventType())
+                        .aggregateType(event.getAggregateType()).aggregateId(event.getAggregateId())
+                        .payload(event.getPayload()).headers(Map.of("traceparent", "captured")).build();
+            }
+
+            @Override
+            public Send startSend(OutboxEvent event) {
+                throw new UnsupportedOperationException();
+            }
+        };
+        service = new OutboxService(repository, InstanceMocks.of(null), capturing);
+
+        service.publish(validEvent().id("T1").build());
+
+        assertThat(repository.get("T1").getHeaders()).containsEntry("traceparent", "captured");
     }
 
     @Test
     void givenPayloadTransformerReturningBlank_whenPublishing_thenThrowsInsteadOfStoringAnEmptyPayload() {
-        service = new OutboxService(repository, InstanceMocks.of(new io.github.damiangrudzien.cursus.core.spi.OutboxPayloadTransformer() {
+        service = new OutboxService(repository, InstanceMocks.of(new OutboxPayloadTransformer() {
             @Override public String encode(OutboxEvent event) { return " "; }
             @Override public String decode(OutboxEvent storedEvent) { return storedEvent.getPayload(); }
         }));

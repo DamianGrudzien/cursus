@@ -31,14 +31,15 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The one end-to-end test in this repo that actually exercises the full pattern against real
- * infrastructure: {@code OutboxService.publish()} (JDBC, real PostgreSQL via Dev Services) →
+ * The end-to-end test of the full pattern in the running application, against real
+ * infrastructure ({@code PackagedEndToEndIT} does the same from outside, against the packaged
+ * jar and the native executable): {@code OutboxService.publish()} (JDBC, real PostgreSQL via Dev Services) →
  * {@code OutboxProcessor}'s scheduled claim/publish/persist cycle (see
  * {@code OutboxProcessingTransactions}) → a real Kafka broker (Testcontainers, via
  * {@link QuarkusTestResKafka} — not Quarkus's Kafka Dev Services, see that class's Javadoc for
  * why) → a plain {@link KafkaConsumer} reading the record back.
  * <p>
- * Every other test in this repo either stops at "the beans wire up" ({@link IntegrationTestIT}),
+ * The other tests either stop at "the beans wire up" ({@link IntegrationTestIT}),
  * exercises {@code JdbcOutboxRepository} directly without going through {@code OutboxProcessor}
  * at all ({@code JdbcOutboxRepositoryTestIT}, which also runs with {@code quarkus.cursus.enabled=false}),
  * or uses an in-memory repository/publisher mock ({@code OutboxProcessorTest}). None of those

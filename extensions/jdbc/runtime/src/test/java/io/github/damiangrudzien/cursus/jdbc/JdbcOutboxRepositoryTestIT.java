@@ -405,8 +405,8 @@ class JdbcOutboxRepositoryTestIT {
                     + "CASE WHEN e = 1 AND a <= 5600 THEN 'FAILED' ELSE 'PENDING' END, "
                     + "CASE WHEN e = 1 AND a <= 5600 THEN 1 ELSE 0 END, "
                     + "now() - interval '2 minutes' + ((a * 3 + e) || ' milliseconds')::interval, "
-                    // A fixed past value, not now(): next_retry_at is a timestamp without time zone,
-                    // and now() would be rendered in the session's (JVM default) time zone.
+                    // A fixed past value: unambiguously before any claim's "now", whatever the
+                    // session's time zone.
                     + "CASE WHEN e = 1 AND a <= 5600 THEN TIMESTAMP '2000-01-01 00:00:00' END "
                     + "FROM generate_series(1, 10000) a, generate_series(1, 3) e");
         }
@@ -455,17 +455,25 @@ class JdbcOutboxRepositoryTestIT {
         }
     }
 
-    /** Auto-create must produce the same aggregate-seq index the Flyway script creates. */
+    /**
+     * Auto-create must produce the aggregate-seq index the Flyway script creates, and the
+     * lease-expiry index stale-lock recovery runs on every cycle.
+     */
     @Test
-    void givenAutoCreatedTable_thenAggregateSeqIndexExists() throws SQLException {
+    void givenAutoCreatedTable_thenTheClaimAndRecoveryIndexesExist() throws SQLException {
         try (Connection connection = dataSource.getConnection();
              PreparedStatement ps = connection.prepareStatement(
-                     "SELECT indexdef FROM pg_indexes WHERE tablename = 'outbox_events' "
-                             + "AND indexname = 'idx_outbox_aggregate_seq'");
+                     "SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'outbox_events' "
+                             + "AND indexname IN ('idx_outbox_aggregate_seq', 'idx_outbox_status_locked_until')");
              ResultSet rs = ps.executeQuery()) {
-            Assertions.assertTrue(rs.next(), "idx_outbox_aggregate_seq is missing");
-            Assertions.assertTrue(rs.getString(1).contains("(aggregate_id, status, seq)"),
-                    "Unexpected index definition: " + rs.getString(1));
+            Map<String, String> indexes = new java.util.HashMap<>();
+            while (rs.next()) {
+                indexes.put(rs.getString(1), rs.getString(2));
+            }
+            Assertions.assertTrue(indexes.getOrDefault("idx_outbox_aggregate_seq", "").contains("(aggregate_id, status, seq)"),
+                    "Unexpected or missing idx_outbox_aggregate_seq: " + indexes);
+            Assertions.assertTrue(indexes.getOrDefault("idx_outbox_status_locked_until", "").contains("(status, locked_until)"),
+                    "Unexpected or missing idx_outbox_status_locked_until: " + indexes);
         }
     }
 

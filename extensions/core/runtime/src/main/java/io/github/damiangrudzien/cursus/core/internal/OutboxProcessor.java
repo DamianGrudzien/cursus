@@ -510,10 +510,16 @@ public class OutboxProcessor {
             return;
         }
         long remainingMillis = Duration.between(Instant.now(), batchDeadline).toMillis();
-        if (remainingMillis <= 0) {
-            throw new TimeoutException("Outbox publish batch deadline exceeded");
+        try {
+            if (remainingMillis <= 0) {
+                throw new TimeoutException();
+            }
+            future.get(remainingMillis, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            // The JDK's TimeoutException has no message, and this one becomes the event's lastError.
+            throw new TimeoutException("No broker acknowledgement within the cycle's publish budget "
+                    + "(quarkus.cursus.publish.timeout=" + config.publish().timeout() + ")");
         }
-        future.get(remainingMillis, TimeUnit.MILLISECONDS);
     }
 
     /**
@@ -646,13 +652,20 @@ public class OutboxProcessor {
         return delay.compareTo(maxDelay) > 0 ? maxDelay : delay;
     }
 
+    // What a failed attempt stores as lastError: the exception's message, or - for one without
+    // (an NPE, a bare TimeoutException) - its type, so a DEAD event always says why.
+    static String failureMessage(Throwable ex) {
+        return ex.getMessage() != null ? ex.getMessage() : ex.toString();
+    }
+
     private void handlePublishFailure(OutboxEvent event, Exception ex) {
-        event.markFailed(ex.getMessage(),
+        String error = failureMessage(ex);
+        event.markFailed(error,
                 retryDelay(event.getRetryCount(), config.retry().baseDelay(), config.retry().maxDelay()));
         int attempts = event.getRetryCount();
 
         log.warnf("Failed to publish outbox event: id=%s, type=%s, aggregateId=%s, attempt=%s, error=%s",
-                event.getId(), event.getEventType(), event.getAggregateId(), attempts, ex.getMessage());
+                event.getId(), event.getEventType(), event.getAggregateId(), attempts, error);
 
         metrics.recordFailed(event.getEventType(), event.getAggregateType());
 
@@ -687,15 +700,15 @@ public class OutboxProcessor {
      */
     private void notifyDead(OutboxEvent event) {
         try {
-            MDC.put(MDC_EVENT_ID, event.getId());
-            MDC.put(MDC_EVENT_TYPE, event.getEventType());
-            MDC.put(MDC_AGGREGATE_TYPE, event.getAggregateType());
-            MDC.put(MDC_AGGREGATE_ID, event.getAggregateId());
-            MDC.put(MDC_RETRY_COUNT, String.valueOf(event.getRetryCount()));
-            MDC.put(MDC_LAST_ERROR, event.getLastError());
+            putMdc(MDC_EVENT_ID, event.getId());
+            putMdc(MDC_EVENT_TYPE, event.getEventType());
+            putMdc(MDC_AGGREGATE_TYPE, event.getAggregateType());
+            putMdc(MDC_AGGREGATE_ID, event.getAggregateId());
+            putMdc(MDC_RETRY_COUNT, String.valueOf(event.getRetryCount()));
+            putMdc(MDC_LAST_ERROR, event.getLastError());
 
-            log.errorf("[OUTBOX-DEAD] Event exceeded max retry attempts and requires manual intervention. " +
-                            "eventId=%s, eventType=%s, aggregateType=%s, aggregateId=%s, attempts=%s, lastError=%s",
+            log.errorf("[OUTBOX-DEAD] Event exceeded max retry attempts and requires manual intervention. "
+                            + "eventId=%s, eventType=%s, aggregateType=%s, aggregateId=%s, attempts=%s, lastError=%s",
                     event.getId(),
                     event.getEventType(),
                     event.getAggregateType(),
@@ -717,11 +730,19 @@ public class OutboxProcessor {
         // fireAsync(), not fire(): reaches @ObservesAsync handlers without blocking this thread.
         deadEventBus.fireAsync(new OutboxDeadEvent(event, event.getRetryCount()))
                 .exceptionally(ex -> {
-                    log.errorf(ex, "OutboxDeadEvent observer threw an exception. " +
-                                    "The event is still marked DEAD in the database. Error: %s",
+                    log.errorf(ex, "OutboxDeadEvent observer threw an exception. "
+                                    + "The event is still marked DEAD in the database. Error: %s",
                             ex.getMessage());
                     return null;
                 });
+    }
+
+    // JBoss LogManager's MDC rejects a null value with an NPE, which would abort notifyDead()
+    // before the ERROR log, the counter and the CDI event - so a missing value is just left out.
+    private static void putMdc(String key, String value) {
+        if (value != null) {
+            MDC.put(key, value);
+        }
     }
 
     // -------------------------------------------------------------------------

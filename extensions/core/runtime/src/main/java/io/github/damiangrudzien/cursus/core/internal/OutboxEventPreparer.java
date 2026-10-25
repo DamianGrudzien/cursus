@@ -28,14 +28,19 @@ public final class OutboxEventPreparer {
      * a caller passing e.g. {@code status(PUBLISHED)} would silently persist a row claiming
      * delivery that never happened.
      *
-     * @throws IllegalArgumentException if any required field is null/blank, or if {@code status}/
-     *         {@code retryCount}/{@code publishedAt} aren't the builder's PENDING-event defaults
+     * @throws IllegalArgumentException if any required field is null/blank, a header name is
+     *         null/blank, or {@code status}/{@code retryCount}/{@code publishedAt} aren't the
+     *         builder's PENDING-event defaults
      */
     public static void validate(OutboxEvent event) {
         requireNonBlank(event.getEventType(), "eventType");
         requireNonBlank(event.getAggregateType(), "aggregateType");
         requireNonBlank(event.getAggregateId(), "aggregateId");
         requireNonBlank(event.getPayload(), "payload");
+        // A null name can't be stored (JSON, BSON) or sent as a broker header.
+        if (event.getHeaders().keySet().stream().anyMatch(name -> name == null || name.isBlank())) {
+            throw new IllegalArgumentException("OutboxEvent.headers must not contain a null or blank name");
+        }
 
         if (event.getStatus() != OutboxEventStatus.PENDING) {
             throw new IllegalArgumentException(

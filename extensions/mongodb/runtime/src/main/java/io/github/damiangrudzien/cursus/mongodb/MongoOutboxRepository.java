@@ -1,5 +1,6 @@
 package io.github.damiangrudzien.cursus.mongodb;
 
+import com.mongodb.MongoCommandException;
 import com.mongodb.MongoException;
 import com.mongodb.client.ClientSession;
 import com.mongodb.client.MongoClient;
@@ -102,6 +103,9 @@ public class MongoOutboxRepository
     // MongoClientBeanUtil's name of the default client.
     private static final String DEFAULT_CLIENT_NAME = "<default>";
 
+    // The server's error code for creating a collection that already exists.
+    private static final int NAMESPACE_EXISTS = 48;
+
     private final MongoClient mongoClient;
     private final OutboxConfig config;
     private final OutboxMongodbConfig mongoConfig;
@@ -173,12 +177,12 @@ public class MongoOutboxRepository
         String name = mongoConfig.collectionName();
         Set<String> existing = db.listCollectionNames().into(new HashSet<>());
         if (!existing.contains(name)) {
-            db.createCollection(name);
+            createCollection(db, name);
         }
         // Created up front: implicitly creating it inside the first publishing transactions
         // makes concurrent ones conflict on the collection's creation itself.
         if (!existing.contains(countersCollectionName())) {
-            db.createCollection(countersCollectionName());
+            createCollection(db, countersCollectionName());
         }
         MongoCollection<Document> coll = db.getCollection(name);
         // Covers the claim's pass over the PENDING events (see claimPending): no document fetch.
@@ -188,6 +192,18 @@ public class MongoOutboxRepository
         coll.createIndex(Indexes.ascending("status", "publishedAt"));
         coll.createIndex(Indexes.ascending("status", "createdAt"));
         log.infof("Outbox MongoDB collection initialized (instanceId=%s).", instanceId);
+    }
+
+    // Instances starting together (several replicas of a first deployment) can all see the
+    // collection missing: the ones losing the race get NamespaceExists, which is what they wanted.
+    private static void createCollection(MongoDatabase db, String name) {
+        try {
+            db.createCollection(name);
+        } catch (MongoCommandException e) {
+            if (e.getErrorCode() != NAMESPACE_EXISTS) {
+                throw e;
+            }
+        }
     }
 
     @Override

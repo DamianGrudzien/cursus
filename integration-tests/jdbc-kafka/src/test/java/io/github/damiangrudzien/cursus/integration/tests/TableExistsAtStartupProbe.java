@@ -18,7 +18,7 @@ import java.sql.SQLException;
  * chosen specifically so jobs start before regular observers). If the outbox table is not
  * already there by the time an observer at this exact priority tier runs, no
  * {@code @Scheduled} job could safely run yet either — this is the precise boundary condition
- * that used to race.
+ * that used to race (see {@code JdbcOutboxRecorder}).
  */
 @ApplicationScoped
 public class TableExistsAtStartupProbe {

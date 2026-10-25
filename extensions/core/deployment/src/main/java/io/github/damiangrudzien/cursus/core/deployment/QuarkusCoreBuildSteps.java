@@ -39,8 +39,9 @@ import java.util.List;
  * Build-time steps that turn {@code cursus-core} into a proper Quarkus extension:
  * registering the extension's {@link FeatureBuildItem}, exposing its runtime CDI beans to ArC,
  * making the runtime jar visible to sibling extensions' own Jandex-based build-time scans,
- * validating storage-agnostic {@code OutboxConfig} rules at build time and again at startup, and
- * — in dev mode — the Dev UI card.
+ * validating storage-agnostic {@code OutboxConfig} rules at build time and again at startup, the
+ * optional integrations (the readiness check with {@code quarkus-smallrye-health}, trace
+ * propagation with {@code quarkus-opentelemetry}), and — in dev mode — the Dev UI card.
  */
 public class QuarkusCoreBuildSteps {
 

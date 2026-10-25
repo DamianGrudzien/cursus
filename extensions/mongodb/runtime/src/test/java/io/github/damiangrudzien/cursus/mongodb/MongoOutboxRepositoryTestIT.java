@@ -72,6 +72,19 @@ class MongoOutboxRepositoryTestIT {
         }
     }
 
+    /** Replicas of a first deployment start together: all of them may try to create the collections. */
+    @Test
+    void givenInstancesStartingTogether_whenAllCreateTheCollections_thenNoneFails() {
+        afterEach(); // start without the collections
+        List<CompletableFuture<Void>> starts = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            MongoOutboxRepository instance = new MongoOutboxRepository(mongoClient, config, mongoConfig, databaseName);
+            starts.add(CompletableFuture.runAsync(instance::createCollectionIfNotExists));
+        }
+
+        Assertions.assertDoesNotThrow(() -> CompletableFuture.allOf(starts.toArray(CompletableFuture[]::new)).join());
+    }
+
     @Test
     void givenSavedEvent_whenClaimed_thenReturnedAndMarkedProcessing() {
         OutboxEvent event = pendingEvent(UUID.randomUUID().toString());
