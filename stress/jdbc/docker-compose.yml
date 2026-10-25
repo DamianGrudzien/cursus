@@ -8,7 +8,8 @@
 
 include:
   - ../core/docker-compose.common.yml
-  - ../core/docker-compose.kafka.yml
+  # KAFKA_TOPOLOGY=kafka-cluster: three brokers, replication factor 3 (stress.sh sets the rest)
+  - ../core/docker-compose.${KAFKA_TOPOLOGY:-kafka}.yml
 
 x-app: &app
   build:
@@ -25,7 +26,8 @@ x-app: &app
   environment: &app-env
     DB_URL: jdbc:postgresql://postgres:5432/outbox
     VERIFIER_DB_URL: jdbc:postgresql://verifier-db:5432/verifier
-    KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP:-kafka:9092}
+    VERIFIER_TOPIC_REPLICATION_FACTOR: ${TOPIC_REPLICATION_FACTOR:-1}
     VERIFIER_ENABLED: "false"
     DB_POOL_MAX_SIZE: "40"
     # Overridable per run: DRAIN=PT0S disables the drain loop, MAX_EVENTS_PER_AGGREGATE sets

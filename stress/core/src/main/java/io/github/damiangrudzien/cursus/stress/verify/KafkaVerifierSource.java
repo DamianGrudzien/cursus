@@ -44,6 +44,10 @@ public class KafkaVerifierSource implements VerifierSource {
     @ConfigProperty(name = "stress.verifier.topic-partitions")
     int topicPartitions;
 
+    // 3 on the production-like Kafka cluster (KAFKA_TOPOLOGY=kafka-cluster).
+    @ConfigProperty(name = "stress.verifier.topic-replication-factor", defaultValue = "1")
+    short replicationFactor;
+
     @ConfigProperty(name = "quarkus.cursus.kafka.producer.bootstrap-servers")
     String bootstrapServers;
 
@@ -127,7 +131,7 @@ public class KafkaVerifierSource implements VerifierSource {
                 Set<String> existing = admin.listTopics().names().get(10, TimeUnit.SECONDS);
                 List<NewTopic> missing = Shop.TOPICS.stream()
                         .filter(t -> !existing.contains(t))
-                        .map(t -> new NewTopic(t, topicPartitions, (short) 1))
+                        .map(t -> new NewTopic(t, topicPartitions, replicationFactor))
                         .toList();
                 if (!missing.isEmpty()) {
                     admin.createTopics(missing).all().get(10, TimeUnit.SECONDS);

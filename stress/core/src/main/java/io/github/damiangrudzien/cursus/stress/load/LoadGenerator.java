@@ -2,6 +2,7 @@ package io.github.damiangrudzien.cursus.stress.load;
 
 import io.github.damiangrudzien.cursus.stress.shop.IntentionalRollbackException;
 import io.github.damiangrudzien.cursus.stress.shop.ShopStore;
+import io.github.damiangrudzien.cursus.stress.shop.StressEvents;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import io.quarkus.runtime.ShutdownEvent;
@@ -42,6 +43,9 @@ public class LoadGenerator {
     ShopStore shop;
 
     @Inject
+    StressEvents events;
+
+    @Inject
     MeterRegistry registry;
 
     private volatile Run current;
@@ -51,6 +55,7 @@ public class LoadGenerator {
             throw new IllegalStateException("A load run is already in progress");
         }
         LoadProfile profile = requested.withDefaults();
+        events.setPaddingBytes(profile.payloadBytes());
         Run run = new Run(profile);
         ExecutorService workers = Executors.newFixedThreadPool(profile.threads(), r -> {
             Thread thread = new Thread(r, "stress-load");

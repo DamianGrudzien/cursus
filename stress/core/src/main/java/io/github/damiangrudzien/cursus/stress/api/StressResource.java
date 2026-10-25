@@ -54,7 +54,7 @@ public class StressResource {
     @Path("/load")
     public LoadGenerator.Status startLoad(LoadProfile profile) {
         try {
-            return loadGenerator.start(profile == null ? new LoadProfile(null, null, null, null, null, null, null) : profile);
+            return loadGenerator.start(profile == null ? new LoadProfile(null, null, null, null, null, null, null, null) : profile);
         } catch (IllegalStateException e) {
             throw new WebApplicationException(e.getMessage(), Response.Status.CONFLICT);
         }

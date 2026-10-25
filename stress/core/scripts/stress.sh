@@ -10,7 +10,7 @@
 #   ./scripts/stress.sh <scenario>         steady | flaky-broker | broker-outage | instance-crash
 #                                          | poison | slow-broker | hot-aggregates
 #                                          | hot-aggregates-heavy | hot-aggregates-chaos
-#                                          | long-outage | cold-start-outage
+#                                          | long-outage | cold-start-outage | saturation
 #   ./scripts/stress.sh load <rate/s per replica> <seconds> [extra JSON fields]
 #   ./scripts/stress.sh chaos <failureRate> <ackLossRate> <extraLatencyMs>
 #   ./scripts/stress.sh report | status | reset | down
@@ -21,6 +21,12 @@
 #                 Library knobs for `up`: DRAIN (drain-max-duration,
 #                 default PT5S), MAX_EVENTS_PER_AGGREGATE (default 20) and LINGER_MS (default 5) -
 #                 see docker-compose.yml.
+#                 Production-like runs (`up`): KAFKA_TOPOLOGY=kafka-cluster (three brokers,
+#                 replication factor 3, min.insync.replicas=2) and NET_DELAY (e.g. 1ms: added to
+#                 every packet the storage and the broker(s) send, with tc netem).
+#                 saturation: SAT_RATES (tx/s per replica per step, default "300 1000 2000 4000"),
+#                 SAT_STEP (seconds per step, default 30), SAT_THREADS (default 32),
+#                 PAYLOAD_BYTES (extra random payload per event, default 0), LABEL (output name).
 set -euo pipefail
 
 CORE_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -41,6 +47,10 @@ DRAIN_TIMEOUT="${DRAIN_TIMEOUT:-600}"
 HOT_RATE="${HOT_RATE:-100}"
 OUTAGE_SECONDS="${OUTAGE_SECONDS:-180}"
 REPORT_URL="http://localhost:8081/stress/report"
+export KAFKA_TOPOLOGY="${KAFKA_TOPOLOGY:-kafka}"
+if [ "$KAFKA_TOPOLOGY" = kafka-cluster ]; then
+  export KAFKA_BOOTSTRAP="kafka:9092,kafka-2:9092,kafka-3:9092" TOPIC_REPLICATION_FACTOR=3
+fi
 
 log() { printf '\n\033[1;34m[%s] %s\033[0m\n' "$(date +%H:%M:%S)" "$*"; }
 
@@ -49,8 +59,24 @@ up() {
   # -DskipTests, not -Dmaven.test.skip: the app's test classpath needs cursus-stress-core's test-jar.
   (cd "$REPO_DIR" && mvn -B -q -pl ":$MODULE" -am package -DskipTests)
   stop_apps
-  log "Starting $STORAGE storage, verifier database, $BROKER, 3 app replicas, prometheus"
+  log "Starting $STORAGE storage, verifier database, $BROKER ($KAFKA_TOPOLOGY), 3 app replicas, prometheus"
   "${COMPOSE[@]}" up -d --build --wait
+  netem
+}
+
+# NET_DELAY: every packet the storage and the broker(s) send is delayed, like a network hop
+# between availability zones. Set inside each container's network namespace by a throwaway
+# netshoot container (the images themselves have no tc); it stays until the container goes.
+netem() {
+  [ -n "${NET_DELAY:-}" ] || return 0
+  local svc id
+  for svc in postgres mysql mariadb mongodb kafka kafka-2 kafka-3 rabbitmq; do
+    id="$("${COMPOSE[@]}" ps -q "$svc" 2>/dev/null || true)"
+    [ -n "$id" ] || continue
+    docker run --rm --net "container:$id" --cap-add NET_ADMIN nicolaka/netshoot:v0.13 \
+      tc qdisc replace dev eth0 root netem delay "$NET_DELAY" limit 100000 > /dev/null
+    log "Network delay $NET_DELAY on $svc"
+  done
 }
 
 # Stops the app replicas from the inside (graceful shutdown endpoint), so recreating them
@@ -64,7 +90,7 @@ stop_apps() {
   while [ -n "$(running_apps)" ]; do sleep 1; done
 }
 
-down() { stop_apps; "${COMPOSE[@]}" down -v; }
+down() { stop_apps; "${COMPOSE[@]}" down -v --remove-orphans; }
 
 running_apps() {
   local app
@@ -324,6 +350,57 @@ cold_start_outage() {
   check_outage cold-start-outage "$((after - before))"
 }
 
+committed_sum() { # what the current load run committed, over all replicas
+  local app total=0 value
+  for app in $(running_apps); do
+    value="$(curl -fsS "http://localhost:${PORTS[$app]}/stress/load" | jq '.committed')"
+    total=$((total + value))
+  done
+  echo "$total"
+}
+
+# Throughput ceiling. Steps of rising load (SAT_RATES per replica, SAT_STEP seconds each), each
+# measured over exactly its own window: what the replicas committed (one event per transaction,
+# no rollbacks) against what the outbox published (cursus.events.published). Once committed/s
+# outgrows published/s the outbox is saturated and a backlog builds. The backlog left after the
+# last step is then drained with no load at all - the outbox's own throughput, CPU to itself.
+saturation() {
+  local out="$MODULE_DIR/target/saturation${LABEL:+-$LABEL}.txt" rate step="${SAT_STEP:-30}"
+  local total=0 c p0 p1 pub backlog t0 t1 base
+  reset; no_chaos
+  # The counters live as long as the replicas, across runs: everything relative to this.
+  base="$(metric_sum cursus_events_published_total)"
+  {
+    echo "saturation: STORAGE=$STORAGE KAFKA_TOPOLOGY=$KAFKA_TOPOLOGY NET_DELAY=${NET_DELAY:-0} PAYLOAD_BYTES=${PAYLOAD_BYTES:-0} threads=${SAT_THREADS:-32}"
+    printf '%-14s %13s %13s %10s\n' "rate/replica" "committed/s" "published/s" "backlog"
+  } | tee "$out"
+  for rate in ${SAT_RATES:-300 1000 2000 4000}; do
+    p0="$(metric_sum cursus_events_published_total)"
+    load "$rate" "$step" "\"threads\": ${SAT_THREADS:-32}, \"rollbackRate\": 0, \"payloadBytes\": ${PAYLOAD_BYTES:-0}"
+    sleep "$step"
+    p1="$(metric_sum cursus_events_published_total)"
+    wait_for_load
+    c="$(committed_sum)"
+    total=$((total + c))
+    pub=$((p1 - p0))
+    backlog=$((total - $(metric_sum cursus_events_published_total) + base))
+    printf '%-14s %13s %13s %10s\n' "$rate" "$((c / step))" "$((pub / step))" "$backlog" | tee -a "$out"
+  done
+  backlog=$((total - $(metric_sum cursus_events_published_total) + base))
+  if [ "$backlog" -gt 1000 ]; then
+    p0="$(metric_sum cursus_events_published_total)"; t0=$(date +%s)
+    while [ $(( $(metric_sum cursus_events_published_total) - base )) -lt "$total" ] && [ $(( $(date +%s) - t0 )) -lt "$DRAIN_TIMEOUT" ]; do
+      sleep 1
+    done
+    t1=$(date +%s)
+    p1="$(metric_sum cursus_events_published_total)"
+    echo "drain (no load): $(( (p1 - p0) / (t1 - t0 > 0 ? t1 - t0 : 1) )) events/s over $((t1 - t0)) s for a backlog of $backlog" | tee -a "$out"
+  else
+    echo "drain: backlog of $backlog after the last step - the outbox kept up with every step" | tee -a "$out"
+  fi
+  finish "saturation${LABEL:+-$LABEL}"
+}
+
 all() {
   local failed=() s
   for s in steady flaky_broker broker_outage instance_crash poison slow_broker hot_aggregates long_outage cold_start_outage; do
@@ -336,7 +413,7 @@ all() {
 mkdir -p "$MODULE_DIR/target"
 cmd="${1:-help}"; shift || true
 case "$cmd" in
-  up|down|report|status|reset|all|load|chaos|steady|poison) "$cmd" "$@" ;;
+  up|down|report|status|reset|all|load|chaos|steady|poison|saturation|netem) "$cmd" "$@" ;;
   flaky-broker) flaky_broker ;;
   broker-outage|kafka-outage) broker_outage ;;
   instance-crash) instance_crash ;;

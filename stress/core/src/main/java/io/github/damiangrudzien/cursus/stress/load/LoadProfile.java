@@ -13,6 +13,8 @@ package io.github.damiangrudzien.cursus.stress.load;
  * @param hotSkus        number of distinct SKUs - fewer means hotter aggregates
  * @param rollbackRate   fraction of order creations that roll back after writing the outbox row
  * @param poisonRate     fraction of order creations whose event can never be published (DEAD)
+ * @param payloadBytes   extra random (incompressible) bytes in every event's payload, to test
+ *                       larger messages; 0 = the plain ~200-byte business payload
  */
 public record LoadProfile(Integer ratePerSecond,
                           Integer durationSeconds,
@@ -20,7 +22,8 @@ public record LoadProfile(Integer ratePerSecond,
                           Double inventoryShare,
                           Integer hotSkus,
                           Double rollbackRate,
-                          Double poisonRate) {
+                          Double poisonRate,
+                          Integer payloadBytes) {
 
     public LoadProfile withDefaults() {
         return new LoadProfile(
@@ -30,6 +33,7 @@ public record LoadProfile(Integer ratePerSecond,
                 inventoryShare == null ? 0.2 : inventoryShare,
                 hotSkus == null ? 500 : hotSkus,
                 rollbackRate == null ? 0.02 : rollbackRate,
-                poisonRate == null ? 0.0 : poisonRate);
+                poisonRate == null ? 0.0 : poisonRate,
+                payloadBytes == null ? 0 : payloadBytes);
     }
 }

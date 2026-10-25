@@ -8,8 +8,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Turns a business change into an outbox event, with the headers the verifier relies on; a
@@ -31,6 +33,22 @@ public class StressEvents {
 
     @ConfigProperty(name = "stress.instance-id")
     String instanceId;
+
+    // Random filler for larger messages (LoadProfile.payloadBytes), made once per run: random so
+    // that neither PostgreSQL's TOAST compression nor a broker can shrink it, shared because
+    // generating it per event would cost more CPU than the outbox does.
+    private volatile String padding = "";
+
+    /** Every following event carries {@code bytes} extra random characters. */
+    public void setPaddingBytes(int bytes) {
+        if (bytes <= 0) {
+            padding = "";
+            return;
+        }
+        byte[] random = new byte[(bytes * 3 + 3) / 4];
+        ThreadLocalRandom.current().nextBytes(random);
+        padding = Base64.getEncoder().withoutPadding().encodeToString(random).substring(0, bytes);
+    }
 
     public OutboxEvent orderEvent(String orderId, String eventType, long seq, boolean poison, Map<String, Object> body) {
         return event(Shop.ORDER_TOPIC, Shop.ORDER_AGGREGATE, orderId, eventType, seq, poison, body);
@@ -59,6 +77,9 @@ public class StressEvents {
         Map<String, Object> payload = new HashMap<>(body);
         payload.put("aggregateId", aggregateId);
         payload.put("seq", seq);
+        if (!padding.isEmpty()) {
+            payload.put("padding", padding);
+        }
 
         return OutboxEvent.builder()
                 .eventType(eventType)
