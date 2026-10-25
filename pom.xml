@@ -72,6 +72,8 @@
         <module>stress/mariadb</module>
         <module>stress/mongodb</module>
         <module>stress/rabbitmq</module>
+        <!-- Not published: a standalone example application (not a child of this POM). -->
+        <module>examples/quickstart</module>
     </modules>
     <!--
         Published to Maven Central (mvn deploy -Prelease): this parent, cursus-bom and the five
@@ -280,6 +282,7 @@
                                 <excludeArtifact>cursus-stress-mysql</excludeArtifact>
                                 <excludeArtifact>cursus-stress-mariadb</excludeArtifact>
                                 <excludeArtifact>cursus-stress-rabbitmq</excludeArtifact>
+                                <excludeArtifact>cursus-example-quickstart</excludeArtifact>
                             </excludeArtifacts>
                         </configuration>
                     </plugin>

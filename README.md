@@ -54,7 +54,8 @@ An application uses one storage module and one publisher module.
 
 ## Getting started
 
-This example uses PostgreSQL with Hibernate ORM and Kafka.
+This example uses PostgreSQL with Hibernate ORM (Panache) and Kafka. A complete, runnable version —
+with a consumer — is [`examples/quickstart`](examples/quickstart): `mvn quarkus:dev` and one `curl`.
 
 ### 1. Add the dependencies
 
@@ -125,7 +126,10 @@ public class OrderService {
 
 `publish()` requires an active transaction (`@Transactional(MANDATORY)`): it throws instead of
 silently opening its own, which would break the atomicity the pattern exists for. If the
-transaction rolls back, the event is never sent.
+transaction rolls back, the event is never sent. Hibernate ORM, Panache, plain JDBC or jOOQ on the
+same datasource all share that transaction — anything that writes through Agroal under JTA.
+Reactive data access (Hibernate Reactive, reactive SQL clients) doesn't take part in JTA, so it
+can't share it yet.
 
 ### 3. Configure
 
@@ -676,8 +680,8 @@ mvn install
 The build needs JDK 17 or newer (a full JDK, not a JRE) and Docker for the Testcontainers-based
 tests; `mvn install -DskipTests` skips them. The extensions live in `extensions/<name>/runtime`
 and `extensions/<name>/deployment`, the end-to-end tests in `integration-tests/`, the load and
-chaos tests in `stress/` (see `stress/core/README.md`); `mvn -pl :cursus-core test` builds one
-module by its artifactId.
+chaos tests in `stress/` (see `stress/core/README.md`), and the example application in
+`examples/quickstart`; `mvn -pl :cursus-core test` builds one module by its artifactId.
 
 ## License
 
