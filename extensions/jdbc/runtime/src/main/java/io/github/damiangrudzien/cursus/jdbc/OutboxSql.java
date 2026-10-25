@@ -30,8 +30,10 @@ final class OutboxSql {
     // takes two rows of the same aggregate (chains add those deliberately, see
     // LOCK_PENDING_TAIL_SQL).
     //
-    // "Earliest" is by seq, a database-assigned, auto-incremented column, not by created_at: created_at comes from the application's clock and can be skewed
-    // between instances or set by the caller, which would reorder an aggregate's events. seq reflects insertion order, which within one aggregate equals commit order as long
+    // "Earliest" is by seq, a database-assigned, auto-incremented column, not by created_at:
+    // created_at comes from the application's clock and can be skewed between instances or set by
+    // the caller, which would reorder an aggregate's events. seq reflects insertion order, which
+    // within one aggregate equals commit order as long
     // as the application serializes writes per aggregate (e.g. by locking the aggregate row in the
     // same transaction) — the same assumption Debezium's outbox router makes. seq is unique, so
     // there are no ties to break. created_at is still what orders aggregates against each other
@@ -497,13 +499,17 @@ final class OutboxSql {
     // DDL
     // -------------------------------------------------------------------------
 
-    // Keep this in sync with the Flyway/Liquibase scripts under
-    // extensions/jdbc/runtime/src/main/resources/db (both PostgreSQL and MySQL) — those are the
-    // schema definition for consumers who disable quarkus.cursus.jdbc.auto-create-table, and must not
-    // drift from what this auto-create path produces.
+    // The auto-create counterpart of the Flyway/Liquibase scripts under
+    // extensions/jdbc/runtime/src/main/resources/db: the same columns with the same types (a
+    // table must not behave differently depending on how it was created), the same unique seq and
+    // an index for every query. What it leaves out is what only the scripts can express portably
+    // or what the library never relies on: PostgreSQL's partial indexes (the full (status, ...)
+    // indexes below serve the same queries), the status CHECK constraint (MySQL scripts: an ENUM)
+    // and created_at's default (the library always sets it). Auto-create only ever creates a
+    // missing table — it never alters an existing one; later schema changes ship as migration
+    // scripts only.
     //
-    // Dialect-specific in three places, filled in by createTableSql() — the same column types the
-    // Flyway/Liquibase scripts use, so a table doesn't differ depending on how it was created:
+    // Dialect-specific in three places, filled in by createTableSql():
     // - {TS}: TIMESTAMPTZ on PostgreSQL; DATETIME(3) on MySQL/MariaDB — never MySQL's
     //   TIMESTAMP, which converts through the session time zone and ends in 2038 (a long retry
     //   backoff can already compute next_retry_at past that); TIMESTAMP(3) elsewhere. Values are
@@ -572,12 +578,20 @@ final class OutboxSql {
     // Supports LOCK_FAILED_SQL_*'s WHERE status = 'FAILED' AND next_retry_at <= ? (and its
     // earliest-per-aggregate correlated subquery) — without this, that query is a sequential
     // scan whenever FAILED rows exist. A full (status, next_retry_at) index, not a partial one:
-    // auto-create keeps its index DDL dialect-agnostic, and MySQL has no partial indexes at all; the Flyway/Liquibase migrations give PostgreSQL
-    // consumers the more targeted partial version instead. Same "IF NOT EXISTS" caveat as
-    // CREATE_INDEX_SQL above.
+    // auto-create keeps its index DDL dialect-agnostic, and MySQL has no partial indexes at all;
+    // the Flyway/Liquibase migrations give PostgreSQL consumers the more targeted partial version
+    // instead. Same "IF NOT EXISTS" caveat as CREATE_INDEX_SQL above.
     static final String CREATE_NEXT_RETRY_AT_INDEX_SQL = """
             CREATE INDEX idx_outbox_status_next_retry_at
             ON outbox_events(status, next_retry_at)
+            """;
+
+    // Supports LOCK_STALE_LOCKS_SQL (WHERE status = 'PROCESSING' AND locked_until < ?), which every
+    // instance runs at the start of every cycle. Same name and columns as the MySQL script's index;
+    // the PostgreSQL script has a partial one on locked_until instead. Same "IF NOT EXISTS" caveat.
+    static final String CREATE_LOCKED_UNTIL_INDEX_SQL = """
+            CREATE INDEX idx_outbox_status_locked_until
+            ON outbox_events(status, locked_until)
             """;
 
     // Serves the per-aggregate predicates of every claim query straight off the index: the

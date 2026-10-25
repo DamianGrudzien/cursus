@@ -77,6 +77,9 @@ public interface OutboxKafkaConfig {
         String bootstrapServers();
 
         /**
+         * Kafka producer {@code acks}: how many replicas must have the record before the broker
+         * acknowledges it — and with it, before the event counts as {@code PUBLISHED}. Anything
+         * below {@code all} can lose an acknowledged event when a partition leader fails.
          * Default: {@code all}
          */
         @WithDefault("all")
@@ -105,6 +108,11 @@ public interface OutboxKafkaConfig {
         Duration linger();
 
         /**
+         * Kafka producer {@code enable.idempotence}: the broker discards a retried record it
+         * already has, and retries can't reorder records within a partition — which keeps an
+         * aggregate's events in order. Turning it off also needs
+         * {@code properties.max.in.flight.requests.per.connection=1} to keep that order (the build
+         * warns otherwise).
          * Default: {@code true}
          */
         @WithDefault("true")

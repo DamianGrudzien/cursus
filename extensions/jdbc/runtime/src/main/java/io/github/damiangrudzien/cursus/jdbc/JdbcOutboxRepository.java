@@ -668,6 +668,7 @@ public class JdbcOutboxRepository
             createIndexIfMissing(conn, "idx_outbox_status_created", OutboxSql.CREATE_INDEX_SQL);
             createIndexIfMissing(conn, "idx_outbox_published_at", OutboxSql.CREATE_PUBLISHED_AT_INDEX_SQL);
             createIndexIfMissing(conn, "idx_outbox_status_next_retry_at", OutboxSql.CREATE_NEXT_RETRY_AT_INDEX_SQL);
+            createIndexIfMissing(conn, "idx_outbox_status_locked_until", OutboxSql.CREATE_LOCKED_UNTIL_INDEX_SQL);
             createIndexIfMissing(conn, "idx_outbox_aggregate_seq", OutboxSql.CREATE_AGGREGATE_SEQ_INDEX_SQL);
             log.infof("Outbox JDBC table initialized (instanceId=%s).", instanceId);
 

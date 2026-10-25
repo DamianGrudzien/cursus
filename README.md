@@ -205,6 +205,18 @@ counter, a small document in `<collection>_counters`), and `withTransaction` ret
 once the first has committed — which is what keeps the aggregate's events in commit order. With
 `startTransaction()`/`commitTransaction()`, retry a `TransientTransactionError` yourself.
 
+With `quarkus.cursus.mongodb.auto-create-collection=false`, create the collection, its
+`<collection>_counters` companion and these indexes yourself before the first publish:
+
+```javascript
+db.outbox_events.createIndex({ status: 1, aggregateId: 1, seq: 1, createdAt: 1, _id: 1 }) // claims
+db.outbox_events.createIndex({ aggregateId: 1, status: 1 })
+db.outbox_events.createIndex({ status: 1, nextRetryAt: 1 })
+db.outbox_events.createIndex({ status: 1, publishedAt: 1 })
+db.outbox_events.createIndex({ status: 1, createdAt: 1 })
+db.createCollection("outbox_events_counters")
+```
+
 A **replica set** is required (a single-node one is fine): standalone `mongod` has no
 multi-document transactions. Everything else — ordering, retries, leases, chains, cleanup,
 metrics, administration and the Dev UI card — works the same as with JDBC.
@@ -457,6 +469,14 @@ quarkus.cursus.jdbc.auto-create-table=false
 
 **Plain SQL**, for a schema owned by a DBA: `db/flyway/postgresql/V1__create_outbox_events.sql` or
 `db/flyway/mysql/V1__create_outbox_events.sql`.
+
+**Auto-create or migrations.** Auto-create (the default) creates the table and its indexes only
+when the table is missing, and never alters an existing one: a later release that changes the
+schema ships the change as a new migration script (`V2__…`) only. So for production, manage the
+table with Flyway or Liquibase from the start. To switch a table auto-create made: on PostgreSQL
+`V1` runs over it unchanged (every statement is `IF NOT EXISTS`); on MySQL/MariaDB drop its five
+`idx_outbox_*` indexes first — `V1` creates them again, and MySQL has no `CREATE INDEX IF NOT
+EXISTS`.
 
 **Column limits:** `id` holds up to 36 characters (a UUID, the default when you don't set one);
 `eventType`, `aggregateType` and `aggregateId` up to 255; on MySQL/MariaDB the payload up to 16 MB

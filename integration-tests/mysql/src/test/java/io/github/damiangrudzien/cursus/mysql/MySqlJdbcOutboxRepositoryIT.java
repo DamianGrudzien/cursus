@@ -76,6 +76,7 @@ class MySqlJdbcOutboxRepositoryIT {
         Assertions.assertTrue(indexes.contains("idx_outbox_status_created"), indexes.toString());
         Assertions.assertTrue(indexes.contains("idx_outbox_aggregate_seq"), indexes.toString());
         Assertions.assertTrue(indexes.contains("idx_outbox_status_next_retry_at"), indexes.toString());
+        Assertions.assertTrue(indexes.contains("idx_outbox_status_locked_until"), indexes.toString());
         Assertions.assertFalse(indexes.contains("idx_outbox_aggregate_status"), indexes.toString());
     }
 
@@ -87,7 +88,7 @@ class MySqlJdbcOutboxRepositoryIT {
     void claim_takesOnlyTheEarliestEventPerAggregate_inInsertionOrderNotCreatedAtOrder() {
         String aggregateId = UUID.randomUUID().toString();
         Instant now = Instant.now();
-        // The first-inserted event carries the latest createdAt (skewed clock).
+        // Order is insertion order, not createdAt: the first-inserted event carries the latest createdAt (skewed clock).
         repository.save(event("W2-1", aggregateId, now.plusSeconds(300)));
         repository.save(event("W2-2", aggregateId, now.minusSeconds(300)));
 

@@ -85,6 +85,10 @@
              the build (CI's native job compiles with GraalVM for JDK 25). -->
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <!-- Reproducible builds: fixed timestamps in every jar, so a published artifact can be
+             rebuilt bit for bit from its tag. Set to the release date before each release (the
+             BOM publishes only a POM and needs none). -->
+        <project.build.outputTimestamp>2026-10-25T00:00:00Z</project.build.outputTimestamp>
         <quarkus.version>3.38.2</quarkus.version>
         <central-publishing-plugin.version>0.11.0</central-publishing-plugin.version>
         <!-- Not in the Quarkus BOM; cursus-rabbitmq uses the plain RabbitMQ Java client. -->
@@ -169,6 +173,13 @@
                             </goals>
                         </execution>
                     </executions>
+                </plugin>
+                <!-- Explicit: Maven 3.9's default binding is 3.1.2, which ignores
+                     project.build.outputTimestamp (reproducible jars need 3.2.0+). -->
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-jar-plugin</artifactId>
+                    <version>3.4.2</version>
                 </plugin>
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>

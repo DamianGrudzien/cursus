@@ -164,8 +164,8 @@ class JdbcOutboxRepositoryTestIT {
 
     /**
      * Regression coverage for the {@code locked_by} guard in {@code OutboxSql.UPDATE_SQL}
-     * ({@code WHERE id = ? AND (locked_by = ? OR locked_by IS NULL)}), which the audited findings
-     * flagged as untested: every existing test used a single repository instance/{@code instanceId},
+     * ({@code WHERE id = ? AND (locked_by = ? OR locked_by IS NULL)}), which once had no test:
+     * every test used a single repository instance/{@code instanceId},
      * so a stale update from an instance that no longer holds the lease was never exercised.
      * Simulates two application instances (two {@code JdbcOutboxRepository} objects, each with
      * its own generated {@code instanceId}, sharing the same real datasource) racing on one
