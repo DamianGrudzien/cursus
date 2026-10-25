@@ -89,4 +89,19 @@ class RabbitmqOutboxEventPublisherTest {
                 .containsEntry(RabbitmqOutboxEventPublisher.HEADER_AGGREGATE_ID, "order-1")
                 .doesNotContainKey(RabbitmqOutboxEventPublisher.HEADER_ROUTING_KEY_OVERRIDE);
     }
+
+    @Test
+    void givenEventHeadersNamedLikeStandardOrControlHeaders_thenOnlyTheLibraryValuesAreSent() {
+        OutboxEvent outboxEvent = event().headers(Map.of(
+                RabbitmqOutboxEventPublisher.HEADER_EVENT_ID, "spoofed-id",
+                RabbitmqOutboxEventPublisher.HEADER_AGGREGATE_ID, "spoofed-aggregate",
+                "_outbox_topic", "other-topic")).build();
+
+        AMQP.BasicProperties properties = publisherWith(Map.of()).properties(outboxEvent);
+
+        assertThat(properties.getHeaders())
+                .containsEntry(RabbitmqOutboxEventPublisher.HEADER_EVENT_ID, "e-1")
+                .containsEntry(RabbitmqOutboxEventPublisher.HEADER_AGGREGATE_ID, "order-1")
+                .doesNotContainKey("_outbox_topic");
+    }
 }

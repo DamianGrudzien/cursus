@@ -293,7 +293,10 @@ A recovered lease doesn't count as a failed attempt, so an event that crashes th
 publishing it (a payload too large for its memory, say) is retried without end instead of going
 `DEAD` — a steadily rising `cursus.events.recovered` is the sign.
 
-Every record carries these headers, plus all headers of the `OutboxEvent`:
+Every record carries these headers, plus the headers of the `OutboxEvent` — except the control
+headers starting with `_outbox_` (read by Cursus, never sent) and any event header named like one
+of these, which always carry Cursus's own values, so an event header copied from an incoming
+request can't fake an event id:
 
 | Header | Value |
 |---|---|
@@ -406,7 +409,7 @@ environment variable stops the application instead of breaking the job later.
 | `quarkus.cursus.kafka.producer.properties.*` | — | Any other producer property, e.g. `…properties.security.protocol=SASL_SSL` |
 | `quarkus.cursus.kafka.topic-prefix` | — | Prefix prepended to the event type to form the topic |
 | `quarkus.cursus.kafka.use-aggregate-type-as-topic-prefix` | `false` | Topic = `{aggregateType}.{eventType}` |
-| `quarkus.cursus.kafka.allow-topic-override-header` | `false` | Let an event's `_outbox_topic` header choose its topic |
+| `quarkus.cursus.kafka.allow-topic-override-header` | `false` | Let an event's `_outbox_topic` header choose its topic — only if event headers never come from untrusted input |
 | `quarkus.cursus.rabbitmq.uri` | `amqp://guest:guest@localhost:5672/%2F` | The broker; `amqps://…` for TLS (verified against the JVM trust store) |
 | `quarkus.cursus.rabbitmq.connection-name` | `cursus-outbox` | Connection name shown in the management UI |
 | `quarkus.cursus.rabbitmq.exchange` | `outbox` | Exchange every event is published to |
@@ -414,7 +417,7 @@ environment variable stops the application instead of breaking the job later.
 | `quarkus.cursus.rabbitmq.exchange-type` | `topic` | Type of the declared exchange: `topic`, `direct`, `fanout` or `headers` |
 | `quarkus.cursus.rabbitmq.routing-key-prefix` | — | Prefix prepended to the event type to form the routing key |
 | `quarkus.cursus.rabbitmq.use-aggregate-type-as-routing-key-prefix` | `false` | Routing key = `{aggregateType}.{eventType}` |
-| `quarkus.cursus.rabbitmq.allow-routing-key-override-header` | `false` | Let an event's `_outbox_routing_key` header choose its routing key |
+| `quarkus.cursus.rabbitmq.allow-routing-key-override-header` | `false` | Let an event's `_outbox_routing_key` header choose its routing key — only if event headers never come from untrusted input |
 | `quarkus.cursus.rabbitmq.mandatory` | `true` | Fail the attempt when no queue is bound for the message |
 | `quarkus.cursus.rabbitmq.content-type` | `application/json` | `content-type` of every message |
 | `quarkus.cursus.rabbitmq.close-timeout` | `PT10S` | How long shutdown waits for outstanding confirms |
@@ -505,7 +508,8 @@ void onDead(@ObservesAsync OutboxDeadEvent dead) {
 ```
 
 Once the cause is fixed, requeue it with `OutboxAdministration` (implemented by both storage
-modules; there is no built-in HTTP endpoint — wire it into your own admin API):
+modules; there is no built-in HTTP endpoint — wire it into your own admin API, behind your
+authorization):
 
 ```java
 @Inject OutboxAdministration admin;

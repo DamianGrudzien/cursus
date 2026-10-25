@@ -1,6 +1,7 @@
 package io.github.damiangrudzien.cursus.kafka;
 
 import io.github.damiangrudzien.cursus.core.config.OutboxConfig;
+import io.github.damiangrudzien.cursus.core.internal.OutboxHeaderNames;
 import io.github.damiangrudzien.cursus.core.model.OutboxEvent;
 import io.github.damiangrudzien.cursus.core.spi.OutboxEventPublisher;
 import io.github.damiangrudzien.cursus.core.spi.OutboxPublishException;
@@ -21,6 +22,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.Set;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
@@ -71,6 +73,11 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
 
     /** Standard header forwarded to Kafka: the outbox event UUID. */
     public static final String HEADER_EVENT_ID = "outbox-event-id";
+
+    // Always the library's values: an event header of the same name is dropped (see
+    // OutboxHeaderNames) - Kafka allows repeated header keys, and a consumer reading the last one
+    // would otherwise get the event's own value.
+    private static final Set<String> STANDARD_HEADERS = Set.of(HEADER_EVENT_ID, HEADER_EVENT_TYPE, HEADER_AGGREGATE_TYPE);
 
     // Kafka's own legal topic-name charset (see org.apache.kafka.common.internals.Topic —
     // not reused directly to avoid depending on an internal class), checked against every
@@ -202,7 +209,8 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
 
     // ---- Header building ----
 
-    private RecordHeaders buildHeaders(OutboxEvent event) {
+    // Package-private for KafkaOutboxEventPublisherTest.
+    RecordHeaders buildHeaders(OutboxEvent event) {
         RecordHeaders headers = new RecordHeaders();
 
         // Standard outbox metadata headers
@@ -212,9 +220,9 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
             addHeader(headers, HEADER_AGGREGATE_TYPE, event.getAggregateType());
         }
 
-        // Forward any custom headers from the event (excluding internal ones)
+        // Forward the event's own headers, except control headers and the standard names above
         event.getHeaders().forEach((k, v) -> {
-            if (!HEADER_TOPIC_OVERRIDE.equals(k)) {
+            if (!OutboxHeaderNames.isControl(k) && !STANDARD_HEADERS.contains(k)) {
                 addHeader(headers, k, v);
             }
         });

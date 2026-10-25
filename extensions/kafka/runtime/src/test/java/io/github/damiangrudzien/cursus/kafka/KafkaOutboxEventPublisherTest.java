@@ -5,9 +5,14 @@ import io.github.damiangrudzien.cursus.core.model.OutboxEvent;
 import io.github.damiangrudzien.cursus.core.spi.OutboxPublishException;
 import io.smallrye.config.SmallRyeConfig;
 import io.smallrye.config.SmallRyeConfigBuilder;
+import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
+import java.util.stream.StreamSupport;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -175,5 +180,31 @@ class KafkaOutboxEventPublisherTest {
         assertThat(resolved).isEqualTo("not a valid topic!");
         assertThatThrownBy(() -> publisher.validateTopicName(resolved, event))
                 .isInstanceOf(OutboxPublishException.class);
+    }
+
+    @Test
+    void givenEventHeadersNamedLikeStandardOrControlHeaders_thenOnlyTheLibraryValuesAreSent() {
+        // e.g. an application copying incoming request headers into the event
+        OutboxEvent event = baseEvent().headers(Map.of(
+                "correlation-id", "c-1",
+                KafkaOutboxEventPublisher.HEADER_EVENT_ID, "spoofed-id",
+                KafkaOutboxEventPublisher.HEADER_EVENT_TYPE, "Spoofed",
+                KafkaOutboxEventPublisher.HEADER_TOPIC_OVERRIDE, "other-topic",
+                "_outbox_routing_key", "other.key")).build();
+
+        RecordHeaders headers = publisherWith(Map.of()).buildHeaders(event);
+
+        assertThat(values(headers, KafkaOutboxEventPublisher.HEADER_EVENT_ID)).containsExactly("1");
+        assertThat(values(headers, KafkaOutboxEventPublisher.HEADER_EVENT_TYPE)).containsExactly("OrderCreated");
+        assertThat(values(headers, "correlation-id")).containsExactly("c-1");
+        assertThat(values(headers, KafkaOutboxEventPublisher.HEADER_TOPIC_OVERRIDE)).isEmpty();
+        assertThat(values(headers, "_outbox_routing_key")).isEmpty();
+    }
+
+    private static List<String> values(RecordHeaders headers, String key) {
+        return StreamSupport.stream(headers.headers(key).spliterator(), false)
+                .map(Header::value)
+                .map(value -> new String(value, StandardCharsets.UTF_8))
+                .toList();
     }
 }

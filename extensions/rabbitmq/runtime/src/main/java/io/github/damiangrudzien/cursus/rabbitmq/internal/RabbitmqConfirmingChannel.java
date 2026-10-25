@@ -21,6 +21,7 @@ import org.jboss.logging.Logger;
 
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
+import java.net.URISyntaxException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -89,14 +90,24 @@ public class RabbitmqConfirmingChannel {
         ConnectionFactory factory = new ConnectionFactory();
         try {
             factory.setUri(config.uri());
-            if (config.uri().startsWith("amqps:")) {
-                // setUri's amqps default trusts every certificate; verify against the JVM's trust
-                // store instead, host name included.
-                factory.useSslProtocol(SSLContext.getDefault());
-                factory.enableHostnameVerification();
-            }
+        } catch (URISyntaxException e) {
+            // Neither the cause nor its message: both quote the whole URI, password included.
+            throw new IllegalStateException("quarkus.cursus.rabbitmq.uri is not a valid AMQP URI: "
+                    + e.getReason() + " at index " + e.getIndex());
         } catch (Exception e) {
-            throw new IllegalStateException("quarkus.cursus.rabbitmq.uri is not a valid AMQP URI", e);
+            // Same here: a decoding error can quote part of the user info.
+            throw new IllegalStateException("quarkus.cursus.rabbitmq.uri is not a valid AMQP URI ("
+                    + e.getClass().getSimpleName() + "); expected amqp[s]://user:password@host:port/vhost");
+        }
+        if (config.uri().startsWith("amqps:")) {
+            // setUri's amqps default trusts every certificate; verify against the JVM's trust
+            // store instead, host name included.
+            try {
+                factory.useSslProtocol(SSLContext.getDefault());
+            } catch (Exception e) {
+                throw new IllegalStateException("Cannot set up TLS for quarkus.cursus.rabbitmq.uri", e);
+            }
+            factory.enableHostnameVerification();
         }
         int timeoutMillis = (int) Math.min(Integer.MAX_VALUE, publishTimeout.toMillis());
         factory.setConnectionTimeout(timeoutMillis);

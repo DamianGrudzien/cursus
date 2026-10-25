@@ -52,7 +52,8 @@ First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
   - The record key is the `aggregateId`.
   - The topic is the event type, optionally prefixed (`topic-prefix`) or combined with the
     aggregate type; the `_outbox_topic` header can override it when explicitly allowed.
-  - Outbox headers are forwarded as Kafka headers.
+  - Outbox headers are forwarded as Kafka headers, except the `_outbox_*` control headers; the
+    standard `outbox-*` headers always carry the library's values.
   - The library's own producer is a qualified bean, so it never collides with a
     `KafkaProducer` the application produces itself.
 - `cursus-rabbitmq`: RabbitMQ publisher (`quarkus.cursus.publisher.type=rabbitmq`).

@@ -1,0 +1,13 @@
+version: 2
+updates:
+  # Pinned action commits (ci.yml)
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+  # Plugins and the few versions the root POM pins itself (Quarkus manages the rest)
+  - package-ecosystem: "maven"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5

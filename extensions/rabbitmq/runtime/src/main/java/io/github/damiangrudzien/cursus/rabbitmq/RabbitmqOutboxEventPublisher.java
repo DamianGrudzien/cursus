@@ -2,6 +2,7 @@ package io.github.damiangrudzien.cursus.rabbitmq;
 
 import com.rabbitmq.client.AMQP;
 import io.github.damiangrudzien.cursus.core.config.OutboxConfig;
+import io.github.damiangrudzien.cursus.core.internal.OutboxHeaderNames;
 import io.github.damiangrudzien.cursus.core.model.OutboxEvent;
 import io.github.damiangrudzien.cursus.core.spi.OutboxEventPublisher;
 import io.github.damiangrudzien.cursus.core.spi.OutboxPublishException;
@@ -144,9 +145,11 @@ public class RabbitmqOutboxEventPublisher implements OutboxEventPublisher {
 
     // Package-private for the test.
     AMQP.BasicProperties properties(OutboxEvent event) {
+        // The event's own headers first, without control headers; the standard ones below then
+        // replace any event header of the same name (see OutboxHeaderNames).
         Map<String, Object> headers = new HashMap<>();
         event.getHeaders().forEach((key, value) -> {
-            if (!HEADER_ROUTING_KEY_OVERRIDE.equals(key) && value != null) {
+            if (!OutboxHeaderNames.isControl(key) && value != null) {
                 headers.put(key, value);
             }
         });
