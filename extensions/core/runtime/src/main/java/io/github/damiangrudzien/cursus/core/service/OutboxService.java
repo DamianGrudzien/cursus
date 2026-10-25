@@ -1,6 +1,7 @@
 package io.github.damiangrudzien.cursus.core.service;
 
 import io.github.damiangrudzien.cursus.core.internal.OutboxEventPreparer;
+import io.github.damiangrudzien.cursus.core.internal.tracing.OutboxTracing;
 import io.github.damiangrudzien.cursus.core.model.OutboxEvent;
 import io.github.damiangrudzien.cursus.core.spi.OutboxPayloadTransformer;
 import io.github.damiangrudzien.cursus.core.spi.OutboxRepository;
@@ -49,12 +50,20 @@ public class OutboxService {
 
     private final OutboxRepository repository;
     private final Instance<OutboxPayloadTransformer> payloadTransformer;
+    private final OutboxTracing tracing;
 
     // Package-private: the bean's dependencies are not API (CDI needs no public constructor).
     @Inject
-    OutboxService(OutboxRepository repository, Instance<OutboxPayloadTransformer> payloadTransformer) {
+    OutboxService(OutboxRepository repository, Instance<OutboxPayloadTransformer> payloadTransformer,
+                  OutboxTracing tracing) {
         this.repository = repository;
         this.payloadTransformer = payloadTransformer;
+        this.tracing = tracing;
+    }
+
+    // For the tests: without tracing.
+    OutboxService(OutboxRepository repository, Instance<OutboxPayloadTransformer> payloadTransformer) {
+        this(repository, payloadTransformer, OutboxTracing.NOOP);
     }
 
     /**
@@ -82,7 +91,7 @@ public class OutboxService {
         OutboxEventPreparer.validate(event);
         log.debugf("Saving outbox event: type=%s, aggregateType=%s, aggregateId=%s",
                 event.getEventType(), event.getAggregateType(), event.getAggregateId());
-        repository.save(OutboxEventPreparer.encode(event, payloadTransformer));
+        repository.save(OutboxEventPreparer.encode(tracing.capture(event), payloadTransformer));
         log.debugf("Outbox event saved: id=%s, type=%s", event.getId(), event.getEventType());
     }
 }

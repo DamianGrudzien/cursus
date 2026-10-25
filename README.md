@@ -13,8 +13,8 @@ aggregate, from as many application instances as you run.
   instance's work is picked up by the others.
 - **Storage:** PostgreSQL, MySQL, MariaDB (JDBC) or MongoDB (replica set). **Broker:** Apache
   Kafka, RabbitMQ, or your own publisher.
-- **Quarkus-native:** proper extensions with build-time validation, Micrometer metrics, a Dev UI
-  card, and native-image support.
+- **Quarkus-native:** proper extensions with build-time validation, Micrometer metrics,
+  OpenTelemetry tracing, a readiness health check, a Dev UI card, and native-image support.
 
 > Cursus is named after the *cursus publicus*, the courier service of the Roman Empire.
 
@@ -412,6 +412,7 @@ environment variable stops the application instead of breaking the job later.
 | `quarkus.cursus.cleanup.batch-size` | `1000` | Rows per cleanup `DELETE` |
 | `quarkus.cursus.cleanup.cron` | `0 0 0 * * ?` | When the cleanup job runs |
 | `quarkus.cursus.metrics.stats-interval` | `PT30S` | Refresh interval of the backlog gauges (and of the health check's numbers) |
+| `quarkus.cursus.tracing.enabled` | `true` | Carry trace context and create send spans (with `quarkus-opentelemetry`); fixed at build time |
 | `quarkus.cursus.health.enabled` | `true` | Register the readiness check (with `quarkus-smallrye-health`); fixed at build time |
 | `quarkus.cursus.health.max-oldest-pending-age` | — | Readiness DOWN while the oldest `PENDING` event is older than this |
 | `quarkus.cursus.health.max-dead` | — | Readiness DOWN while there are more `DEAD` events than this |
@@ -552,6 +553,22 @@ boolean requeued = admin.requeueDeadEvent(eventId); // back to PENDING with fres
 
 With `dead-blocks-aggregate=true`, a requeued event is still delivered before the later events of
 its aggregate, which waited behind it.
+
+### Tracing
+
+With `quarkus-opentelemetry` in the application, a trace runs from the request that published an
+event through the broker to its consumers:
+
+1. `publish()` stores the current trace context in the event's headers (`traceparent`,
+   `tracestate`, and `baggage` — whatever your configured propagators write), unless you already
+   set one yourself;
+2. each send attempt is a `PRODUCER` span `send <eventType>`, a child of that stored context, with
+   the messaging attributes (`messaging.system`, `messaging.message.id`) and Cursus's own
+   (`cursus.event.type`, `cursus.aggregate.type`, `cursus.aggregate.id`, `cursus.attempt`); a
+   failed attempt ends it as an error;
+3. the message carries that span's context, so an instrumented consumer continues the trace.
+
+`quarkus.cursus.tracing.enabled=false` (build time) turns it off.
 
 ### Health
 

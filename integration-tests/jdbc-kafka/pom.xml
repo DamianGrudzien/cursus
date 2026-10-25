@@ -41,6 +41,17 @@
             <groupId>io.quarkus</groupId>
             <artifactId>quarkus-rest-jackson</artifactId>
         </dependency>
+        <!-- The optional integrations, end to end (PackagedEndToEndIT, also native): trace context
+             from the HTTP request to the Kafka record, and the readiness check. Before the outbox
+             extensions too, for the same reason. -->
+        <dependency>
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-opentelemetry</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-smallrye-health</artifactId>
+        </dependency>
         <dependency>
             <groupId>io.github.damiangrudzien</groupId>
             <artifactId>cursus-jdbc</artifactId>

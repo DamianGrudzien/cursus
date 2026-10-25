@@ -3,6 +3,7 @@ package io.github.damiangrudzien.cursus.mongodb;
 import com.mongodb.client.ClientSession;
 import io.github.damiangrudzien.cursus.core.model.OutboxEvent;
 import io.github.damiangrudzien.cursus.core.internal.OutboxEventPreparer;
+import io.github.damiangrudzien.cursus.core.internal.tracing.OutboxTracing;
 import io.github.damiangrudzien.cursus.core.spi.OutboxPayloadTransformer;
 import io.quarkus.arc.properties.IfBuildProperty;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -57,12 +58,15 @@ public class MongoOutboxService {
 
     private final MongoOutboxRepository repository;
     private final Instance<OutboxPayloadTransformer> payloadTransformer;
+    private final OutboxTracing tracing;
 
     // Package-private: the bean's dependencies are not API (CDI needs no public constructor).
     @Inject
-    MongoOutboxService(MongoOutboxRepository repository, Instance<OutboxPayloadTransformer> payloadTransformer) {
+    MongoOutboxService(MongoOutboxRepository repository, Instance<OutboxPayloadTransformer> payloadTransformer,
+                       OutboxTracing tracing) {
         this.repository = repository;
         this.payloadTransformer = payloadTransformer;
+        this.tracing = tracing;
     }
 
     /**
@@ -93,7 +97,7 @@ public class MongoOutboxService {
         OutboxEventPreparer.validate(event);
         log.debugf("Saving outbox event: type=%s, aggregateType=%s, aggregateId=%s",
                 event.getEventType(), event.getAggregateType(), event.getAggregateId());
-        repository.saveWithSession(OutboxEventPreparer.encode(event, payloadTransformer), session);
+        repository.saveWithSession(OutboxEventPreparer.encode(tracing.capture(event), payloadTransformer), session);
         log.debugf("Outbox event saved: id=%s, type=%s", event.getId(), event.getEventType());
     }
 }

@@ -36,6 +36,8 @@ First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
     encryption at rest), `OutboxAdministration` (count, browse and requeue `DEAD` events),
     `OutboxStatsProvider`, `StaleLockRecoverable`, `StaleLockRelease`.
   - A Dev UI card in dev mode: backlog, `FAILED`/`DEAD` lists, and requeueing a `DEAD` event.
+  - With `quarkus-opentelemetry`: `publish()` stores the trace context in the event's headers, each
+    send is a `PRODUCER` span continuing it, and the message carries that span's context.
   - With `quarkus-smallrye-health`: a "Cursus outbox" readiness check reporting the backlog, DOWN
     only past the optional `health.max-oldest-pending-age` / `health.max-dead` thresholds.
   - Build-time validation of the configuration.

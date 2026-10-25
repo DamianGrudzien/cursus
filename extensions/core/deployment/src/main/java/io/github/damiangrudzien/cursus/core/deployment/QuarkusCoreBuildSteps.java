@@ -1,18 +1,23 @@
 package io.github.damiangrudzien.cursus.core.deployment;
 
 import io.github.damiangrudzien.cursus.core.config.OutboxBuildTimeConfig;
+import io.github.damiangrudzien.cursus.core.internal.OutboxDisabledSkipPredicate;
+import io.github.damiangrudzien.cursus.core.internal.OutboxHeadersSerializer;
+import io.github.damiangrudzien.cursus.core.internal.OutboxMetrics;
+import io.github.damiangrudzien.cursus.core.internal.OutboxProcessingTransactions;
+import io.github.damiangrudzien.cursus.core.internal.OutboxProcessor;
 import io.github.damiangrudzien.cursus.core.internal.config.OutboxConfigRecorder;
 import io.github.damiangrudzien.cursus.core.internal.config.OutboxConfigRules;
 import io.github.damiangrudzien.cursus.core.internal.devui.OutboxJsonRpcService;
-import io.github.damiangrudzien.cursus.core.internal.OutboxMetrics;
-import io.github.damiangrudzien.cursus.core.internal.OutboxHeadersSerializer;
-import io.github.damiangrudzien.cursus.core.internal.OutboxDisabledSkipPredicate;
-import io.github.damiangrudzien.cursus.core.internal.OutboxProcessingTransactions;
-import io.github.damiangrudzien.cursus.core.internal.OutboxProcessor;
+import io.github.damiangrudzien.cursus.core.internal.tracing.NoopOutboxTracing;
 import io.github.damiangrudzien.cursus.core.service.OutboxService;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.arc.deployment.BeanContainerBuildItem;
+import io.quarkus.arc.processor.DotNames;
+import io.quarkus.deployment.Capabilities;
+import io.quarkus.deployment.Capability;
 import io.quarkus.deployment.IsDevelopment;
+import io.quarkus.deployment.annotations.BuildProducer;
 import io.quarkus.deployment.annotations.BuildStep;
 import io.quarkus.deployment.annotations.ExecutionTime;
 import io.quarkus.deployment.annotations.Produce;
@@ -39,9 +44,11 @@ import java.util.List;
  */
 public class QuarkusCoreBuildSteps {
 
-    // By name, not OutboxHealthCheck.class - see healthCheck().
+    // By name, not OutboxHealthCheck.class / OtelOutboxTracing.class - see healthCheck() and tracing().
     private static final String HEALTH_CHECK_CLASS =
             "io.github.damiangrudzien.cursus.core.internal.health.OutboxHealthCheck";
+    private static final String OTEL_TRACING_CLASS =
+            "io.github.damiangrudzien.cursus.core.internal.tracing.OtelOutboxTracing";
 
     /**
      * Registers this extension under the feature name {@code "cursus-core"}. This is what
@@ -56,16 +63,15 @@ public class QuarkusCoreBuildSteps {
     }
 
     /**
-     * Registers {@code OutboxService}, {@code OutboxMetrics}, {@code OutboxProcessor},
-     * {@code OutboxProcessingTransactions}, {@code OutboxHeadersSerializer}, and
-     * {@code OutboxDisabledSkipPredicate} as CDI beans via {@link AdditionalBeanBuildItem}. All
-     * six are already {@code @ApplicationScoped} in the runtime jar, but that annotation alone
-     * isn't discoverable by ArC here:
-     * {@code cursus-core} ships without its own Jandex index (no
-     * {@code jandex-maven-plugin}), so nothing would otherwise scan this jar for bean-defining
-     * annotations. {@link AdditionalBeanBuildItem} tells ArC to register these classes directly,
-     * independent of any index — see {@link #indexOutboxCore()} for the one case where an index
-     * is still needed for a different consumer.
+     * Registers the core beans ({@code OutboxService}, {@code OutboxMetrics},
+     * {@code OutboxProcessor}, {@code OutboxProcessingTransactions}, {@code OutboxHeadersSerializer},
+     * {@code OutboxDisabledSkipPredicate} and the default no-op {@code OutboxTracing}) explicitly.
+     * {@link #indexOutboxCore()} makes {@code cursus-core} part of the bean archive too, so the
+     * annotated classes would be discovered anyway; the explicit list keeps their registration
+     * from depending on that, and documents what this module contributes. The flip side of being a
+     * bean archive: a class whose dependencies are optional ({@code OutboxHealthCheck},
+     * {@code OtelOutboxTracing}) carries no bean-defining annotation and is registered only when
+     * its dependency is there (see {@link #healthCheck} and {@link #tracing}).
      * <p>
      * {@code OutboxProcessingTransactions} specifically needs to be a real, separately injected
      * CDI bean (not folded into {@code OutboxProcessor} as private methods): its
@@ -76,7 +82,8 @@ public class QuarkusCoreBuildSteps {
     @BuildStep
     public AdditionalBeanBuildItem beans() {
         return new AdditionalBeanBuildItem(OutboxService.class, OutboxMetrics.class, OutboxProcessor.class,
-                OutboxProcessingTransactions.class, OutboxHeadersSerializer.class, OutboxDisabledSkipPredicate.class);
+                OutboxProcessingTransactions.class, OutboxHeadersSerializer.class, OutboxDisabledSkipPredicate.class,
+                NoopOutboxTracing.class);
     }
 
     /**
@@ -87,7 +94,8 @@ public class QuarkusCoreBuildSteps {
      * scans the build-time combined Jandex index — a class only reachable via
      * {@code AdditionalBeanBuildItem} is invisible to that scan. This build item tells Quarkus
      * to index the jar directly, exactly the scenario its own Javadoc describes ("used when a
-     * dependency does not contain a marker file").
+     * dependency does not contain a marker file"). It also makes the jar part of the bean archive
+     * (see {@link #beans()}).
      */
     @BuildStep
     public IndexDependencyBuildItem indexOutboxCore() {
@@ -141,6 +149,24 @@ public class QuarkusCoreBuildSteps {
     @BuildStep
     public HealthBuildItem healthCheck(OutboxBuildTimeConfig buildTimeConfig) {
         return new HealthBuildItem(HEALTH_CHECK_CLASS, buildTimeConfig.health().enabled());
+    }
+
+    /**
+     * OpenTelemetry trace propagation, when the application has an OpenTelemetry tracer (and
+     * {@code quarkus.cursus.tracing.enabled}): {@code OtelOutboxTracing} replaces the default
+     * no-op {@code OutboxTracing}. By class name, like the health check: the OpenTelemetry API is
+     * an optional dependency of {@code cursus-core}.
+     */
+    @BuildStep
+    public void tracing(Capabilities capabilities, OutboxBuildTimeConfig buildTimeConfig,
+                        BuildProducer<AdditionalBeanBuildItem> beans) {
+        if (buildTimeConfig.tracing().enabled() && capabilities.isPresent(Capability.OPENTELEMETRY_TRACER)) {
+            beans.produce(AdditionalBeanBuildItem.builder()
+                    .addBeanClass(OTEL_TRACING_CLASS)
+                    .setDefaultScope(DotNames.SINGLETON)
+                    .setUnremovable()
+                    .build());
+        }
     }
 
     /**

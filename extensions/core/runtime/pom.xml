@@ -49,6 +49,18 @@
             <artifactId>microprofile-health-api</artifactId>
             <optional>true</optional>
         </dependency>
+        <!-- Optional: trace propagation (internal.tracing.OtelOutboxTracing) is registered only
+             when the application has quarkus-opentelemetry, which brings this API. -->
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-api</artifactId>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-sdk-testing</artifactId>
+            <scope>test</scope>
+        </dependency>
         <!-- Testing -->
         <dependency>
             <groupId>io.quarkus</groupId>

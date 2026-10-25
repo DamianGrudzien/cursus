@@ -1,6 +1,7 @@
 package io.github.damiangrudzien.cursus.core.internal;
 
 import io.github.damiangrudzien.cursus.core.config.OutboxConfig;
+import io.github.damiangrudzien.cursus.core.internal.tracing.OutboxTracing;
 import io.github.damiangrudzien.cursus.core.model.OutboxEvent;
 import io.github.damiangrudzien.cursus.core.model.OutboxEventStatus;
 import io.github.damiangrudzien.cursus.core.monitoring.OutboxDeadEvent;
@@ -114,6 +115,7 @@ public class OutboxProcessor {
     private final Instance<OutboxStatsProvider> statsProvider;
     private final OutboxProcessingTransactions transactions;
     private final Instance<OutboxPayloadTransformer> payloadTransformer;
+    private final OutboxTracing tracing;
 
     // Set first thing in shutdown(): a scheduled run that starts afterwards claims nothing, a drain
     // run in progress stops after its current cycle, and that cycle hands nothing off any more.
@@ -131,7 +133,8 @@ public class OutboxProcessor {
                            Instance<StaleLockRelease> staleLockRelease,
                            Instance<OutboxStatsProvider> statsProvider,
                            OutboxProcessingTransactions transactions,
-                           Instance<OutboxPayloadTransformer> payloadTransformer) {
+                           Instance<OutboxPayloadTransformer> payloadTransformer,
+                           OutboxTracing tracing) {
         this.publisher = publisher;
         this.config = config;
         this.metrics = metrics;
@@ -140,6 +143,16 @@ public class OutboxProcessor {
         this.statsProvider = statsProvider;
         this.transactions = transactions;
         this.payloadTransformer = payloadTransformer;
+        this.tracing = tracing;
+    }
+
+    // For the tests: without tracing.
+    OutboxProcessor(OutboxEventPublisher publisher, OutboxConfig config, OutboxMetrics metrics,
+                    Event<OutboxDeadEvent> deadEventBus, Instance<StaleLockRelease> staleLockRelease,
+                    Instance<OutboxStatsProvider> statsProvider, OutboxProcessingTransactions transactions,
+                    Instance<OutboxPayloadTransformer> payloadTransformer) {
+        this(publisher, config, metrics, deadEventBus, staleLockRelease, statsProvider, transactions,
+                payloadTransformer, OutboxTracing.NOOP);
     }
 
     // -------------------------------------------------------------------------
@@ -580,6 +593,10 @@ public class OutboxProcessor {
      * future via {@code .get()}. Calling {@code handlePublishFailure} here too would double
      * it (retryCount incremented twice, DB updated twice, DEAD notified twice) for any
      * publisher that fails synchronously instead of returning an already-failed future.
+     * <p>
+     * Each attempt runs in a send span ({@link OutboxTracing#startSend}, a no-op without
+     * OpenTelemetry): the publisher gets the event with that span's context in its headers, and
+     * the span ends with the attempt's outcome.
      */
     private CompletableFuture<Void> processAsyncEvent(OutboxEvent event) {
         if (event.getHeaders().containsKey(OutboxHeadersSerializer.UNREADABLE_HEADERS)) {
@@ -591,7 +608,15 @@ public class OutboxProcessor {
             log.debugf("Publishing async outbox event: id=%s, type=%s, aggregateId=%s",
                     event.getId(), event.getEventType(), event.getAggregateId());
 
-            return publisher.publishAsync(decodeForPublishing(event));
+            OutboxTracing.Send send = tracing.startSend(decodeForPublishing(event));
+            try {
+                CompletableFuture<Void> outcome = publisher.publishAsync(send.event());
+                outcome.whenComplete((ignored, failure) -> send.end(failure));
+                return outcome;
+            } catch (Exception ex) {
+                send.end(ex);
+                throw ex;
+            }
         } catch (Exception ex) {
             log.debugf(ex, "Publisher threw synchronously for outbox event: id=%s, type=%s",
                     event.getId(), event.getEventType());

@@ -2,6 +2,7 @@ package io.github.damiangrudzien.cursus.core.internal;
 
 import io.github.damiangrudzien.cursus.core.config.OutboxConfig;
 import io.github.damiangrudzien.cursus.core.internal.OutboxMetrics;
+import io.github.damiangrudzien.cursus.core.internal.tracing.OutboxTracing;
 import io.github.damiangrudzien.cursus.core.model.OutboxEvent;
 import io.github.damiangrudzien.cursus.core.model.OutboxEventStatus;
 import io.github.damiangrudzien.cursus.core.monitoring.OutboxDeadEvent;
@@ -71,6 +72,47 @@ class OutboxProcessorTest {
                 InstanceMocks.getStatsProviderUnsatisfied(),
                 transactions,
                 InstanceMocks.of(null));
+    }
+
+    @Test
+    void givenTracing_whenPublishing_thenThePublisherGetsTheSendSpansEventAndTheSpanEndsWithTheOutcome() {
+        repository.save(OutboxRepositoryMock.pendingEvent("A"));
+        List<Throwable> ended = new ArrayList<>();
+        OutboxTracing tracing = new OutboxTracing() {
+            @Override
+            public OutboxEvent capture(OutboxEvent event) {
+                return event;
+            }
+
+            @Override
+            public Send startSend(OutboxEvent event) {
+                OutboxEvent traced = OutboxEvent.builder().id(event.getId()).eventType(event.getEventType())
+                        .aggregateType(event.getAggregateType()).aggregateId(event.getAggregateId())
+                        .payload(event.getPayload()).headers(Map.of("traceparent", "send-span")).build();
+                return new Send() {
+                    @Override
+                    public OutboxEvent event() {
+                        return traced;
+                    }
+
+                    @Override
+                    public void end(Throwable failure) {
+                        ended.add(failure);
+                    }
+                };
+            }
+        };
+        OutboxProcessingTransactions transactions = new OutboxProcessingTransactions(
+                repository, config, metrics, InstanceMocks.getLockRecoverable());
+        new OutboxProcessor(publisher, config, metrics, InstanceMocks.getRecordingOutboxDeadEvent(deadEvents),
+                InstanceMocks.getStaleLockRelease(), InstanceMocks.getStatsProviderUnsatisfied(), transactions,
+                InstanceMocks.of(null), tracing).processOutbox();
+
+        assertThat(publisher.getPublishAttempts()).singleElement()
+                .satisfies(sent -> assertThat(sent.getHeaders()).containsEntry("traceparent", "send-span"));
+        assertThat(ended).containsExactly((Throwable) null);
+        assertThat(repository.get("A").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
+        assertThat(repository.get("A").getHeaders()).doesNotContainKey("traceparent");
     }
 
     @Test

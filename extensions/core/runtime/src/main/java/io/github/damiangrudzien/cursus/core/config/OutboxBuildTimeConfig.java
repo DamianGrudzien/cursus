@@ -29,6 +29,24 @@ public interface OutboxBuildTimeConfig {
      */
     Health health();
 
+    /**
+     * Trace propagation.
+     */
+    Tracing tracing();
+
+    interface Tracing {
+
+        /**
+         * Whether events carry trace context — only has an effect with {@code quarkus-opentelemetry}
+         * in the application: {@code OutboxService.publish()} stores the current context in the
+         * event's headers ({@code traceparent}, …), and each send is a {@code PRODUCER} span
+         * continuing it, whose context the message carries to its consumers.
+         * Default: {@code true}
+         */
+        @WithDefault("true")
+        boolean enabled();
+    }
+
     interface Health {
 
         /**
