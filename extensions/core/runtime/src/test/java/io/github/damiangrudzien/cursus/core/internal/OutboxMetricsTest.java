@@ -44,6 +44,19 @@ class OutboxMetricsTest {
         }
 
         @Test
+        @DisplayName("keeps the snapshot for the health check, empty before the first refresh")
+        void keepsTheLatestSnapshot() {
+            assertThat(metrics.latestBacklog()).isEmpty();
+
+            metrics.recordBacklogStats(new io.github.damiangrudzien.cursus.core.spi.OutboxBacklogStats(10, 2, 1, 42));
+
+            assertThat(metrics.latestBacklog()).hasValueSatisfying(latest -> {
+                assertThat(latest.stats().deadCount()).isEqualTo(1);
+                assertThat(latest.measuredAt()).isNotNull();
+            });
+        }
+
+        @Test
         @DisplayName("the 4-argument stats constructor reports zero blocked aggregates")
         void fourArgumentConstructorReportsZeroBlocked() {
             metrics.recordBacklogStats(new io.github.damiangrudzien.cursus.core.spi.OutboxBacklogStats(10, 2, 1, 42));

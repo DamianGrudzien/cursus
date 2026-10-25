@@ -37,6 +37,8 @@ public final class OutboxConfigRules {
         checkPollingInterval(config.polling().interval());
         checkDrainMaxDuration(config.polling().drainMaxDuration());
         checkPublishTimeout(config.publish().timeout());
+        checkHealthMaxOldestPendingAge(config.health().maxOldestPendingAge().orElse(null));
+        checkHealthMaxDead(config.health().maxDead().orElse(null));
     }
 
     public static void checkBatchSize(int batchSize) {
@@ -132,6 +134,21 @@ public final class OutboxConfigRules {
         if (publishTimeout == null || publishTimeout.isZero() || publishTimeout.isNegative()) {
             throw new IllegalStateException(
                     "quarkus.cursus.publish.timeout must be positive, but was: " + publishTimeout);
+        }
+    }
+
+    /** Unset is fine; set, it must be positive. */
+    public static void checkHealthMaxOldestPendingAge(Duration maxOldestPendingAge) {
+        if (maxOldestPendingAge != null && (maxOldestPendingAge.isZero() || maxOldestPendingAge.isNegative())) {
+            throw new IllegalStateException(
+                    "quarkus.cursus.health.max-oldest-pending-age must be positive, but was: " + maxOldestPendingAge);
+        }
+    }
+
+    /** Unset is fine; set, it must not be negative. */
+    public static void checkHealthMaxDead(Long maxDead) {
+        if (maxDead != null && maxDead < 0) {
+            throw new IllegalStateException("quarkus.cursus.health.max-dead must not be negative, but was: " + maxDead);
         }
     }
 

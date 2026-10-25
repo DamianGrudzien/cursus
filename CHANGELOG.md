@@ -36,6 +36,8 @@ First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
     encryption at rest), `OutboxAdministration` (count, browse and requeue `DEAD` events),
     `OutboxStatsProvider`, `StaleLockRecoverable`, `StaleLockRelease`.
   - A Dev UI card in dev mode: backlog, `FAILED`/`DEAD` lists, and requeueing a `DEAD` event.
+  - With `quarkus-smallrye-health`: a "Cursus outbox" readiness check reporting the backlog, DOWN
+    only past the optional `health.max-oldest-pending-age` / `health.max-dead` thresholds.
   - Build-time validation of the configuration.
 - `cursus-jdbc`: storage for PostgreSQL, MySQL and MariaDB. On MySQL/MariaDB the datasource must run at `READ COMMITTED`
   (a warning at startup otherwise: at `REPEATABLE READ` the claims' gap locks deadlock with

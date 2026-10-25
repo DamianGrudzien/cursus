@@ -411,7 +411,10 @@ environment variable stops the application instead of breaking the job later.
 | `quarkus.cursus.cleanup.dead-retention` | `P30D` | How long `DEAD` events are kept when `dead-enabled=true` |
 | `quarkus.cursus.cleanup.batch-size` | `1000` | Rows per cleanup `DELETE` |
 | `quarkus.cursus.cleanup.cron` | `0 0 0 * * ?` | When the cleanup job runs |
-| `quarkus.cursus.metrics.stats-interval` | `PT30S` | Refresh interval of the backlog gauges |
+| `quarkus.cursus.metrics.stats-interval` | `PT30S` | Refresh interval of the backlog gauges (and of the health check's numbers) |
+| `quarkus.cursus.health.enabled` | `true` | Register the readiness check (with `quarkus-smallrye-health`); fixed at build time |
+| `quarkus.cursus.health.max-oldest-pending-age` | — | Readiness DOWN while the oldest `PENDING` event is older than this |
+| `quarkus.cursus.health.max-dead` | — | Readiness DOWN while there are more `DEAD` events than this |
 | `quarkus.cursus.jdbc.datasource` | default datasource | Named datasource holding the outbox table — the one your business writes use; fixed at build time |
 | `quarkus.cursus.jdbc.auto-create-table` | `true` | Create the table at startup; set `false` with Flyway/Liquibase |
 | `quarkus.cursus.jdbc.lease-duration` | `PT30S` | Lease of a claimed event before another instance may reclaim it |
@@ -549,6 +552,24 @@ boolean requeued = admin.requeueDeadEvent(eventId); // back to PENDING with fres
 
 With `dead-blocks-aggregate=true`, a requeued event is still delivered before the later events of
 its aggregate, which waited behind it.
+
+### Health
+
+With `quarkus-smallrye-health` in the application, readiness (`/q/health/ready`) carries a
+**Cursus outbox** check with the backlog of the last stats refresh (`pending`, `failed`, `dead`,
+`oldestPendingAgeSeconds`, …). It is UP unless you set a threshold:
+
+```properties
+# DOWN while the oldest PENDING event is older than 10 minutes
+quarkus.cursus.health.max-oldest-pending-age=PT10M
+# DOWN while there is any DEAD event
+quarkus.cursus.health.max-dead=0
+```
+
+A broker outage alone never turns it DOWN: the application should keep accepting writes then —
+that's what the outbox is for — and a DOWN readiness takes the instance out of the load balancer.
+Set `max-oldest-pending-age` well above the outages you want to ride out.
+`quarkus.cursus.health.enabled=false` (build time) leaves the check out.
 
 ### Dev UI
 

@@ -23,6 +23,7 @@ import io.quarkus.deployment.builditem.ServiceStartBuildItem;
 import io.quarkus.devui.spi.JsonRPCProvidersBuildItem;
 import io.quarkus.devui.spi.page.CardPageBuildItem;
 import io.quarkus.devui.spi.page.Page;
+import io.quarkus.smallrye.health.deployment.spi.HealthBuildItem;
 import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
 
@@ -37,6 +38,10 @@ import java.util.List;
  * — in dev mode — the Dev UI card.
  */
 public class QuarkusCoreBuildSteps {
+
+    // By name, not OutboxHealthCheck.class - see healthCheck().
+    private static final String HEALTH_CHECK_CLASS =
+            "io.github.damiangrudzien.cursus.core.internal.health.OutboxHealthCheck";
 
     /**
      * Registers this extension under the feature name {@code "cursus-core"}. This is what
@@ -122,6 +127,20 @@ public class QuarkusCoreBuildSteps {
         OutboxConfigRules.checkDrainMaxDuration(
                 duration(config, "quarkus.cursus.polling.drain-max-duration", Duration.ofSeconds(5)));
         OutboxConfigRules.checkPublishTimeout(duration(config, "quarkus.cursus.publish.timeout", Duration.ofSeconds(10)));
+        OutboxConfigRules.checkHealthMaxOldestPendingAge(
+                duration(config, "quarkus.cursus.health.max-oldest-pending-age", null));
+        OutboxConfigRules.checkHealthMaxDead(
+                config.getOptionalValue("quarkus.cursus.health.max-dead", Long.class).orElse(null));
+    }
+
+    /**
+     * The "Cursus outbox" readiness check, for applications with {@code quarkus-smallrye-health}
+     * (nothing consumes the item otherwise). By class name: the health API is an optional
+     * dependency of {@code cursus-core}, so this module mustn't load the class.
+     */
+    @BuildStep
+    public HealthBuildItem healthCheck(OutboxBuildTimeConfig buildTimeConfig) {
+        return new HealthBuildItem(HEALTH_CHECK_CLASS, buildTimeConfig.health().enabled());
     }
 
     /**

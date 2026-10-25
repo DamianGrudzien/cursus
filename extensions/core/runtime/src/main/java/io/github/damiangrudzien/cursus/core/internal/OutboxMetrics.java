@@ -12,6 +12,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -110,6 +112,14 @@ public class OutboxMetrics {
     private final AtomicLong oldestPendingAgeSeconds = new AtomicLong(0);
     private final AtomicLong blockedAggregates = new AtomicLong(0);
     private final AtomicLong blockedPending = new AtomicLong(0);
+
+    // The snapshot behind the gauges, also read by OutboxHealthCheck (so a health probe never
+    // queries the storage). Null until the first refresh.
+    private volatile BacklogMeasurement latestBacklog;
+
+    /** The latest backlog snapshot and when it was taken. */
+    public record BacklogMeasurement(OutboxBacklogStats stats, Instant measuredAt) {
+    }
 
     @Inject
     public OutboxMetrics(MeterRegistry registry) {
@@ -240,6 +250,7 @@ public class OutboxMetrics {
      * @param stats the latest backlog snapshot
      */
     public void recordBacklogStats(OutboxBacklogStats stats) {
+        latestBacklog = new BacklogMeasurement(stats, Instant.now());
         backlogPending.set(stats.pendingCount());
         backlogFailed.set(stats.failedCount());
         backlogDead.set(stats.deadCount());
@@ -309,6 +320,15 @@ public class OutboxMetrics {
                     .register(registry)
                     .increment(count);
         }
+    }
+
+    /**
+     * The snapshot the {@code cursus.backlog.*} gauges currently show, refreshed every
+     * {@code quarkus.cursus.metrics.stats-interval}; empty until the first refresh (and for good
+     * with a repository that has no {@code OutboxStatsProvider}, or with the outbox disabled).
+     */
+    public Optional<BacklogMeasurement> latestBacklog() {
+        return Optional.ofNullable(latestBacklog);
     }
 
     // -------------------------------------------------------------------------

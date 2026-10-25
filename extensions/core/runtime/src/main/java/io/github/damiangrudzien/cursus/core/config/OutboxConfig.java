@@ -6,6 +6,7 @@ import io.smallrye.config.ConfigMapping;
 import io.smallrye.config.WithDefault;
 
 import java.time.Duration;
+import java.util.Optional;
 
 /**
  * Runtime configuration shared by every outbox module ({@code quarkus.cursus.*}), consumed by
@@ -72,6 +73,11 @@ public interface OutboxConfig {
      * Metrics configuration.
      */
     Metrics metrics();
+
+    /**
+     * Thresholds of the readiness health check (with {@code quarkus-smallrye-health}).
+     */
+    Health health();
 
     interface Polling {
         /**
@@ -311,6 +317,23 @@ public interface OutboxConfig {
          */
         @WithDefault("0 0 0 * * ?")
         String cron();
+    }
+
+    interface Health {
+        /**
+         * Readiness turns DOWN while the oldest {@code PENDING} event is older than this — the
+         * outbox has fallen behind (a stuck processor, a broker down for that long). Unset: never
+         * DOWN for it. Measured with the backlog gauges, every
+         * {@code quarkus.cursus.metrics.stats-interval}. Mind what DOWN readiness does: a
+         * broker outage longer than this takes every instance out of the load balancer.
+         */
+        Optional<Duration> maxOldestPendingAge();
+
+        /**
+         * Readiness turns DOWN while there are more {@code DEAD} events than this. Unset: never
+         * DOWN for it.
+         */
+        Optional<Long> maxDead();
     }
 
     interface Metrics {

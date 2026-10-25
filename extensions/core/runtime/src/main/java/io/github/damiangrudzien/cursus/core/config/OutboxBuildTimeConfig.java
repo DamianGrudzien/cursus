@@ -24,6 +24,23 @@ public interface OutboxBuildTimeConfig {
      */
     Publisher publisher();
 
+    /**
+     * The readiness health check.
+     */
+    Health health();
+
+    interface Health {
+
+        /**
+         * Whether the "Cursus outbox" readiness check is registered — only has an effect with
+         * {@code quarkus-smallrye-health} in the application. It reports the backlog and is UP
+         * unless a {@code quarkus.cursus.health.*} threshold is exceeded.
+         * Default: {@code true}
+         */
+        @WithDefault("true")
+        boolean enabled();
+    }
+
     interface Publisher {
 
         /**
