@@ -40,8 +40,8 @@ import org.jboss.logging.Logger;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -73,11 +73,13 @@ import java.util.UUID;
  * guarantees "at most one claimable event per {@code aggregateId} across the cluster" ({@link
  * OutboxRepository}'s class Javadoc) is done as one multi-document read-then-write inside the
  * library's own internal {@code ClientSession} transaction (separate from, and unrelated to, the
- * caller's own session for {@code save}): find every {@code aggregateId} currently blocked
- * (an event {@code PROCESSING}, or {@code FAILED}/{@code DEAD} per {@code
- * quarkus.cursus.ordering.dead-blocks-aggregate}), exclude those aggregates, take the earliest-by-{@code
- * seq} eligible event(s) per remaining aggregate, then atomically mark them {@code PROCESSING} —
- * all within one transaction, so no other instance can observe or act on a partial result.
+ * caller's own session for {@code save}): walk the {@code PENDING} events oldest
+ * {@code createdAt} first, skip aggregates that are blocked (an event {@code PROCESSING}, or
+ * {@code FAILED}/{@code DEAD} per {@code quarkus.cursus.ordering.dead-blocks-aggregate}), take
+ * the earliest-by-{@code seq} event(s) of each remaining aggregate, then mark them
+ * {@code PROCESSING} — all within one transaction, so no other instance can observe or act on a
+ * partial result. Two instances claiming the same event both write it, so one of them gets a
+ * {@code WriteConflict} and {@code withTransaction} retries its whole claim.
  *
  * <h2>{@code seq}: one counter per aggregate</h2>
  * An aggregate's order is {@code seq}, allocated by {@code saveWithSession} from a counter
@@ -105,6 +107,11 @@ public class MongoOutboxRepository
 
     // The server's error code for creating a collection that already exists.
     private static final int NAMESPACE_EXISTS = 48;
+
+    // A claim's walk over the PENDING events reads chunks growing from twice the batch up to this,
+    // so passing a long run of events that yield nothing (a hot or blocked aggregate's) takes few
+    // round trips; it also bounds the $in lists built from a chunk.
+    private static final int MAX_WALK_CHUNK = 16_000;
 
     private final MongoClient mongoClient;
     private final OutboxConfig config;
@@ -185,12 +192,13 @@ public class MongoOutboxRepository
             createCollection(db, countersCollectionName());
         }
         MongoCollection<Document> coll = db.getCollection(name);
-        // Covers the claim's pass over the PENDING events (see claimPending): no document fetch.
-        coll.createIndex(Indexes.ascending("status", "aggregateId", "seq", "createdAt", "_id"));
-        coll.createIndex(Indexes.ascending("aggregateId", "status"));
+        // The claim's walk over PENDING events (covered: no document fetch), status pages,
+        // DEAD cleanup.
+        coll.createIndex(Indexes.ascending("status", "createdAt", "_id", "aggregateId"));
+        // Per aggregate: is it blocked, its first PENDING event, a chain's next ones.
+        coll.createIndex(Indexes.ascending("aggregateId", "status", "seq"));
         coll.createIndex(Indexes.ascending("status", "nextRetryAt"));
         coll.createIndex(Indexes.ascending("status", "publishedAt"));
-        coll.createIndex(Indexes.ascending("status", "createdAt"));
         log.infof("Outbox MongoDB collection initialized (instanceId=%s).", instanceId);
     }
 
@@ -266,58 +274,136 @@ public class MongoOutboxRepository
     }
 
     private List<OutboxEvent> claimPending(ClientSession session, int batchSize, int maxEventsPerAggregate) {
-        Set<String> blockingStatuses = config.ordering().deadBlocksAggregate()
-                ? Set.of(OutboxEventStatus.PROCESSING.name(), OutboxEventStatus.FAILED.name(), OutboxEventStatus.DEAD.name())
-                : Set.of(OutboxEventStatus.PROCESSING.name(), OutboxEventStatus.FAILED.name());
-        Set<String> blocked = blockedAggregateIds(session, blockingStatuses);
-
-        // One pass over the PENDING events of the unblocked aggregates, covered by the
-        // (status, aggregateId, seq, createdAt, _id) index - no document is fetched. The server
-        // groups them by aggregate (in seq order: the head and up to maxEventsPerAggregate of its
-        // chain), orders the aggregates by their head's createdAt and returns only the first
-        // batchSize of them: before, every claim shipped a group for every aggregate of the backlog
-        // to the application and fetched every PENDING document, so a claim's cost grew with the
-        // backlog (22 ms to 400 ms over a stress run) - and with the claim conflicts between
-        // instances (no SKIP LOCKED here, see the class Javadoc) it was paid several times over.
-        int chainLength = Math.max(maxEventsPerAggregate, 1);
-        List<List<Document>> chains = new ArrayList<>();
-        collection().aggregate(session, List.of(
-                        Aggregates.match(Filters.and(
-                                Filters.eq("status", OutboxEventStatus.PENDING.name()),
-                                Filters.nin("aggregateId", blocked))),
-                        Aggregates.sort(Sorts.ascending("aggregateId", "seq")),
-                        Aggregates.group("$aggregateId",
-                                Accumulators.first("headCreatedAt", "$createdAt"),
-                                Accumulators.first("headId", "$_id"),
-                                Accumulators.push("chain", new Document("_id", "$_id").append("seq", "$seq"))),
-                        Aggregates.sort(Sorts.ascending("headCreatedAt", "headId")),
-                        Aggregates.limit(batchSize),
-                        Aggregates.project(Projections.fields(
-                                Projections.include("headCreatedAt"),
-                                Projections.computed("chain", new Document("$slice", List.of("$chain", chainLength)))))))
-                .forEach(group -> {
-                    List<Document> docs = new ArrayList<>(group.getList("chain", Document.class));
-                    docs.sort(Comparator.comparingLong(doc -> doc.getLong("seq")));
-                    chains.add(docs);
-                });
-        if (chains.isEmpty()) {
+        List<String> blockingStatuses = config.ordering().deadBlocksAggregate()
+                ? List.of(OutboxEventStatus.PROCESSING.name(), OutboxEventStatus.FAILED.name(), OutboxEventStatus.DEAD.name())
+                : List.of(OutboxEventStatus.PROCESSING.name(), OutboxEventStatus.FAILED.name());
+        List<ChainHead> heads = findHeads(session, batchSize, blockingStatuses);
+        if (heads.isEmpty()) {
             return List.of();
         }
 
-        // Same selection as JdbcOutboxRepository.findPendingEvents(int, int): heads first, oldest
-        // createdAt first (seq is per aggregate, so it can't order across aggregates - the
-        // pipeline above already ordered the chains so), up to batchSize, so a few hot aggregates
-        // can't crowd out cold ones; then each head's following events while capacity remains.
-        // Always a prefix of an aggregate's events.
-        int capacity = batchSize - chains.size();
+        // Same selection as JdbcOutboxRepository.findPendingEvents(int, int): heads first, so a
+        // few hot aggregates can't crowd out cold ones; then each head's following events, in head
+        // order, while capacity remains. Always a prefix of an aggregate's events.
+        int capacity = batchSize - heads.size();
+        Map<String, List<String>> tails = capacity > 0 && maxEventsPerAggregate > 1
+                ? findTails(session, heads, maxEventsPerAggregate - 1)
+                : Map.of();
         List<String> selected = new ArrayList<>();
-        for (List<Document> chain : chains) {
-            int tail = Math.min(Math.min(chainLength - 1, chain.size() - 1), capacity);
-            capacity -= tail;
-            chain.subList(0, 1 + tail).forEach(doc -> selected.add(doc.getString("_id")));
+        for (ChainHead head : heads) {
+            selected.add(head.id());
+            List<String> tail = tails.getOrDefault(head.id(), List.of());
+            List<String> taken = tail.subList(0, Math.min(tail.size(), capacity));
+            selected.addAll(taken);
+            capacity -= taken.size();
         }
-
         return claim(session, selected);
+    }
+
+    private record ChainHead(String id, long seq) {
+    }
+
+    // The heads of up to batchSize claimable aggregates, oldest createdAt first. The PENDING
+    // events are walked in (createdAt, _id) order, in chunks, over the covering
+    // (status, createdAt, _id, aggregateId) index; only an aggregate seen for the first time costs
+    // anything more, and that is decided per chunk with two queries bounded by the chunk: which
+    // of its new aggregates are blocked, and the first PENDING event (by seq) of the others - one
+    // DISTINCT_SCAN step of the (aggregateId, status, seq) index per aggregate.
+    //
+    // So a claim costs about the batch, not the backlog. The aggregation this replaced grouped
+    // every PENDING event by aggregate: 555 ms at 300k PENDING (40 ms now), 2.2 s with 300k FAILED
+    // aggregates (0.6 s now) - and it excluded blocked aggregates with a distinct() of all of them
+    // passed to $nin, which fails outright ("distinct too big, 16mb cap") with about 400k of
+    // them, the size of the backlog a long broker outage leaves behind. The walk still passes
+    // every PENDING event in front of the claimable ones - a hot aggregate's or blocked
+    // aggregates' - but at the cost of reading index keys (~3-4 us each), not of queries.
+    private List<ChainHead> findHeads(ClientSession session, int batchSize, List<String> blockingStatuses) {
+        List<ChainHead> heads = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        Document last = null;
+        int chunk = 2 * batchSize;
+        while (heads.size() < batchSize) {
+            Bson pending = Filters.eq("status", OutboxEventStatus.PENDING.name());
+            Bson filter = last == null ? pending : Filters.and(pending, Filters.or(
+                    Filters.gt("createdAt", last.getDate("createdAt")),
+                    Filters.and(Filters.eq("createdAt", last.getDate("createdAt")),
+                            Filters.gt("_id", last.getString("_id")))));
+            List<Document> rows = collection().find(session, filter)
+                    .projection(Projections.include("_id", "createdAt", "aggregateId"))
+                    .sort(Sorts.ascending("createdAt", "_id"))
+                    .limit(chunk)
+                    .into(new ArrayList<>());
+            if (rows.isEmpty()) break;
+            last = rows.get(rows.size() - 1);
+
+            List<String> fresh = new ArrayList<>();
+            for (Document row : rows) {
+                String aggregateId = row.getString("aggregateId");
+                if (seen.add(aggregateId)) {
+                    fresh.add(aggregateId);
+                }
+            }
+            if (!fresh.isEmpty()) {
+                addHeads(session, fresh, blockingStatuses, batchSize, heads);
+            }
+            if (rows.size() < chunk) break;
+            chunk = Math.min(2 * chunk, MAX_WALK_CHUNK);
+        }
+        return heads;
+    }
+
+    // Appends, in the order given, the heads of those of aggregateIds that aren't blocked.
+    private void addHeads(ClientSession session, List<String> aggregateIds, List<String> blockingStatuses,
+                          int batchSize, List<ChainHead> heads) {
+        Set<String> blocked = collection().distinct(session, "aggregateId", Filters.and(
+                        Filters.in("aggregateId", aggregateIds),
+                        Filters.in("status", blockingStatuses)), String.class)
+                .into(new HashSet<>());
+        List<String> open = aggregateIds.stream().filter(id -> !blocked.contains(id)).toList();
+        if (open.isEmpty()) return;
+
+        Map<String, ChainHead> byAggregate = new HashMap<>();
+        collection().aggregate(session, List.of(
+                        Aggregates.match(Filters.and(
+                                Filters.eq("status", OutboxEventStatus.PENDING.name()),
+                                Filters.in("aggregateId", open))),
+                        Aggregates.sort(Sorts.ascending("aggregateId", "seq")),
+                        Aggregates.group("$aggregateId",
+                                Accumulators.first("headId", "$_id"),
+                                Accumulators.first("headSeq", "$seq"))))
+                .forEach(group -> byAggregate.put(group.getString("_id"),
+                        new ChainHead(group.getString("headId"), group.getLong("headSeq"))));
+        for (String aggregateId : open) {
+            ChainHead head = byAggregate.get(aggregateId);
+            if (head != null && heads.size() < batchSize) {
+                heads.add(head);
+            }
+        }
+    }
+
+    // Per head, the ids of up to limit PENDING events of its aggregate after it, in seq order:
+    // one (aggregateId, status, seq) index range per head, however long the aggregate's backlog.
+    private Map<String, List<String>> findTails(ClientSession session, List<ChainHead> heads, int limit) {
+        Map<String, List<String>> tails = new HashMap<>();
+        collection().aggregate(session, List.of(
+                        Aggregates.match(Filters.in("_id", heads.stream().map(ChainHead::id).toList())),
+                        new Document("$lookup", new Document("from", mongoConfig.collectionName())
+                                .append("localField", "aggregateId")
+                                .append("foreignField", "aggregateId")
+                                .append("let", new Document("seq", "$seq"))
+                                .append("pipeline", List.of(
+                                        Aggregates.match(Filters.and(
+                                                Filters.eq("status", OutboxEventStatus.PENDING.name()),
+                                                Filters.expr(new Document("$gt", List.of("$seq", "$$seq"))))),
+                                        Aggregates.sort(Sorts.ascending("seq")),
+                                        Aggregates.limit(limit),
+                                        Aggregates.project(Projections.include("_id"))))
+                                .append("as", "tail")),
+                        Aggregates.project(Projections.include("tail"))))
+                .forEach(doc -> tails.put(doc.getString("_id"), doc.getList("tail", Document.class).stream()
+                        .map(tailDoc -> tailDoc.getString("_id"))
+                        .toList()));
+        return tails;
     }
 
     @Override
@@ -335,6 +421,9 @@ public class MongoOutboxRepository
         // aggregate naturally has this one FAILED row (that's what's being claimed), and the
         // claim invariant guarantees no other non-terminal row can exist for it at the same time
         // (see the claim algorithm in the class Javadoc).
+        // Bounded by the events in flight (about a batch per instance, plus a crashed instance's
+        // until their leases are recovered), unlike the FAILED and DEAD aggregates, which a PENDING
+        // claim therefore checks per walked chunk instead (findHeads).
         Set<String> blocked = blockedAggregateIds(session, Set.of(OutboxEventStatus.PROCESSING.name()));
 
         List<Document> selected = collection()

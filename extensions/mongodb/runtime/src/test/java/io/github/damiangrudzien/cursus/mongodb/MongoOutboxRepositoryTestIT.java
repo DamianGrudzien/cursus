@@ -10,6 +10,7 @@ import io.github.damiangrudzien.cursus.core.spi.OutboxBacklogStats;
 import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
+import org.bson.Document;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -377,6 +379,63 @@ class MongoOutboxRepositoryTestIT {
 
         Assertions.assertEquals(List.of(hotEvents.get(0).getId(), hotEvents.get(1).getId(), cold1.getId(), cold2.getId()),
                 claimed);
+    }
+
+    /**
+     * A long broker outage leaves a FAILED event in front of a very large number of aggregates.
+     * Claims used to collect every blocked aggregate with one distinct() and pass them to $nin:
+     * past 16 MB of aggregate ids that failed outright ("distinct too big, 16mb cap"), and every
+     * claim with it. Here 100k blocked aggregates with 200-character ids, ~20 MB of them.
+     */
+    @Test
+    void givenMoreBlockedAggregatesThanOneDocumentCanHold_whenClaiming_thenTheOthersAreStillClaimed() {
+        Instant old = Instant.now().minus(Duration.ofHours(1));
+        String padding = "x".repeat(190);
+        List<Document> blocking = new ArrayList<>();
+        for (int i = 0; i < 100_000; i++) {
+            String aggregateId = padding + String.format("%010d", i);
+            blocking.add(new Document("_id", "f-" + i).append("aggregateId", aggregateId).append("status", "FAILED")
+                    .append("retryCount", 1).append("seq", 1L).append("createdAt", Date.from(old))
+                    .append("nextRetryAt", Date.from(Instant.now().plus(Duration.ofHours(1)))));
+            if (i < 50) {
+                blocking.add(new Document("_id", "p-" + i).append("aggregateId", aggregateId).append("status", "PENDING")
+                        .append("retryCount", 0).append("seq", 2L).append("createdAt", Date.from(old.plusSeconds(1))));
+            }
+        }
+        mongoClient.getDatabase(databaseName).getCollection(mongoConfig.collectionName()).insertMany(blocking);
+        OutboxEvent free = pendingEvent(UUID.randomUUID().toString(), Instant.now());
+        save(free);
+
+        Assertions.assertEquals(List.of(free.getId()), ids(repository.findPendingEvents(10, 5)));
+    }
+
+    /**
+     * The claim walks the PENDING events in chunks, continuing after the last (createdAt, _id) it
+     * read: a hot aggregate's events in front, all with the same createdAt, must be passed without
+     * skipping or repeating one, and every aggregate behind them still served.
+     */
+    @Test
+    void givenAHotAggregateSpanningManyWalkChunks_whenClaiming_thenTheAggregatesBehindItAreServed() {
+        Instant sameInstant = Instant.now().minus(Duration.ofMinutes(5));
+        String hot = UUID.randomUUID().toString();
+        OutboxEvent hotHead = null;
+        for (int i = 0; i < 300; i++) {
+            OutboxEvent event = pendingEvent(hot, sameInstant);
+            if (hotHead == null) hotHead = event;
+            save(event);
+        }
+        List<String> cold = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            OutboxEvent event = pendingEvent(UUID.randomUUID().toString(), sameInstant.plusSeconds(1 + i));
+            cold.add(event.getId());
+            save(event);
+        }
+
+        List<String> claimed = ids(repository.findPendingEvents(4, 1));
+
+        Assertions.assertEquals(4, claimed.size());
+        Assertions.assertEquals(hotHead.getId(), claimed.get(0));
+        Assertions.assertEquals(cold, claimed.subList(1, 4));
     }
 
     // -------------------------------------------------------------------------

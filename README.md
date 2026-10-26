@@ -219,11 +219,10 @@ With `quarkus.cursus.mongodb.auto-create-collection=false`, create the collectio
 `<collection>_counters` companion and these indexes yourself before the first publish:
 
 ```javascript
-db.outbox_events.createIndex({ status: 1, aggregateId: 1, seq: 1, createdAt: 1, _id: 1 }) // claims
-db.outbox_events.createIndex({ aggregateId: 1, status: 1 })
+db.outbox_events.createIndex({ status: 1, createdAt: 1, _id: 1, aggregateId: 1 }) // claims
+db.outbox_events.createIndex({ aggregateId: 1, status: 1, seq: 1 })
 db.outbox_events.createIndex({ status: 1, nextRetryAt: 1 })
 db.outbox_events.createIndex({ status: 1, publishedAt: 1 })
-db.outbox_events.createIndex({ status: 1, createdAt: 1 })
 db.createCollection("outbox_events_counters")
 ```
 
