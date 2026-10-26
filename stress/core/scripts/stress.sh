@@ -172,7 +172,14 @@ wait_for_drain() {
 }
 
 report() {
-  curl -fsS "$REPORT_URL" | jq '{verdict, failures, warnings, drained, outbox, atomicity, delivery, latency}'
+  # The library's own counters, summed over the replicas since they started: they tell why an
+  # event was delivered twice (a failed attempt whose send did arrive, a recovered lease).
+  local failed recovered
+  failed="$(metric_sum cursus_events_failed_total)"
+  recovered="$(metric_sum cursus_events_recovered_total)"
+  curl -fsS "$REPORT_URL" | jq --argjson failed "$failed" --argjson recovered "$recovered" \
+    '{verdict, failures, warnings, drained, outbox, atomicity, delivery, latency,
+      countersSinceReplicaStart: {failedAttempts: $failed, recoveredLeases: $recovered}}'
 }
 
 # With quarkus.cursus.ordering.dead-blocks-aggregate=true (the default) later events of an aggregate
