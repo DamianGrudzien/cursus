@@ -174,6 +174,36 @@ final class OutboxSql {
                 FROM outbox_events o""" + lockPendingSql.substring(select.length());
     }
 
+    // MySQL/MariaDB only, right after a PENDING claim locked its heads: those of the given ids
+    // that are not their aggregate's claimable head - an earlier PENDING event or a blocking one
+    // exists. InnoDB's FOR UPDATE reads the latest committed rows ("current read"), while the
+    // claim's NOT EXISTS subqueries read the statement's snapshot. So a claim that ran while an
+    // aggregate's events e1 and e2 committed one after the other could skip e1 (still locked by
+    // its inserting transaction when the scan passed it), find e2 committed further on, and not
+    // see e1 in its subqueries' snapshot - claiming e2 ahead of e1 (stress saturation on MariaDB:
+    // 1-2 ordering violations per run). This statement takes a fresh snapshot (READ COMMITTED),
+    // in which e1 is committed whenever e2 is - the application serializes an aggregate's writes.
+    // PostgreSQL's FOR UPDATE scans the statement's snapshot only, so it never sees e2 there.
+    private static final String RECHECK_HEADS_TEMPLATE = """
+            SELECT o.id FROM outbox_events o
+            WHERE (EXISTS (
+                       SELECT /*+ INDEX(e2 idx_outbox_aggregate_seq) */ 1 FROM outbox_events e2
+                       WHERE e2.aggregate_id = o.aggregate_id
+                         AND e2.status IN (%s)
+                   )
+                   OR EXISTS (
+                       SELECT /*+ INDEX(e3 idx_outbox_aggregate_seq) */ 1 FROM outbox_events e3
+                       WHERE e3.aggregate_id = o.aggregate_id
+                         AND e3.status = 'PENDING'
+                         AND e3.seq < o.seq
+                   ))
+              AND o.id IN (
+            """;
+    static final String RECHECK_HEADS_SQL_PREFIX_DEAD_BLOCKS =
+            RECHECK_HEADS_TEMPLATE.formatted("'PROCESSING', 'FAILED', 'DEAD'");
+    static final String RECHECK_HEADS_SQL_PREFIX_DEAD_ALLOWS =
+            RECHECK_HEADS_TEMPLATE.formatted("'PROCESSING', 'FAILED'");
+
     // Chain claiming, step 2 (per head with has_tail): the next PENDING events of the head's
     // aggregate after the head, in the same seq order the head was picked by, up to
     // the chain's remaining length. SKIP LOCKED can leave a gap (e.g. MySQL next-key locks held

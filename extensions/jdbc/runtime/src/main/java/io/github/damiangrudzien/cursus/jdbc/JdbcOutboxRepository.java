@@ -138,6 +138,7 @@ public class JdbcOutboxRepository
     private final String pgLockPendingHeadsSql;
     private final String pgLockFailedSql;
     private final String blockedBacklogSql;
+    private final String recheckHeadsSqlPrefix;
     private final String pgBlockedBacklogSql;
 
     // The datasource's dialect: PostgreSQL gets its own claim queries (see the "PostgreSQL claim
@@ -178,6 +179,8 @@ public class JdbcOutboxRepository
                 ? OutboxSql.PG_LOCK_PENDING_HEADS_SQL_DEAD_BLOCKS : OutboxSql.PG_LOCK_PENDING_HEADS_SQL_DEAD_ALLOWS;
         this.blockedBacklogSql = deadBlocksAggregate
                 ? OutboxSql.BLOCKED_BACKLOG_SQL_DEAD_BLOCKS : OutboxSql.BLOCKED_BACKLOG_SQL_DEAD_ALLOWS;
+        this.recheckHeadsSqlPrefix = deadBlocksAggregate
+                ? OutboxSql.RECHECK_HEADS_SQL_PREFIX_DEAD_BLOCKS : OutboxSql.RECHECK_HEADS_SQL_PREFIX_DEAD_ALLOWS;
         this.pgBlockedBacklogSql = deadBlocksAggregate
                 ? OutboxSql.PG_BLOCKED_BACKLOG_SQL_DEAD_BLOCKS : OutboxSql.PG_BLOCKED_BACKLOG_SQL_DEAD_ALLOWS;
         this.pgLockFailedSql = deadBlocksAggregate
@@ -247,6 +250,7 @@ public class JdbcOutboxRepository
                     ps.setInt(1, batchSize);
                     return ps;
                 },
+                this::withoutOvertakingHeads,
                 (conn, ids, lease) -> {
                     PreparedStatement ps = conn.prepareStatement(
                             withIdList(OutboxSql.CLAIM_PENDING_SQL_PREFIX, ids.size()));
@@ -298,6 +302,8 @@ public class JdbcOutboxRepository
                     }
                 }
             }
+            Set<String> kept = new HashSet<>(withoutOvertakingHeads(conn, heads.stream().map(ChainHead::id).toList()));
+            heads.removeIf(head -> !kept.contains(head.id()));
             if (heads.isEmpty()) {
                 return List.of();
             }
@@ -439,6 +445,7 @@ public class JdbcOutboxRepository
                     ps.setInt(5, batchSize);
                     return ps;
                 },
+                (conn, ids) -> ids,
                 (conn, ids, lease) -> {
                     PreparedStatement ps = conn.prepareStatement(
                             withIdList(OutboxSql.CLAIM_FAILED_SQL_PREFIX, ids.size()));
@@ -778,6 +785,26 @@ public class JdbcOutboxRepository
         return dialect(conn) == OutboxSql.Dialect.POSTGRESQL;
     }
 
+    // The locked heads of a portable PENDING claim, minus any that a fresh read shows were not
+    // their aggregate's head after all (see OutboxSql.RECHECK_HEADS_SQL_*). Dropped heads stay
+    // PENDING; their row locks end with the claim transaction.
+    private List<String> withoutOvertakingHeads(Connection conn, List<String> headIds) throws SQLException {
+        if (headIds.isEmpty() || isPostgres(conn)) return headIds;
+        Set<String> overtaking = new HashSet<>();
+        try (PreparedStatement ps = conn.prepareStatement(withIdList(recheckHeadsSqlPrefix, headIds.size()))) {
+            bindIds(ps, 1, headIds);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    overtaking.add(rs.getString(1));
+                }
+            }
+        }
+        if (overtaking.isEmpty()) return headIds;
+        log.debugf("Dropped %s claimed event(s) whose aggregate has an earlier or in-flight event: "
+                + "it committed while the claim was running.", overtaking.size());
+        return headIds.stream().filter(id -> !overtaking.contains(id)).toList();
+    }
+
     // Resolved from the first connection's metadata and cached (the datasource doesn't change),
     // rather than in the constructor, so creating this bean never needs a live database.
     private OutboxSql.Dialect dialect(Connection conn) throws SQLException {
@@ -806,6 +833,11 @@ public class JdbcOutboxRepository
     }
 
     @FunctionalInterface
+    private interface LockedIdsFilter {
+        List<String> filter(Connection conn, List<String> lockedIds) throws SQLException;
+    }
+
+    @FunctionalInterface
     private interface ClaimStatementBuilder {
         PreparedStatement build(Connection conn, List<String> ids, Timestamp lease) throws SQLException;
     }
@@ -825,6 +857,7 @@ public class JdbcOutboxRepository
      */
     private List<OutboxEvent> claimEvents(int batchSize,
                                           LockStatementBuilder lockBuilder,
+                                          LockedIdsFilter lockedIdsFilter,
                                           ClaimStatementBuilder claimBuilder) {
         if (batchSize <= 0) return List.of();
 
@@ -840,6 +873,7 @@ public class JdbcOutboxRepository
                 }
             }
 
+            claimedIds = lockedIdsFilter.filter(conn, claimedIds);
             if (claimedIds.isEmpty()) {
                 return List.of();
             }
