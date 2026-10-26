@@ -138,6 +138,7 @@ public class JdbcOutboxRepository
     private final String pgLockPendingHeadsSql;
     private final String pgLockFailedSql;
     private final String blockedBacklogSql;
+    private final String pgBlockedBacklogSql;
 
     // The datasource's dialect: PostgreSQL gets its own claim queries (see the "PostgreSQL claim
     // queries" section of OutboxSql for why), MySQL/MariaDB their own DDL. See dialect(Connection).
@@ -177,6 +178,8 @@ public class JdbcOutboxRepository
                 ? OutboxSql.PG_LOCK_PENDING_HEADS_SQL_DEAD_BLOCKS : OutboxSql.PG_LOCK_PENDING_HEADS_SQL_DEAD_ALLOWS;
         this.blockedBacklogSql = deadBlocksAggregate
                 ? OutboxSql.BLOCKED_BACKLOG_SQL_DEAD_BLOCKS : OutboxSql.BLOCKED_BACKLOG_SQL_DEAD_ALLOWS;
+        this.pgBlockedBacklogSql = deadBlocksAggregate
+                ? OutboxSql.PG_BLOCKED_BACKLOG_SQL_DEAD_BLOCKS : OutboxSql.PG_BLOCKED_BACKLOG_SQL_DEAD_ALLOWS;
         this.pgLockFailedSql = deadBlocksAggregate
                 ? OutboxSql.PG_LOCK_FAILED_SQL_DEAD_BLOCKS : OutboxSql.PG_LOCK_FAILED_SQL_DEAD_ALLOWS;
         this.lockFailedSql = deadBlocksAggregate
@@ -566,7 +569,8 @@ public class JdbcOutboxRepository
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(OutboxSql.BACKLOG_STATS_SQL);
              ResultSet rs = ps.executeQuery();
-             PreparedStatement blockedPs = conn.prepareStatement(blockedBacklogSql);
+             PreparedStatement blockedPs = conn.prepareStatement(
+                     isPostgres(conn) ? pgBlockedBacklogSql : blockedBacklogSql);
              ResultSet blockedRs = blockedPs.executeQuery()) {
 
             if (blockedRs.next()) {

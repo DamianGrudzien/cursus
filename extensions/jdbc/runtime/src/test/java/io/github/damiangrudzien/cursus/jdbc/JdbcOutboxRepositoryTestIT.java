@@ -389,8 +389,8 @@ class JdbcOutboxRepositoryTestIT {
      * the "PostgreSQL claim queries" section of OutboxSql): statistics taken while the table held
      * no PENDING/FAILED rows at all, then a sudden backlog of 30k rows — what a broker outage
      * looks like before autovacuum catches up. The correlated-subquery form needed 7.5–54 s per
-     * claim on this data; the CTE form ~60 ms. The bound is deliberately generous so this only
-     * catches a plan regression, not a slow CI machine.
+     * claim on this data, the current ordered walk a small fraction of the bound, which is
+     * deliberately generous so this only catches a plan regression, not a slow CI machine.
      */
     @Test
     void givenStaleStatisticsAndSuddenBacklog_whenClaiming_thenClaimStaysFast() throws SQLException {
@@ -419,6 +419,70 @@ class JdbcOutboxRepositoryTestIT {
         Assertions.assertEquals(500, pending.size());
         Assertions.assertEquals(500, failed.size());
         Assertions.assertTrue(elapsed.compareTo(Duration.ofSeconds(5)) < 0, "claims took " + elapsed);
+    }
+
+    /**
+     * Regression test for claims costing O(backlog): the claim queries used to number every
+     * PENDING (FAILED) row per aggregate before picking a batch, 879 ms per claim at 300k PENDING,
+     * which under sustained load let the backlog — and with it every claim — keep growing. A claim
+     * must read about as many rows as it claims, not the backlog: here 80k PENDING and 40k FAILED
+     * rows, and a batch of 100 may walk at most a few hundred of them.
+     */
+    @Test
+    void givenLargeBacklog_whenClaiming_thenTheClaimWalksOnlyAboutABatchOfRows() throws SQLException {
+        try (Connection connection = dataSource.getConnection();
+             Statement stmt = connection.createStatement()) {
+            stmt.execute("TRUNCATE TABLE outbox_events");
+            stmt.execute("INSERT INTO outbox_events (id, event_type, aggregate_type, aggregate_id, payload, status, retry_count, created_at, next_retry_at) "
+                    + "SELECT 'b-' || g, 'E', 'A', 'agg-' || (g % 40000), '{}', "
+                    + "CASE WHEN g <= 40000 THEN 'FAILED' ELSE 'PENDING' END, "
+                    + "CASE WHEN g <= 40000 THEN 1 ELSE 0 END, "
+                    + "now() - interval '1 hour' + (g || ' milliseconds')::interval, "
+                    + "CASE WHEN g <= 40000 THEN TIMESTAMP '2000-01-01 00:00:00' END "
+                    + "FROM generate_series(1, 80000) g");
+            // The FAILED rows are their aggregates' first events, so they block those aggregates'
+            // PENDING ones; a second, older set of aggregates gives the PENDING claim something to take.
+            stmt.execute("INSERT INTO outbox_events (id, event_type, aggregate_type, aggregate_id, payload, status, created_at) "
+                    + "SELECT 'p-' || g, 'E', 'A', 'free-' || (g % 20000), '{}', 'PENDING', "
+                    + "now() - interval '2 hours' + (g || ' milliseconds')::interval "
+                    + "FROM generate_series(1, 40000) g");
+            stmt.execute("ANALYZE outbox_events");
+        }
+
+        long pendingWalked = rowsWalked(OutboxSql.PG_LOCK_PENDING_HEADS_SQL_DEAD_BLOCKS, ps -> ps.setInt(1, 100));
+        long failedWalked = rowsWalked(OutboxSql.PG_LOCK_FAILED_SQL_DEAD_BLOCKS, ps -> {
+            ps.setInt(1, 5);
+            ps.setTimestamp(2, Timestamp.from(Instant.now()));
+            ps.setInt(3, 100);
+        });
+
+        Assertions.assertTrue(pendingWalked <= 300, "PENDING claim walked " + pendingWalked + " rows");
+        Assertions.assertTrue(failedWalked <= 300, "FAILED claim walked " + failedWalked + " rows");
+    }
+
+    @FunctionalInterface
+    private interface Binder {
+        void bind(PreparedStatement ps) throws SQLException;
+    }
+
+    // Rows the claim query's outer scan read, from EXPLAIN ANALYZE (which runs the query, so its
+    // row locks end with this autocommit statement).
+    private long rowsWalked(String claimSql, Binder binder) throws SQLException {
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement ps = connection.prepareStatement("EXPLAIN (ANALYZE) " + claimSql)) {
+            binder.bind(ps);
+            StringBuilder plan = new StringBuilder();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    plan.append(rs.getString(1)).append('\n');
+                }
+            }
+            java.util.regex.Matcher scan = java.util.regex.Pattern
+                    .compile("Index Scan using idx_outbox_status_created on outbox_events o .*rows=(\\d+) loops=1")
+                    .matcher(plan);
+            Assertions.assertTrue(scan.find(), "expected an ordered walk of idx_outbox_status_created:\n" + plan);
+            return Long.parseLong(scan.group(1));
+        }
     }
 
     private void seedAggregate(String aggregateId, String idPrefix, int count, Instant firstCreatedAt) {

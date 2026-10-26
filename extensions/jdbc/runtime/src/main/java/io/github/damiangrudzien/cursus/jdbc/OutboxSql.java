@@ -202,7 +202,7 @@ final class OutboxSql {
             """;
 
     // -------------------------------------------------------------------------
-    // PostgreSQL claim queries: no correlated subqueries
+    // PostgreSQL claim queries: an ordered walk with index probes
     // -------------------------------------------------------------------------
     //
     // Why a separate set for PostgreSQL: every portable claim query above is a set of correlated
@@ -212,103 +212,142 @@ final class OutboxSql {
     // off exactly when it matters: normally almost every row is PUBLISHED, so the planner believes
     // PENDING/FAILED rows are rare; when a broker outage or load spike suddenly creates tens of
     // thousands of them, and before autovacuum re-analyzes the table, it plans those checks as
-    // scans of the whole (status, created_at) range per candidate row — quadratic. Measured on
+    // scans of the whole (status, created_at) range per candidate row - quadratic. Measured on
     // 24k PENDING + 5.6k FAILED with stale statistics: 7.5 s (anti-join form) to 54 s (the
     // original "o.id = (SELECT ... LIMIT 1)" form) per claim, versus ~50 ms with fresh statistics.
-    // In the stress app that stalled every instance for 30+ s during flaky-broker.
     //
-    // These queries instead compute everything per aggregate in single passes that no statistics
-    // can turn quadratic: one MATERIALIZED CTE of blocked aggregates (hashed NOT IN), one of the
-    // PENDING/FAILED rows numbered per aggregate by seq (one sort), and a join back to
-    // outbox_events by primary key to lock the chosen rows. ~60 ms for the same data with stale
-    // or fresh statistics alike, and at 1M rows with 10k rows blocked behind a DEAD event.
+    // The queries below take no decision away from the indexes, so statistics have nothing to
+    // get wrong:
+    // - The outer query walks the claimable rows of one status in created_at order and stops at
+    //   LIMIT. idx_outbox_status_created is the only index serving both its filter and its order,
+    //   so whatever the estimates, the plan is that ordered walk.
+    // - Every per-aggregate check is a scalar subquery with LIMIT 1 (never flattened into a join)
+    //   whose WHERE is a row-value comparison on (aggregate_id, status) and whose ORDER BY is
+    //   idx_outbox_aggregate_seq's columns: no other index can serve it, so it is one descent of
+    //   that index per walked row. The schema scripts and auto-create both create that index.
     //
-    // The recheck on the locked row is written "o.status || '' = '...'" on purpose: a plain
-    // "o.status = '...'" is indexable, and with the same stale statistics the planner joins via
-    // the (status, created_at) index instead of the primary key — quadratic again. The recheck
-    // itself is load-bearing: after SKIP LOCKED locks a row that another transaction changed and
-    // committed after this statement's snapshot, PostgreSQL re-evaluates the locked table's quals
-    // against the new row version, which is what stops a claim from taking a row another instance
-    // has just claimed. The CTEs' rows come from the snapshot and are not rechecked, which is
-    // fine: a head that became PROCESSING elsewhere fails the recheck, and an aggregate that got
-    // blocked after the snapshot got blocked by claiming exactly that head.
+    // The cost is therefore the number of rows walked: about the batch size in an ordinary
+    // backlog, more when the oldest rows belong to blocked aggregates or are a hot aggregate's
+    // later events (~5-7 us per row walked past). Measured on PostgreSQL 16 with 300k PENDING,
+    // stale or fresh statistics, custom or generic plans: 13-16 ms per claim. The CTEs these
+    // queries replaced numbered every PENDING row per aggregate (one sort of the whole backlog),
+    // so a claim cost O(backlog) - 36 ms at 10k PENDING, 879 ms at 300k - and the slower claims
+    // let the backlog grow further: under sustained overload the stress cluster's throughput fell
+    // from 6000 to ~1000 events/s. Walking past 100k rows of blocked aggregates takes ~0.8 s; the
+    // CTEs took as long with stale statistics and over 60 s with fresh ones, once NOT IN over
+    // 20k+ blocked aggregates no longer fitted a hashed subplan.
     //
-    // "%s" is the blocking status list (depends on quarkus.cursus.ordering.dead-blocks-aggregate).
+    // The first probe starts at (aggregate_id, lowest blocking status) and returns the
+    // aggregate's first row in (status, seq) order. That relies on the statuses sorting
+    // DEAD < FAILED < PENDING < PROCESSING, which holds for upper-case ASCII words in every
+    // collation. If that row is DEAD or FAILED the aggregate is blocked (a FAILED claim admits
+    // its own status); otherwise it is the aggregate's earliest row of the claimed status, which
+    // must be the walked row itself. With dead-blocks-aggregate off the probe starts at FAILED,
+    // so DEAD rows sort before it and block nothing. PROCESSING sorts after PENDING, so it needs
+    // a second probe.
+    //
+    // Concurrency: "o.status = '...'" is an index condition of the walk, and after SKIP LOCKED
+    // locks a row that another transaction changed and committed after this statement's
+    // snapshot, PostgreSQL re-evaluates it against the new row version - which is what stops a
+    // claim from taking a row another instance has just claimed. The probes read the snapshot,
+    // which is fine: a head that became PROCESSING elsewhere fails the recheck, and an aggregate
+    // that got blocked after the snapshot got blocked by claiming exactly that head.
+    //
+    // "%s" is the lowest blocking status: 'DEAD' with quarkus.cursus.ordering.dead-blocks-aggregate,
+    // 'FAILED' without.
     private static final String PG_LOCK_PENDING_HEADS_TEMPLATE = """
-            WITH blocked AS MATERIALIZED (
-                SELECT DISTINCT aggregate_id FROM outbox_events WHERE status IN (%s)
-            ),
-            pending AS MATERIALIZED (
-                SELECT id, aggregate_id, created_at,
-                       COUNT(*) OVER (PARTITION BY aggregate_id) AS pending_count,
-                       ROW_NUMBER() OVER (PARTITION BY aggregate_id ORDER BY seq) AS rn
-                FROM outbox_events
-                WHERE status = 'PENDING'
-            )
-            SELECT o.id, o.aggregate_id, o.seq, p.pending_count > 1 AS has_tail
-            FROM pending p
-            JOIN outbox_events o ON o.id = p.id
-            WHERE p.rn = 1
-              AND p.aggregate_id NOT IN (SELECT aggregate_id FROM blocked)
-              AND o.status || '' = 'PENDING'
-            ORDER BY p.created_at ASC
+            SELECT o.id, o.aggregate_id, o.seq,
+                   COALESCE((SELECT t.aggregate_id = o.aggregate_id AND t.status = 'PENDING'
+                             FROM outbox_events t
+                             WHERE (t.aggregate_id, t.status, t.seq) > (o.aggregate_id, 'PENDING', o.seq)
+                             ORDER BY t.aggregate_id, t.status, t.seq
+                             LIMIT 1), FALSE) AS has_tail
+            FROM outbox_events o
+            WHERE o.status = 'PENDING'
+              AND (SELECT f.status = 'PENDING' AND f.seq = o.seq
+                   FROM outbox_events f
+                   WHERE (f.aggregate_id, f.status) >= (o.aggregate_id, '%1$s')
+                   ORDER BY f.aggregate_id, f.status, f.seq
+                   LIMIT 1)
+              AND NOT %2$s
+            ORDER BY o.created_at ASC
             LIMIT ?
             FOR UPDATE OF o SKIP LOCKED
             """;
+
+    // Does the walked row's aggregate have a PROCESSING row?
+    private static final String PG_PROCESSING_PROBE = """
+            COALESCE((SELECT p.aggregate_id = o.aggregate_id AND p.status = 'PROCESSING'
+                      FROM outbox_events p
+                      WHERE (p.aggregate_id, p.status) >= (o.aggregate_id, 'PROCESSING')
+                      ORDER BY p.aggregate_id, p.status, p.seq
+                      LIMIT 1), FALSE)""";
 
     static final String PG_LOCK_PENDING_HEADS_SQL_DEAD_BLOCKS =
-            PG_LOCK_PENDING_HEADS_TEMPLATE.formatted("'PROCESSING', 'FAILED', 'DEAD'");
+            PG_LOCK_PENDING_HEADS_TEMPLATE.formatted("DEAD", PG_PROCESSING_PROBE);
     static final String PG_LOCK_PENDING_HEADS_SQL_DEAD_ALLOWS =
-            PG_LOCK_PENDING_HEADS_TEMPLATE.formatted("'PROCESSING', 'FAILED'");
+            PG_LOCK_PENDING_HEADS_TEMPLATE.formatted("FAILED", PG_PROCESSING_PROBE);
 
-    // All chain tails of one claim in one statement: rows numbered 2..K within their aggregate's
-    // PENDING rows (the locked head is number 1). A row skipped by SKIP LOCKED shows up as a
+    // All chain tails of one claim in one statement: per head's aggregate (a text[] parameter),
+    // its first K PENDING rows read straight off idx_outbox_aggregate_seq (the same row-value
+    // probe, so the cost is heads x K whatever the statistics say - not the aggregates' whole
+    // backlog) and numbered from 1 (the locked head). A row skipped by SKIP LOCKED shows up as a
     // missing number, so JdbcOutboxRepository keeps, per aggregate, only the run 2, 3, ... up to
-    // the first gap — the same no-gap rule as the portable path's double read. Bound to the heads'
-    // aggregate ids (a text[] parameter), so it's a single pass over those aggregates' PENDING
-    // rows whatever the statistics say.
+    // the first gap - the same no-gap rule as the portable path's double read. The probe may run
+    // past the aggregate's PENDING rows into the next status or aggregate; those rows sort after
+    // all of them, so they don't disturb the numbering and the outer filter drops them. The
+    // recheck is written "o.status || ''" so that it can't be an index condition: with stale
+    // statistics the planner would otherwise reach the rows through idx_outbox_status_created
+    // instead of the primary key.
     static final String PG_LOCK_PENDING_TAILS_SQL = """
-            WITH pending AS MATERIALIZED (
-                SELECT id, aggregate_id,
-                       ROW_NUMBER() OVER (PARTITION BY aggregate_id ORDER BY seq) AS rn
-                FROM outbox_events
-                WHERE status = 'PENDING'
-                  AND aggregate_id = ANY (?)
-            )
-            SELECT o.id, p.aggregate_id, p.rn
-            FROM pending p
-            JOIN outbox_events o ON o.id = p.id
-            WHERE p.rn BETWEEN 2 AND ?
+            SELECT o.id, t.aggregate_id, t.rn
+            FROM unnest(CAST(? AS VARCHAR[])) AS a(aggregate_id)
+            CROSS JOIN LATERAL (
+                SELECT x.id, x.aggregate_id, x.status,
+                       ROW_NUMBER() OVER (ORDER BY x.aggregate_id, x.status, x.seq) AS rn
+                FROM (SELECT id, aggregate_id, status, seq
+                      FROM outbox_events
+                      WHERE (aggregate_id, status) >= (a.aggregate_id, 'PENDING')
+                      ORDER BY aggregate_id, status, seq
+                      LIMIT ?) x
+            ) t
+            JOIN outbox_events o ON o.id = t.id
+            WHERE t.aggregate_id = a.aggregate_id
+              AND t.status = 'PENDING'
+              AND t.rn >= 2
               AND o.status || '' = 'PENDING'
-            ORDER BY p.aggregate_id, p.rn
+            ORDER BY t.aggregate_id, t.rn
             FOR UPDATE OF o SKIP LOCKED
             """;
 
+    // The FAILED counterpart of PG_LOCK_PENDING_HEADS_TEMPLATE: the walk over FAILED rows filters
+    // on retry_count and next_retry_at, and the first probe requires the walked row to be the
+    // aggregate's earliest FAILED row - due or not, so a later FAILED event of the same aggregate
+    // can never overtake one still waiting for its retry. Created_at order, not next_retry_at:
+    // only idx_outbox_status_created serves both the walk's filter and its order (with stale
+    // statistics a next_retry_at order was planned as a filter over every FAILED row plus a sort).
+    // "%s" as above.
     private static final String PG_LOCK_FAILED_TEMPLATE = """
-            WITH blocked AS MATERIALIZED (
-                SELECT DISTINCT aggregate_id FROM outbox_events WHERE status IN (%s)
-            ),
-            failed AS MATERIALIZED (
-                SELECT id, aggregate_id, created_at,
-                       ROW_NUMBER() OVER (PARTITION BY aggregate_id ORDER BY seq) AS rn
-                FROM outbox_events
-                WHERE status = 'FAILED'
-                  AND retry_count < ?
-                  AND next_retry_at <= ?
-            )
             SELECT o.id
-            FROM failed f
-            JOIN outbox_events o ON o.id = f.id
-            WHERE f.rn = 1
-              AND f.aggregate_id NOT IN (SELECT aggregate_id FROM blocked)
-              AND o.status || '' = 'FAILED'
-            ORDER BY f.created_at ASC
+            FROM outbox_events o
+            WHERE o.status = 'FAILED'
+              AND o.retry_count < ?
+              AND o.next_retry_at <= ?
+              AND (SELECT f.status = 'FAILED' AND f.seq = o.seq
+                   FROM outbox_events f
+                   WHERE (f.aggregate_id, f.status) >= (o.aggregate_id, '%1$s')
+                   ORDER BY f.aggregate_id, f.status, f.seq
+                   LIMIT 1)
+              AND NOT %2$s
+            ORDER BY o.created_at ASC
             LIMIT ?
             FOR UPDATE OF o SKIP LOCKED
             """;
 
-    static final String PG_LOCK_FAILED_SQL_DEAD_BLOCKS = PG_LOCK_FAILED_TEMPLATE.formatted("'PROCESSING', 'DEAD'");
-    static final String PG_LOCK_FAILED_SQL_DEAD_ALLOWS = PG_LOCK_FAILED_TEMPLATE.formatted("'PROCESSING'");
+    static final String PG_LOCK_FAILED_SQL_DEAD_BLOCKS =
+            PG_LOCK_FAILED_TEMPLATE.formatted("DEAD", PG_PROCESSING_PROBE);
+    static final String PG_LOCK_FAILED_SQL_DEAD_ALLOWS =
+            PG_LOCK_FAILED_TEMPLATE.formatted("FAILED", PG_PROCESSING_PROBE);
 
     // Claiming binds the same lease/instanceId (and, for FAILED, maxRetryCount) to every row of
     // the batch, so all claimed ids are set to PROCESSING in a single UPDATE ... WHERE id IN (...)
@@ -464,6 +503,24 @@ final class OutboxSql {
             """;
     static final String BLOCKED_BACKLOG_SQL_DEAD_BLOCKS = BLOCKED_BACKLOG_TEMPLATE.formatted("'FAILED', 'DEAD'");
     static final String BLOCKED_BACKLOG_SQL_DEAD_ALLOWS = BLOCKED_BACKLOG_TEMPLATE.formatted("'FAILED'");
+
+    // PostgreSQL: the same numbers, counted per blocking aggregate with the claim queries'
+    // row-value probe on idx_outbox_aggregate_seq. With stale statistics (blocking aggregates
+    // believed rare) PostgreSQL planned the join above as a scan of every PENDING row per blocking
+    // aggregate: over 60 s for 20k of them, where this takes ~0.15 s (~1 s for 300k).
+    private static final String PG_BLOCKED_BACKLOG_TEMPLATE = """
+            SELECT COUNT(*) AS blocked_aggregates, COALESCE(SUM(n.pending), 0) AS blocked_pending
+            FROM (SELECT DISTINCT aggregate_id FROM outbox_events WHERE status IN (%s)) b
+            CROSS JOIN LATERAL (
+                SELECT COUNT(*) AS pending
+                FROM outbox_events p
+                WHERE (p.aggregate_id, p.status) >= (b.aggregate_id, 'PENDING')
+                  AND (p.aggregate_id, p.status) <= (b.aggregate_id, 'PENDING')
+            ) n
+            WHERE n.pending > 0
+            """;
+    static final String PG_BLOCKED_BACKLOG_SQL_DEAD_BLOCKS = PG_BLOCKED_BACKLOG_TEMPLATE.formatted("'FAILED', 'DEAD'");
+    static final String PG_BLOCKED_BACKLOG_SQL_DEAD_ALLOWS = PG_BLOCKED_BACKLOG_TEMPLATE.formatted("'FAILED'");
 
     // Stale-lease recovery in two steps, like a claim: lock the expired leases with SKIP LOCKED,
     // then reset exactly those by id. One "UPDATE ... WHERE status = 'PROCESSING' AND

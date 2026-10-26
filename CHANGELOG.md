@@ -45,7 +45,9 @@ First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
   (a warning at startup otherwise: at `REPEATABLE READ` the claims' gap locks deadlock with
   concurrent outbox inserts).
   - Claims with `SELECT ... FOR UPDATE SKIP LOCKED` and leases.
-  - PostgreSQL has its own claim queries, which stay fast when planner statistics are stale.
+  - PostgreSQL has its own claim queries. Their cost follows the batch size, not the backlog,
+    and planner statistics can't change their plan, so they stay fast when the statistics are
+    stale after a sudden backlog.
   - The table can be created at startup. Alternatively, use the bundled Flyway scripts
     (`db/flyway/{postgresql,mysql}`) or the Liquibase changelog.
   - `quarkus.cursus.jdbc.datasource` keeps the outbox in a named datasource.
