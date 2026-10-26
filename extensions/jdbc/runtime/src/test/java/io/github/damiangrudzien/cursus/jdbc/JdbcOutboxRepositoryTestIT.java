@@ -460,6 +460,41 @@ class JdbcOutboxRepositoryTestIT {
         Assertions.assertTrue(failedWalked <= 300, "FAILED claim walked " + failedWalked + " rows");
     }
 
+    /**
+     * The UPDATEs that lease claimed rows (and reset recovered ones) must reach them by primary
+     * key. With statistics that believe PENDING rows are rare, a plain "status = 'PENDING'" guard
+     * made PostgreSQL walk every PENDING row and compare it with the whole id list: 1.2 s per claim
+     * of 500 at 20k PENDING in the stress cluster.
+     */
+    @Test
+    void givenStaleStatistics_whenLeasingClaimedRows_thenTheUpdateUsesThePrimaryKey() throws SQLException {
+        try (Connection connection = dataSource.getConnection();
+             Statement stmt = connection.createStatement()) {
+            stmt.execute("TRUNCATE TABLE outbox_events");
+            stmt.execute("ANALYZE outbox_events");
+            stmt.execute("INSERT INTO outbox_events (id, event_type, aggregate_type, aggregate_id, payload, status, created_at) "
+                    + "SELECT 'u-' || g, 'E', 'A', 'agg-' || g, '{}', 'PENDING', now() FROM generate_series(1, 20000) g");
+        }
+
+        for (String prefix : List.of(OutboxSql.CLAIM_PENDING_SQL_PREFIX, OutboxSql.CLAIM_FAILED_SQL_PREFIX,
+                OutboxSql.RECOVER_STALE_LOCKS_SQL_PREFIX)) {
+            // Constants for the placeholders ("retry_count < NULL" would be folded to false).
+            String sql = prefix.replace("retry_count < ?", "retry_count < 10").replace("?", "NULL")
+                    + "'u-1', 'u-2', 'u-3')";
+            StringBuilder plan = new StringBuilder();
+            try (Connection connection = dataSource.getConnection();
+                 Statement stmt = connection.createStatement();
+                 ResultSet rs = stmt.executeQuery("EXPLAIN " + sql)) {
+                while (rs.next()) {
+                    plan.append(rs.getString(1)).append('\n');
+                }
+            }
+            // The auto-created table's primary key is outbox_events_pkey, the scripts' pk_outbox_events.
+            Assertions.assertTrue(plan.toString().matches("(?s).*(outbox_events_pkey|pk_outbox_events).*")
+                    && !plan.toString().contains("idx_outbox_status_created"), sql + "\n" + plan);
+        }
+    }
+
     @FunctionalInterface
     private interface Binder {
         void bind(PreparedStatement ps) throws SQLException;

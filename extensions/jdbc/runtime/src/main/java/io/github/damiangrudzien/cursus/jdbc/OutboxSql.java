@@ -352,16 +352,20 @@ final class OutboxSql {
     // Claiming binds the same lease/instanceId (and, for FAILED, maxRetryCount) to every row of
     // the batch, so all claimed ids are set to PROCESSING in a single UPDATE ... WHERE id IN (...)
     // rather than one round trip per row — completed dynamically by JdbcOutboxRepository since the
-    // number of ids varies per cycle (see SELECT_BY_IDS_PREFIX for the same pattern). The
-    // "AND status = '...'" guard is defense in depth, not load-bearing: these ids were already
-    // locked by this same transaction's FOR UPDATE SKIP LOCKED, so no other transaction could
-    // have changed their status in between.
+    // number of ids varies per cycle (see SELECT_BY_IDS_PREFIX for the same pattern). The status
+    // guard is defense in depth, not load-bearing: these ids were already locked by this same
+    // transaction's FOR UPDATE SKIP LOCKED, so no other transaction could have changed their
+    // status in between. It is written "CONCAT(status, '') = '...'" so that no index can serve it
+    // and the primary key is the only way in: as a plain "status = '...'", with statistics that
+    // believe PENDING rows are rare, PostgreSQL ran this UPDATE as a walk of every PENDING row
+    // through idx_outbox_status_created, comparing each with the whole id list - 1.2 s per claim
+    // of 500 at 20k PENDING in the stress cluster, more than the claim query itself.
     static final String CLAIM_PENDING_SQL_PREFIX = """
             UPDATE outbox_events
             SET status       = 'PROCESSING',
                 locked_until = ?,
                 locked_by    = ?
-            WHERE status = 'PENDING'
+            WHERE CONCAT(status, '') = 'PENDING'
               AND id IN (
             """;
 
@@ -370,7 +374,7 @@ final class OutboxSql {
             SET status       = 'PROCESSING',
                 locked_until = ?,
                 locked_by    = ?
-            WHERE status = 'FAILED'
+            WHERE CONCAT(status, '') = 'FAILED'
               AND retry_count < ?
               AND id IN (
             """;
@@ -526,7 +530,8 @@ final class OutboxSql {
     // then reset exactly those by id. One "UPDATE ... WHERE status = 'PROCESSING' AND
     // locked_until < ?" - what every instance runs at the start of every cycle - waited on the
     // PROCESSING rows other instances' claims had just locked, and on MySQL/MariaDB those waits
-    // deadlocked (81 of 82 deadlocks in a stress run, each aborting the scheduled run).
+    // deadlocked (81 of 82 deadlocks in a stress run, each aborting the scheduled run). The reset's
+    // status guard is non-indexable for the same reason as CLAIM_PENDING_SQL_PREFIX's.
     static final String LOCK_STALE_LOCKS_SQL = """
             SELECT id FROM outbox_events
             WHERE status = 'PROCESSING'
@@ -539,7 +544,7 @@ final class OutboxSql {
             SET status       = 'PENDING',
                 locked_until = NULL,
                 locked_by    = NULL
-            WHERE status = 'PROCESSING'
+            WHERE CONCAT(status, '') = 'PROCESSING'
               AND id IN (
             """;
 
