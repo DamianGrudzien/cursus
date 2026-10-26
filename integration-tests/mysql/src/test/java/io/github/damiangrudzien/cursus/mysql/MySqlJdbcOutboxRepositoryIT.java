@@ -235,6 +235,40 @@ class MySqlJdbcOutboxRepositoryIT {
         Assertions.assertTrue(elapsed.compareTo(Duration.ofSeconds(5)) < 0, "claims took " + elapsed);
     }
 
+    /**
+     * After a long broker outage the oldest PENDING rows are those of aggregates blocked behind a
+     * FAILED event, and every PENDING claim walks past them: measured 0.5 s per claim on MySQL
+     * for these 100k rows, 3.5 s on MariaDB, which rewrites the correlated NOT EXISTS into a
+     * materialized IN subquery (turning that off per statement made the stale-statistics test
+     * above take 52 s instead). The bound only catches a plan that is no longer linear.
+     */
+    @Test
+    void claimsStayFastWhenTheOldestPendingRowsAreBlocked() throws SQLException {
+        try (Connection connection = dataSource.getConnection();
+             Statement stmt = connection.createStatement()) {
+            stmt.execute(QuarkusTestResMySQL.mariaDb()
+                    ? "SET SESSION max_recursive_iterations = 1000000"
+                    : "SET SESSION cte_max_recursion_depth = 1000000");
+            stmt.execute("INSERT INTO outbox_events (id, event_type, aggregate_type, aggregate_id, payload, status, "
+                    + "retry_count, created_at, next_retry_at) "
+                    + "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000) "
+                    + "SELECT CONCAT('f-', i), 'E', 'A', CONCAT('agg-', i), '{}', 'FAILED', 1, "
+                    + "TIMESTAMP('2026-01-01 00:00:00'), TIMESTAMP('2100-01-01 00:00:00') FROM n");
+            stmt.execute("INSERT INTO outbox_events (id, event_type, aggregate_type, aggregate_id, payload, status, created_at) "
+                    + "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000) "
+                    + "SELECT CONCAT('p-', i), 'E', 'A', CONCAT('agg-', i), '{}', 'PENDING', "
+                    + "TIMESTAMP('2026-01-01 00:00:01') FROM n");
+        }
+        repository.save(event("free-1", "free", Instant.parse("2026-01-02T00:00:00Z")));
+
+        long start = System.nanoTime();
+        List<OutboxEvent> pending = claims.claimChains(500, 10);
+        Duration elapsed = Duration.ofNanos(System.nanoTime() - start);
+
+        Assertions.assertEquals(List.of("free-1"), pending.stream().map(OutboxEvent::getId).toList());
+        Assertions.assertTrue(elapsed.compareTo(Duration.ofSeconds(15)) < 0, "claim took " + elapsed);
+    }
+
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
