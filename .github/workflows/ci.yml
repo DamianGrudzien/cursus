@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main ]
   pull_request:
-    branches: [ main, master ]
+    branches: [ main ]
 
 # Read-only token: the jobs only build and test. Actions are pinned to a commit, not a tag
 # (whoever controls an action's repository can move a tag); Dependabot proposes updates
