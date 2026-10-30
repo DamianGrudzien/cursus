@@ -28,7 +28,8 @@
         The MySQL integration tests (cursus-mysql-it's test sources, added below) run
         against MariaDB 11.4 with the MariaDB JDBC driver (quarkus.datasource.db-kind=mariadb). A
         separate module, not a second execution of the MySQL one: the JDBC driver and db-kind are
-        build-time decisions in Quarkus, and two drivers in one module break db-kind inference. The system property outbox-it.database=mariadb makes the shared
+        build-time decisions in Quarkus, and two drivers in one module break db-kind inference.
+        The system property outbox-it.database=mariadb makes the shared
         QuarkusTestResMySQL start MariaDB instead of MySQL.
     -->
     <dependencies>
