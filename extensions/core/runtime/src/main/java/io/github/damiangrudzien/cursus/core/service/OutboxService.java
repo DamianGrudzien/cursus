@@ -12,20 +12,13 @@ import jakarta.transaction.Transactional;
 import org.jboss.logging.Logger;
 
 /**
- * Primary entry point for application code to publish outbox events.
+ * Entry point for application code to publish outbox events.
  * <p>
- * Events MUST be saved within an already-active transaction — the whole point of the
- * outbox pattern is that the business write and the outbox write commit or roll back
- * together. This method uses {@code Transactional.TxType.MANDATORY}: if you call it
- * without an active transaction, Quarkus's Narayana interceptor throws immediately —
- * as {@code jakarta.transaction.TransactionalException} wrapping a
- * {@code jakarta.transaction.TransactionRequiredException} as its cause, not the bare
- * {@code TransactionRequiredException} the JTA spec describes for {@code MANDATORY} — rather
- * than silently opening its own transaction (which would decouple the outbox row from your
- * business write and silently break the atomicity guarantee).
+ * An event must be saved in the transaction of the business write, so that the two commit or roll
+ * back together. {@link #publish} therefore requires an active transaction and throws without one,
+ * rather than open its own and silently lose that guarantee.
  *
  * <pre>
- * // Usage example in a business service:
  * {@code
  * @Inject OutboxService outboxService;
  *
@@ -67,24 +60,17 @@ public class OutboxService {
     }
 
     /**
-     * Validates and saves an {@link OutboxEvent} to the outbox store within the caller's
-     * active transaction. The event will be picked up and published asynchronously by the
-     * {@code OutboxProcessor}'s polling job — this method never talks to the broker itself.
+     * Saves an event in the caller's transaction. It is published asynchronously after the
+     * transaction commits; this method never talks to the broker.
      *
-     * @param event the event to enqueue; {@code eventType}, {@code aggregateType},
-     *              {@code aggregateId} and {@code payload} must all be non-blank
-     * @throws jakarta.transaction.TransactionalException if called without an active
-     *         transaction (wrapping a {@link jakarta.transaction.TransactionRequiredException}
-     *         as its cause) — annotate your calling method with {@code @Transactional}
-     * @throws IllegalArgumentException if any required field on {@code event} is null or blank,
-     *         or if {@code event} was built with a {@code status} other than {@code PENDING} or
-     *         a non-zero {@code retryCount}/non-null {@code publishedAt} — {@code OutboxEvent}'s
-     *         builder exposes every field, including ones only {@code OutboxProcessor}
-     *         is supposed to set as an event moves through its lifecycle; publishing an event
-     *         built with, say, {@code status(PUBLISHED)} would persist a row that claims to have
-     *         been delivered without ever actually reaching the broker
-     * @throws io.github.damiangrudzien.cursus.core.spi.OutboxPersistenceException if the underlying
-     *         {@link io.github.damiangrudzien.cursus.core.spi.OutboxRepository} fails to persist the event
+     * @param event a new event; {@code eventType}, {@code aggregateType}, {@code aggregateId} and
+     *              {@code payload} must not be blank
+     * @throws jakarta.transaction.TransactionalException if no transaction is active, with a
+     *         {@link jakarta.transaction.TransactionRequiredException} as its cause
+     * @throws IllegalArgumentException if a required field is blank, or the event sets a lifecycle
+     *         field such as a {@code status} other than {@code PENDING}
+     * @throws io.github.damiangrudzien.cursus.core.spi.OutboxPersistenceException if the event
+     *         could not be saved
      */
     @Transactional(Transactional.TxType.MANDATORY)
     public void publish(OutboxEvent event) {

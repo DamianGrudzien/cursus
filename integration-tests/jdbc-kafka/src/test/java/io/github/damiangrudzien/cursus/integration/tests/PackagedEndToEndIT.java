@@ -30,13 +30,9 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Black-box end-to-end test of the <em>packaged</em> application: the runnable jar in a normal
- * build, the native executable with {@code -Dnative}. Nothing is injected — events go
- * in through {@code PublishResource} (HTTP, the consumer's own transaction) and are checked where
- * they come out (Kafka), so the whole path runs inside the packaged artifact: the JDBC insert, the
- * scheduled claim (PostgreSQL CTE queries, chains), the Kafka producer, and the persisted outcome.
- * That's exactly what native compilation can break (reflection, resources, class initialization)
- * without any JVM-mode test noticing.
+ * Black-box test of the packaged application, the runnable jar or, with {@code -Dnative}, the native
+ * executable. Events go in over HTTP and are checked where they come out (Kafka), so the whole path
+ * runs inside the artifact. That is what native compilation can break without any JVM test noticing.
  */
 @QuarkusIntegrationTest
 @QuarkusTestResource(QuarkusTestResKafka.class)

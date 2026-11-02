@@ -12,14 +12,10 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 /**
- * MongoDB-specific entry point for application code to publish outbox events — the counterpart
- * of {@code OutboxService} for this storage backend, needed because MongoDB has no JTA/XA
- * participation (see {@link MongoOutboxRepository}'s class Javadoc for the full explanation).
- * <p>
- * <b>This only gives a real atomicity guarantee when the business write happens inside the exact
- * same {@link ClientSession}'s transaction</b>, against the same MongoDB deployment:
+ * Entry point for application code to publish outbox events with MongoDB, which has no JTA and so
+ * can't use {@code OutboxService}. The event is atomic with the business write only inside the same
+ * {@link ClientSession} transaction:
  * <pre>
- * // Usage example in a business service:
  * {@code
  * @Inject MongoClient mongoClient;
  * @Inject MongoOutboxService outboxService;
@@ -41,14 +37,9 @@ import org.jboss.logging.Logger;
  * }
  * }
  * </pre>
- * Prefer {@code withTransaction} over {@code startTransaction()}/{@code commitTransaction()}: it
- * retries the transaction on a {@code TransientTransactionError}, which two concurrent
- * transactions publishing for the same aggregate produce by design — the second one waits for the
- * first, which keeps the aggregate's events in commit order (see {@code MongoOutboxRepository}).
- * With manual transactions, retry such an error yourself.
- * Deliberately not {@code @Transactional}: that annotation is JTA-specific and has nothing to
- * enlist a {@code ClientSession} into — the caller manages the session's transaction boundary
- * directly instead.
+ * Prefer {@code withTransaction}: two transactions publishing for the same aggregate conflict by
+ * design, and it retries the second one. With manual transactions, retry a
+ * {@code TransientTransactionError} yourself.
  */
 @ApplicationScoped
 @IfBuildProperty(name = "quarkus.cursus.repository.type", stringValue = "mongodb")
@@ -70,23 +61,17 @@ public class MongoOutboxService {
     }
 
     /**
-     * Validates and saves an {@link OutboxEvent} within {@code session}'s active transaction —
-     * the caller is responsible for starting and committing (or aborting) that transaction
-     * themselves, alongside their own business write against the same MongoDB deployment.
+     * Saves an event in {@code session}'s transaction.
      *
-     * @param event   the event to enqueue; same validation rules as {@code OutboxService.publish}
-     * @param session the caller's own session, with an active transaction
-     * @throws IllegalArgumentException if any required field on {@code event} is null or blank,
-     *         or if {@code event} was built with a {@code status} other than {@code PENDING} or
-     *         a non-zero {@code retryCount}/non-null {@code publishedAt}
-     * @throws IllegalStateException if {@code session} has no active transaction — the event
-     *         would be saved on its own, not atomically with the business write (the counterpart
-     *         of {@code OutboxService.publish}'s {@code @Transactional(MANDATORY)})
-     * @throws com.mongodb.MongoException labelled {@code TransientTransactionError}, unwrapped,
-     *         so that {@code withTransaction} can retry it (e.g. a concurrent transaction
-     *         publishing for the same aggregate)
-     * @throws io.github.damiangrudzien.cursus.core.spi.OutboxPersistenceException if the
-     *         underlying save fails otherwise
+     * @param event   a new event, with the rules of {@code OutboxService.publish}
+     * @param session the caller's session, with an active transaction
+     * @throws IllegalArgumentException if a required field is blank, or the event sets a lifecycle
+     *         field
+     * @throws IllegalStateException if {@code session} has no active transaction
+     * @throws com.mongodb.MongoException labelled {@code TransientTransactionError}, so that
+     *         {@code withTransaction} can retry
+     * @throws io.github.damiangrudzien.cursus.core.spi.OutboxPersistenceException if the event
+     *         could not be saved
      */
     public void publish(OutboxEvent event, ClientSession session) {
         if (!session.hasActiveTransaction()) {

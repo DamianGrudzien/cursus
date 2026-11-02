@@ -8,37 +8,22 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Represents a single outbox event stored in the outbox table/collection.
+ * A single event in the outbox.
  * <p>
- * An {@code OutboxEvent} is created within the same transaction as the business operation
- * (via {@code OutboxService.publish()}), so the outbox row and the business write commit or
- * roll back together. Build one with {@link #builder()}; an application sets the event fields —
- * {@code eventType}, {@code aggregateType}, {@code aggregateId}, {@code payload}, optionally
- * {@code id}, {@code headers} and {@code createdAt} — and leaves everything else to the library.
- * Unset fields default to a random {@code id}, no {@code headers}, {@code createdAt = now} and
- * {@code status = PENDING}.
+ * Build one with {@link #builder()}: an application sets {@code eventType}, {@code aggregateType},
+ * {@code aggregateId}, {@code payload} and optionally {@code id}, {@code headers} and
+ * {@code createdAt}. Everything else belongs to the library.
  * <p>
- * This class is the sole authority for state transitions: the {@code markPublished}/
- * {@code markFailed}/{@code markDead}/{@code resetToPending} methods compute every field change a
- * transition implies. They are called by the library's processor and by storage implementations
- * ({@code OutboxRepository}), which only ever persist the state computed here — <b>application
- * code must not call them</b>, and {@code OutboxService.publish()} rejects an event that isn't a
- * fresh {@code PENDING} one.
+ * This class is the sole authority for state transitions: {@code OutboxRepository} implementations
+ * only persist the state computed here. The transition methods are not for application code.
+ * See {@link OutboxEventStatus} for the lifecycle.
  * <p>
- * Lifecycle: {@code PENDING → PROCESSING → PUBLISHED}, with {@code PROCESSING → FAILED → DEAD}
- * on repeated failure, and {@code PROCESSING → PENDING} on lease expiry (crash recovery, handled
- * by the repository) or when the processor releases the never-sent remainder of a multi-event
- * claim ({@link #resetToPending()}). See {@link OutboxEventStatus} for what each status means.
- * <p>
- * Not thread-safe; identity-based {@code equals}/{@code hashCode}. {@link #toString()} leaves out
- * the payload and header values, so logging an event can't leak them.
+ * Not thread-safe. {@link #toString()} leaves out the payload and header values, so logging an
+ * event can't leak them.
  */
 public class OutboxEvent {
 
-    // A publish failure's message can be an entire exception chain's worth of text (e.g. Kafka's
-    // ExecutionException often wraps several causes' messages together) — capped so a single
-    // pathological failure doesn't bloat every retry's UPDATE, and so an admin UI/log rendering
-    // lastError has a predictable upper bound.
+    // Caps what a failure with a long exception chain adds to the row and to every log of it.
     private static final int MAX_LAST_ERROR_LENGTH = 2000;
 
     private final String id;
@@ -124,12 +109,10 @@ public class OutboxEvent {
     }
 
     /**
-     * Metadata as far as ordering is concerned: the order of one aggregate's events is their
-     * insertion order (a storage-assigned sequence), so clock skew between instances, or a
-     * caller-supplied value, can't reorder an aggregate's delivery. It still decides which
-     * aggregates a claim serves first, and drives latency metrics and cleanup of DEAD events.
+     * Doesn't decide an aggregate's order, which is its insertion order, so clock skew between
+     * instances can't reorder delivery. It decides which aggregates a claim serves first.
      *
-     * @return when the event was created, from the application's clock
+     * @return when the event was created, by the application's clock
      */
     public Instant getCreatedAt() {
         return createdAt;
@@ -151,10 +134,6 @@ public class OutboxEvent {
     }
 
     /**
-     * Incremented by {@link #markFailed(String, Duration)}; once it reaches
-     * {@code quarkus.cursus.retry.max-attempts}, the processor calls {@link #markDead()} instead
-     * of scheduling another retry.
-     *
      * @return the number of failed publish attempts so far
      */
     public int getRetryCount() {
@@ -162,21 +141,14 @@ public class OutboxEvent {
     }
 
     /**
-     * Retained through the {@code DEAD} transition, so the last failure reason stays available to
-     * {@code OutboxDeadEvent} observers.
-     *
-     * @return the message of the most recent publish failure; {@code null} until the first one
+     * @return the message of the most recent publish failure, kept through the {@code DEAD}
+     *         transition; {@code null} until the first failure
      */
     public String getLastError() {
         return lastError;
     }
 
     /**
-     * Set by {@link #markFailed(String, Duration)} from the processor's backoff
-     * ({@code quarkus.cursus.retry.base-delay}, capped by {@code quarkus.cursus.retry.max-delay});
-     * repositories only return {@code FAILED} events whose
-     * {@code nextRetryAt} has passed from {@code OutboxRepository.findFailedEvents(int, int)}.
-     *
      * @return the earliest instant a {@code FAILED} event may be retried; {@code null} until the
      *         first failure
      */
@@ -199,9 +171,8 @@ public class OutboxEvent {
     }
 
     /**
-     * Transitions this event to {@code PUBLISHED} and stamps {@link #getPublishedAt()} with the
-     * current time. Called by the processor exactly once, after the configured
-     * {@code OutboxEventPublisher} has confirmed delivery. Not for application code.
+     * Transitions this event to {@code PUBLISHED} and stamps {@link #getPublishedAt()}.
+     * Not for application code.
      */
     public void markPublished() {
         this.status = OutboxEventStatus.PUBLISHED;
@@ -209,21 +180,12 @@ public class OutboxEvent {
     }
 
     /**
-     * Transitions this event to {@code FAILED} after an unsuccessful publish attempt: records
-     * {@code errorMessage} as {@link #getLastError()} (truncated to
-     * {@value #MAX_LAST_ERROR_LENGTH} characters if longer), increments {@link #getRetryCount()},
-     * and sets {@link #getNextRetryAt()} to {@code now + retryDelay}. The backoff policy
-     * (exponential from {@code quarkus.cursus.retry.base-delay}, capped by
-     * {@code quarkus.cursus.retry.max-delay}) is the processor's, not this class's.
-     * <p>
-     * Called by the processor for every failed attempt, including the one that pushes
-     * {@link #getRetryCount()} to {@code quarkus.cursus.retry.max-attempts} — the caller is
-     * responsible for calling {@link #markDead()} afterwards in that case; this method never
-     * transitions straight to {@code DEAD} itself. Not for application code.
+     * Transitions this event to {@code FAILED}: records the error, truncated to
+     * {@value #MAX_LAST_ERROR_LENGTH} characters, counts the attempt and sets
+     * {@link #getNextRetryAt()}. Whether the event then goes {@code DEAD} is the caller's decision.
+     * Not for application code.
      *
-     * @param errorMessage description of the failure; truncated before being stored as
-     *                     {@link #getLastError()} if longer than {@value #MAX_LAST_ERROR_LENGTH}
-     *                     characters
+     * @param errorMessage description of the failure
      * @param retryDelay   how long to wait before the next attempt
      */
     public void markFailed(String errorMessage, Duration retryDelay) {
@@ -236,40 +198,26 @@ public class OutboxEvent {
     }
 
     /**
-     * Transitions this event back to {@code PENDING} without touching any other field.
-     * <p>
-     * Models the {@code PROCESSING → PENDING} transition at the domain level. Used by the
-     * processor to release the unpublished remainder of a multi-event claim (see
-     * {@code quarkus.cursus.ordering.max-events-per-aggregate}) after an earlier event of the same
-     * aggregate failed or the cycle ran out of publish budget — those events were never handed to
-     * the publisher, so no retry is counted. Also available to repository implementations that
-     * recover stale locks by loading, mutating and re-saving an {@code OutboxEvent}; the built-in
-     * repositories reset stale leases with a single bulk update instead. Not for application code.
+     * Transitions this event back to {@code PENDING} without touching any other field, for an event
+     * that was never handed to the publisher, so no attempt is counted. Not for application code.
      */
     public void resetToPending() {
         this.status = OutboxEventStatus.PENDING;
     }
 
     /**
-     * Transitions this event to {@code DEAD}, without touching {@link #getRetryCount()} or
-     * {@link #getLastError()} (both already reflect the final failed attempt from the preceding
-     * {@link #markFailed(String, Duration)} call). Called by the processor once
-     * {@link #getRetryCount()} reaches {@code quarkus.cursus.retry.max-attempts}; a {@code DEAD}
-     * event is never retried automatically and requires manual intervention or a dead-letter
-     * process. Not for application code.
+     * Transitions this event to {@code DEAD}: it is no longer retried automatically. Keeps the
+     * retry count and last error of the final attempt. Not for application code.
      */
     public void markDead() {
         this.status = OutboxEventStatus.DEAD;
     }
 
     /**
-     * A copy of this event with a different payload and every other field — including the
-     * current status, retry count and timestamps — unchanged. Used to apply an
-     * {@code OutboxPayloadTransformer}: the repository stores an encoded copy and the publisher
-     * receives a decoded copy, while the original object keeps its own payload and remains the one
-     * whose status the processor updates.
+     * A copy of this event with a different payload and every other field unchanged, used to apply
+     * an {@code OutboxPayloadTransformer} without touching the event whose status is tracked.
      *
-     * @param newPayload the payload for the copy
+     * @param newPayload the payload of the copy
      * @return a new, independent {@code OutboxEvent}
      */
     public OutboxEvent withPayload(String newPayload) {
@@ -310,12 +258,9 @@ public class OutboxEvent {
     }
 
     /**
-     * Builder for {@link OutboxEvent}. Applications set the event fields ({@code eventType},
-     * {@code aggregateType}, {@code aggregateId}, {@code payload}, and optionally {@code id},
-     * {@code headers}, {@code createdAt}); the lifecycle fields ({@code status},
-     * {@code retryCount}, {@code lastError}, {@code publishedAt}, {@code nextRetryAt}) are for
-     * storage implementations recreating a stored event, and {@code OutboxService.publish()}
-     * rejects an event that sets them.
+     * Builder for {@link OutboxEvent}. The lifecycle fields ({@code status}, {@code retryCount},
+     * {@code lastError}, {@code publishedAt}, {@code nextRetryAt}) are for storage implementations
+     * recreating a stored event; {@code OutboxService.publish()} rejects an event that sets them.
      */
     public static final class Builder {
 

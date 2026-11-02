@@ -13,12 +13,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
-/**
- * In-memory {@link OutboxRepository} test double. Unlike a real repository it has no
- * claim/lease semantics — {@code findPendingEvents}/{@code findFailedEvents} just filter the
- * in-memory store by status, which is enough to exercise {@code OutboxProcessor}'s
- * orchestration logic in unit tests without a database.
- */
+/** In-memory {@link OutboxRepository} test double, without claim or lease semantics. */
 public class OutboxRepositoryMock implements OutboxRepository {
 
     private final Map<String, OutboxEvent> store = new LinkedHashMap<>();

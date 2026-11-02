@@ -11,34 +11,18 @@ import java.util.Collections;
 import java.util.Map;
 
 /**
- * Serializes/deserializes {@code OutboxEvent.headers} to and from the {@code TEXT} column used
- * by the JDBC storage schema. Used by {@code JdbcOutboxRepository} on every {@code save} and on
- * every row read back from the database.
- *
- * <h2>On-disk format</h2>
- * A JSON object, which carries arbitrary text values (including {@code =}, {@code ;} or quotes):
- * <pre>
- * {"Content-Type":"application/json","X-Correlation-Id":"abc-123"}
- * </pre>
- *
- * <h2>Unreadable values</h2>
- * A value that isn't a valid JSON object (only possible if the column was edited by hand) is read
- * as the single header {@link #UNREADABLE_HEADERS}, with a warning, never as an exception:
- * headers are read while claiming, and a throwing read would make one bad row fail every claim of
- * the batch it lands in. {@code OutboxProcessor} fails such an event instead of publishing it -
- * published with its headers missing, it could go to another topic (no {@code _outbox_topic})
- * and reach consumers without the headers they rely on. Fixing the column lets the next retry
- * publish it.
- *
- * <h2>Null safety</h2>
- * {@link #serialize(Map)} maps {@code null} and an empty map to {@code null} (no column value
- * persisted). {@link #deserialize(String)} maps {@code null} and a blank string to an empty,
- * unmodifiable map — never {@code null}.
+ * Converts {@code OutboxEvent.headers} to and from the JSON object stored in the JDBC schema's
+ * {@code headers} column.
+ * <p>
+ * A stored value that isn't a JSON object, which takes editing the column by hand, reads as the
+ * single header {@link #UNREADABLE_HEADERS} instead of throwing: headers are read while claiming,
+ * and one bad row would fail every claim of its batch. {@code OutboxProcessor} then fails the event
+ * rather than publish it without its headers, as it could reach the wrong topic.
  */
 @ApplicationScoped
 public class OutboxHeadersSerializer {
 
-    /** The only header of an event whose stored headers could not be read (see the class Javadoc). */
+    /** The only header of an event whose stored headers could not be read. */
     public static final String UNREADABLE_HEADERS = "_outbox_headers_unreadable";
 
     private static final Logger log = Logger.getLogger(OutboxHeadersSerializer.class);
@@ -54,12 +38,9 @@ public class OutboxHeadersSerializer {
     }
 
     /**
-     * Serializes a headers map to a JSON string suitable for the {@code TEXT} headers column.
-     *
-     * @param headers headers to serialize; {@code null} or empty yields {@code null}
-     * @return JSON representation of {@code headers}, or {@code null} if {@code headers} is
-     *         {@code null} or empty
-     * @throws OutboxSerializationException if Jackson fails to serialize {@code headers} to JSON
+     * @param headers headers to serialize
+     * @return their JSON form; {@code null} for {@code null} or no headers
+     * @throws OutboxSerializationException if serialization fails
      */
     public String serialize(Map<String, String> headers) {
         if (headers == null || headers.isEmpty()) {
@@ -74,11 +55,9 @@ public class OutboxHeadersSerializer {
     }
 
     /**
-     * Deserializes the raw value of the headers column (a JSON object) back to a headers map.
-     *
-     * @param raw raw value of the headers column; {@code null} or blank yields an empty map
-     * @return an unmodifiable headers map; never {@code null} — just {@link #UNREADABLE_HEADERS},
-     *         with a warning, if {@code raw} isn't a valid JSON object (see the class Javadoc)
+     * @param raw raw value of the column
+     * @return an unmodifiable map, empty for {@code null} or a blank value, and holding just
+     *         {@link #UNREADABLE_HEADERS} if {@code raw} isn't a JSON object
      */
     public Map<String, String> deserialize(String raw) {
         if (raw == null || raw.isBlank()) {
@@ -89,11 +68,7 @@ public class OutboxHeadersSerializer {
             Map<String, String> parsed = objectMapper.readValue(raw, MAP_TYPE);
             return parsed == null ? Collections.emptyMap() : Collections.unmodifiableMap(parsed);
         } catch (JsonProcessingException e) {
-            // Never logs the raw value: headers commonly carry values an application wants
-            // treated as sensitive (e.g. an Authorization header), and a WARN-level log is far
-            // more likely to be enabled in production than the storage layer's own access
-            // controls on the headers column — logging it here would be a second, easily
-            // overlooked place secrets leak from.
+            // Without the raw value: headers can hold secrets, and this WARN reaches the logs.
             log.warnf("Outbox headers are not a valid JSON object (%s chars); the event will fail "
                     + "instead of being published without them.", raw.length());
             return Map.of(UNREADABLE_HEADERS, "true");

@@ -11,13 +11,6 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.*;
 
-/**
- * Unit tests for {@link OutboxHeadersSerializer}.
- *
- * Covers the serialize → deserialize round trip, null/empty/single-entry edge cases, values with
- * special characters (= ; { } " spaces), unreadable stored values (read as the marker header) and
- * the immutability of the returned map.
- */
 class OutboxHeadersSerializerTest {
 
     private OutboxHeadersSerializer serializer;

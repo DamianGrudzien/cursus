@@ -16,9 +16,7 @@ import org.eclipse.microprofile.config.ConfigProvider;
 import org.jboss.logging.Logger;
 
 /**
- * Build-time steps for the {@code cursus-rabbitmq} extension: the feature, the publisher name
- * {@code "rabbitmq"} for {@code quarkus.cursus.publisher.type}, the CDI beans, and checks of
- * the {@code quarkus.cursus.rabbitmq.*} values visible at build time.
+ * Build steps of {@code cursus-rabbitmq}.
  */
 public class QuarkusRabbitmqBuildSteps {
 
@@ -31,17 +29,13 @@ public class QuarkusRabbitmqBuildSteps {
         return new FeatureBuildItem("cursus-rabbitmq");
     }
 
-    /** See {@code QuarkusCoreBuildSteps.validatePublisherType}. */
     @BuildStep
     public OutboxPublisherBuildItem publisher() {
         return new OutboxPublisherBuildItem(RABBITMQ);
     }
 
     /**
-     * Registers the publisher and its channel as CDI beans (this jar has no Jandex index, so their
-     * annotations are not scanned otherwise) - only with {@code quarkus.cursus.publisher.type=rabbitmq}:
-     * see {@code QuarkusKafkaBuildSteps.beans} for why this step, not the
-     * {@code @IfBuildProperty} on the classes, is the gate.
+     * Only when RabbitMQ is selected: see {@code QuarkusKafkaBuildSteps.beans}.
      */
     @BuildStep
     public void beans(OutboxBuildTimeConfig buildTimeConfig, BuildProducer<AdditionalBeanBuildItem> beans) {
@@ -51,8 +45,8 @@ public class QuarkusRabbitmqBuildSteps {
     }
 
     /**
-     * The RabbitMQ client builds random and SecureRandom-backed state (e.g. its id generator) in
-     * static initializers, which must not be baked into a native image.
+     * The client builds SecureRandom-backed state in static initializers, which must not be baked
+     * into a native image.
      */
     @BuildStep
     public RuntimeInitializedPackageBuildItem nativeRuntimeInit() {
@@ -60,11 +54,8 @@ public class QuarkusRabbitmqBuildSteps {
     }
 
     /**
-     * Warns when {@code mandatory=false} lets unroutable events count as published. Read through
-     * plain MicroProfile Config (the mapping is a runtime one) - best-effort against the sources
-     * visible at build time, like every build-time check here. (An unknown
-     * {@code exchange-type} needs no check here: it is an enum, which the config mapping itself
-     * rejects at startup.)
+     * Warns when {@code mandatory=false} lets unroutable events count as published. Reads the config
+     * sources visible at build time.
      */
     @BuildStep
     @Produce(ServiceStartBuildItem.class)

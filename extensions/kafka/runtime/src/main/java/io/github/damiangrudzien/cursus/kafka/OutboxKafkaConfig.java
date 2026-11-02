@@ -10,52 +10,28 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Configuration of the Kafka publisher ({@code quarkus.cursus.kafka.*}): topic resolution for
- * {@link KafkaOutboxEventPublisher} and the producer {@code KafkaProducerFactory} creates.
- * The publish timeout shared with the processor is {@code quarkus.cursus.publish.timeout}
- * ({@code OutboxConfig}).
+ * Configuration of the Kafka publisher.
  */
 @ConfigMapping(prefix = "quarkus.cursus.kafka")
 @ConfigRoot(phase = ConfigPhase.RUN_TIME)
 public interface OutboxKafkaConfig {
     /**
-     * Optional prefix applied to all Kafka topic names.
-     * E.g. with prefix {@code myapp.} and eventType {@code OrderCreated}
-     * the topic becomes {@code myapp.OrderCreated}.
-     * <p>
-     * Used by the last step of {@code KafkaOutboxEventPublisher.resolveTopic}'s resolution
-     * order — after the {@code _outbox_topic} header override and
-     * {@link #useAggregateTypeAsTopicPrefix()}. Without a prefix, the topic is the event type
-     * itself.
-     * <p>
-     * Unset (not an empty-string default): SmallRye Config's built-in {@code String}
-     * converter treats an empty value as absent, so a required {@code String} property
-     * with {@code @WithDefault("")} fails eager {@code @ConfigMapping} validation.
+     * Prefix of the topic name: with {@code myapp.}, event type {@code OrderCreated} goes to
+     * {@code myapp.OrderCreated}. Without one, the topic is the event type.
      */
     Optional<String> topicPrefix();
 
     /**
-     * Whether to route to {@code aggregateType.eventType} as the topic name (e.g.
-     * {@code Order.OrderCreated}) when {@code aggregateType} is present. Checked by
-     * {@code KafkaOutboxEventPublisher.resolveTopic} before {@link #topicPrefix()}, so it
-     * takes precedence over it when both would otherwise apply.
-     * Default: {@code false}
+     * Whether the topic is {@code aggregateType.eventType}, e.g. {@code Order.OrderCreated}. Takes
+     * precedence over {@link #topicPrefix()}.
      */
     @WithDefault("false")
     boolean useAggregateTypeAsTopicPrefix();
 
     /**
-     * Whether the {@code _outbox_topic} event header is honored to override the
-     * destination topic.
-     * <p>
-     * Defaults to {@code false}: {@code OutboxEvent.headers} usually ends up populated
-     * (directly or indirectly) from data the application only partially controls, and a
-     * header-driven topic override is a way for that data to redirect a message to an
-     * arbitrary Kafka topic — the safe default is to require an explicit opt-in. Whatever
-     * topic a header override resolves to is still validated against Kafka's legal topic-name
-     * charset before every send (see {@code KafkaOutboxEventPublisher.resolveTopic}), but that
-     * charset check alone doesn't stop a legal-looking topic name from being the wrong one.
-     * Default: {@code false}
+     * Whether the {@code _outbox_topic} event header overrides the topic. Off by default: headers
+     * often come from data the application only partly controls, which must not be able to redirect
+     * a message to an arbitrary topic.
      */
     @WithDefault("false")
     boolean allowTopicOverrideHeader();
@@ -67,77 +43,55 @@ public interface OutboxKafkaConfig {
 
     interface Producer {
         /**
-         * Defaults to Quarkus's standard {@code kafka.bootstrap.servers}, so the broker Kafka
-         * Dev Services starts in dev and test mode (which publishes its address under that
-         * key) is picked up without extra configuration; {@code localhost:9092} if that isn't
-         * set either.
-         * Default: {@code ${kafka.bootstrap.servers:localhost:9092}}
+         * The brokers. Defaults to {@code kafka.bootstrap.servers}, so that Kafka Dev Services is
+         * picked up without configuration.
          */
         @WithDefault("${kafka.bootstrap.servers:localhost:9092}")
         String bootstrapServers();
 
         /**
-         * Kafka producer {@code acks}: how many replicas must have the record before the broker
-         * acknowledges it — and with it, before the event counts as {@code PUBLISHED}. Anything
-         * below {@code all} can lose an acknowledged event when a partition leader fails.
-         * Default: {@code all}
+         * Producer {@code acks}: how many replicas must have a record before it counts as
+         * published. Anything below {@code all} can lose an event when a partition leader fails.
          */
         @WithDefault("all")
         String acks();
 
         /**
-         * Kafka producer {@code retries}. Unset by default — deliberately not defaulted to a
-         * small number: Kafka's own client default is {@code Integer.MAX_VALUE}, relying on
-         * {@code delivery.timeout.ms} (2 minutes by default) to bound total retry time
-         * instead. A small explicit {@code retries} value (this property used to default to
-         * {@code 3}) makes a brief broker/leader hiccup exhaust retries and fail fast — the
-         * event then goes {@code FAILED} and waits for the next backoff-scheduled retry cycle
-         * instead of the producer itself riding out the blip within its send window.
+         * Producer {@code retries}. Unset keeps Kafka's default, retrying until
+         * {@code delivery.timeout.ms}, which rides out a brief broker hiccup instead of failing the event.
          */
         Optional<Integer> retries();
 
         /**
-         * Kafka producer {@code linger.ms}: how long the producer waits to batch records bound
-         * for the same partition into one request. Chains of consecutive events of many
-         * aggregates are sent in rounds, and lingering batches each round's sends across
-         * aggregates — the stress runs measured {@code 0} as clearly worse (hot-aggregates p50
-         * 468 ms vs 16 ms).
-         * Default: {@code PT0.005S} (5 ms)
+         * Producer {@code linger.ms}: how long records wait to be batched. Chains are sent in rounds,
+         * and lingering batches a round's sends across aggregates.
          */
         @WithDefault("PT0.005S")
         Duration linger();
 
         /**
-         * Kafka producer {@code enable.idempotence}: the broker discards a retried record it
-         * already has, and retries can't reorder records within a partition — which keeps an
-         * aggregate's events in order. Turning it off also needs
-         * {@code properties.max.in.flight.requests.per.connection=1} to keep that order (the build
-         * warns otherwise).
-         * Default: {@code true}
+         * Producer {@code enable.idempotence}: retries can't duplicate or reorder records within a
+         * partition. Turning it off also needs
+         * {@code properties.max.in.flight.requests.per.connection=1} to keep an aggregate's order.
          */
         @WithDefault("true")
         boolean enableIdempotence();
 
         /**
-         * Optional Kafka producer {@code client.id}. Unset by default.
+         * Producer {@code client.id}.
          */
         Optional<String> clientId();
 
         /**
-         * How long shutdown waits for in-flight/buffered records to be acknowledged
-         * before the producer is force-closed and the remaining records are dropped.
-         * Default: {@code PT30S}
+        /**
+         * How long shutdown waits for buffered records to be acknowledged before dropping them.
          */
         @WithDefault("PT30S")
         Duration closeTimeout();
 
         /**
-         * Arbitrary additional Kafka producer properties, applied after every named property
-         * above (so a key set here overrides its named counterpart) — for anything not
-         * already covered, e.g. {@code security.protocol}, {@code sasl.jaas.config},
-         * {@code ssl.truststore.location}, or {@code compression.type}. Empty by default.
-         * <p>
-         * Example:
+         * Additional producer properties, e.g. {@code security.protocol}. They override the named
+         * ones above.
          * <pre>
          * quarkus.cursus.kafka.producer.properties.security.protocol=SASL_SSL
          * quarkus.cursus.kafka.producer.properties.sasl.jaas.config=...

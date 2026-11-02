@@ -15,9 +15,8 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Wraps whatever {@link OutboxEventPublisher} is active (the library's Kafka publisher) with
- * fault injection driven by {@link ChaosSettings}. A CDI decorator rather than an
- * {@code @Alternative}, so the real publisher still does the actual sending.
+ * Wraps the active {@link OutboxEventPublisher} with fault injection driven by {@link ChaosSettings}.
+ * A CDI decorator rather than an {@code @Alternative}, so the real publisher still does the sending.
  */
 @Decorator
 @Priority(10)

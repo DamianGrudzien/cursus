@@ -272,7 +272,7 @@ class MongoOutboxRepositoryTestIT {
                 .build();
     }
 
-    /** One global counter made every pair of concurrent publishing transactions conflict. */
+    /** Transactions of different aggregates don't conflict: each has its own counter. */
     @Test
     void givenConcurrentTransactionsOfDifferentAggregates_whenBothPublish_thenBothCommit() {
         OutboxEvent a = pendingEvent(UUID.randomUUID().toString());
@@ -381,12 +381,7 @@ class MongoOutboxRepositoryTestIT {
                 claimed);
     }
 
-    /**
-     * A long broker outage leaves a FAILED event in front of a very large number of aggregates.
-     * Claims used to collect every blocked aggregate with one distinct() and pass them to $nin:
-     * past 16 MB of aggregate ids that failed outright ("distinct too big, 16mb cap"), and every
-     * claim with it. Here 100k blocked aggregates with 200-character ids, ~20 MB of them.
-     */
+    /** Blocked aggregates too many for one document (100k ids of 200 characters) don't fail a claim. */
     @Test
     void givenMoreBlockedAggregatesThanOneDocumentCanHold_whenClaiming_thenTheOthersAreStillClaimed() {
         Instant old = Instant.now().minus(Duration.ofHours(1));

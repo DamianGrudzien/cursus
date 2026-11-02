@@ -12,11 +12,8 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * {@code OutboxService.publish()} is {@code @Transactional(MANDATORY)} by design (see its
- * javadoc), so it must never run its own transaction. This is only
- * observable with a real CDI/JTA container behind it — a plain unit test constructing
- * {@code OutboxService} directly would bypass the interceptor entirely — which is why this
- * lives here rather than in {@code cursus-core}'s plain JUnit tests.
+ * {@code OutboxService.publish()} must never run its own transaction. Only observable in a real
+ * container: a plain unit test would bypass the interceptor.
  */
 @QuarkusTest
 public class OutboxServicePublishTransactionIT {
@@ -25,10 +22,8 @@ public class OutboxServicePublishTransactionIT {
     private OutboxService outboxService;
 
     /**
-     * Quarkus's Narayana {@code @Transactional} interceptor does not throw the bare
-     * {@link TransactionRequiredException} the JTA spec describes for {@code MANDATORY} —
-     * it wraps it in a {@link TransactionalException}, with the {@code TransactionRequiredException}
-     * only reachable via {@link TransactionalException#getCause()}.
+     * Narayana wraps the {@link TransactionRequiredException} the JTA spec describes in a
+     * {@link TransactionalException}.
      */
     @Test
     void givenNoActiveTransaction_whenPublishIsCalled_thenTransactionalExceptionWrappingTransactionRequiredIsThrown() {

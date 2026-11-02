@@ -14,25 +14,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The short, independently-committed JTA transactions {@link OutboxProcessor} uses per polling
- * cycle ({@link #claimBatch()}, {@link #persist}) and per cleanup batch ({@link #deletePublishedBatch},
- * {@link #deleteDeadBatch}). Kept as a separate CDI bean rather than private methods on
- * {@code OutboxProcessor} for a mechanical reason: a
- * normal-scoped bean's {@code @Transactional} interceptor only fires on calls that arrive through
- * its CDI client proxy, and a bean invoking its own methods directly (e.g. a private
- * {@code this.claimBatch()}) bypasses that proxy — the annotation would silently do nothing.
- * Routing these steps through a collaborator that {@code OutboxProcessor} calls via injection
- * is what makes each one a real, separately-committed transaction instead of accidentally
- * inheriting whatever (if any) transaction the caller happens to be in.
- * <p>
- * Splitting the cycle this way — claim, then publish to the broker with no transaction open at
- * all, then persist each event's outcome in its own transaction — replaces the previous design
- * where the whole cycle (claim + every publish + every update) ran inside one
- * {@code @Transactional(REQUIRED)} method. That design held row locks and a pooled connection for
- * as long as the slowest broker round-trip in the batch took, and a single slow/hanging publish
- * could exceed the JTA transaction timeout — rolling back every already-successful publish in the
- * batch and causing the whole batch to be redelivered on the next cycle. See
- * {@code OutboxProcessor}'s class Javadoc for the full picture.
+ * The short transactions {@link OutboxProcessor} runs. A separate bean because
+ * {@code @Transactional} only applies to calls through the CDI client proxy: on the processor's
+ * own methods, it would silently do nothing.
  */
 @ApplicationScoped
 public class OutboxProcessingTransactions {
@@ -54,13 +38,8 @@ public class OutboxProcessingTransactions {
     }
 
     /**
-     * Recovers stale locks, then claims and leases a batch of PENDING (and, if
-     * {@code quarkus.cursus.retry.enabled}, FAILED) events — all inside one short transaction. The row
-     * locks taken by the claim's {@code SELECT ... FOR UPDATE SKIP LOCKED} are held only for the
-     * duration of this method, not for the publish step that follows it; see
-     * {@code JdbcOutboxRepository.claimEvents()}'s Javadoc for why this still needs a real
-     * ambient JTA transaction (not autocommit) to keep those locks held across its own
-     * select-then-update pair.
+     * Recovers expired leases, then claims a batch. The claim's row locks last only for this
+     * transaction, not for the publish step that follows.
      */
     @Transactional(Transactional.TxType.REQUIRED)
     List<OutboxEvent> claimBatch() {
@@ -82,10 +61,7 @@ public class OutboxProcessingTransactions {
     }
 
     /**
-     * Persists one event's final status in its own transaction, isolated from every other event
-     * in the batch: a failure here rolls back only this event's update, and can never undo
-     * another event's already-committed {@code PUBLISHED}/{@code FAILED}/{@code DEAD} status the
-     * way sharing one transaction across the whole batch used to.
+     * Persists one event's outcome, so that a failure rolls back only this event.
      */
     @Transactional(Transactional.TxType.REQUIRED)
     void persist(OutboxEvent event) {
@@ -93,29 +69,21 @@ public class OutboxProcessingTransactions {
     }
 
     /**
-     * Persists several events' final statuses in one transaction — used for every event of a
-     * cycle that ended {@code PUBLISHED}, so a cycle pays one commit instead of one per event.
-     * All-or-nothing: if this throws, none of {@code events} is persisted, and
-     * {@link OutboxProcessor} falls back to {@link #persist} per event to keep one bad row from
-     * holding back the rest.
+     * Persists several outcomes in one commit. All or nothing: if it throws,
+     * {@link OutboxProcessor} falls back to {@link #persist} per event.
      */
     @Transactional(Transactional.TxType.REQUIRED)
     void persistAll(List<OutboxEvent> events) {
         repository.updateAll(events);
     }
 
-    /**
-     * Deletes one batch of old PUBLISHED events in its own transaction. Called repeatedly by
-     * {@link OutboxProcessor#cleanupOldEvents()} until a call returns fewer than {@code batchSize}
-     * — each batch committing separately is what keeps a large backlog from being deleted (and
-     * its locks held) in one unbounded statement.
-     */
+    /** Deletes one batch of old PUBLISHED events. */
     @Transactional(Transactional.TxType.REQUIRED)
     int deletePublishedBatch(Duration retention, int batchSize) {
         return repository.deletePublishedOlderThan(retention, batchSize);
     }
 
-    /** Same as {@link #deletePublishedBatch}, but for old DEAD events. */
+    /** Deletes one batch of old DEAD events. */
     @Transactional(Transactional.TxType.REQUIRED)
     int deleteDeadBatch(Duration deadRetention, int batchSize) {
         return repository.deleteDeadOlderThan(deadRetention, batchSize);

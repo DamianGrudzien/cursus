@@ -33,23 +33,16 @@ import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.TimeoutException;
 
 /**
- * The publisher's one connection and one channel in confirm mode. Every publish gets a future
- * that the broker's confirm completes: {@code basic.ack} completes it, {@code basic.nack} fails
- * it, and so does a {@code basic.return} of a mandatory message no queue was bound for - which
- * the broker always sends before that message's ack. A channel or connection that closes fails
- * every outstanding future (outcome unknown: the processor retries, at-least-once).
+ * The publisher's one connection and one channel in confirm mode. A publish returns a future:
+ * {@code basic.ack} completes it, while {@code basic.nack}, a {@code basic.return} of a mandatory
+ * message (always sent before that message's ack) and a closed channel fail it.
  * <p>
- * Connects lazily and reconnects on the next publish after a failure, never in the background:
- * the client's automatic recovery would re-publish nothing and restart the delivery tags, so
- * this class does it itself. Nothing here waits much longer than {@code quarkus.cursus.publish.timeout}:
- * the connection and handshake timeouts, the channel RPCs (opening the channel, confirm mode, the
- * exchange declaration - 10 minutes by default) and writing a message - the client runs in NIO
- * mode, whose write queue takes a publish or gives up after that timeout, where the blocking mode
- * would block the scheduler thread on a full socket buffer for as long as it takes the heartbeat
- * to declare a frozen broker dead (two minutes in a stress run, the processor's leases expiring
- * meanwhile). While the broker blocks the connection (a memory or disk alarm), a publish fails at
- * once. Publishing is serialized on one lock:
- * a channel is not thread-safe, and the processor hands events off from one thread anyway.
+ * Connects lazily and reconnects on the next publish, never in the background: the client's
+ * automatic recovery re-publishes nothing and restarts the delivery tags. The client runs in NIO
+ * mode, where a write gives up after a timeout, because a blocking write would hold the scheduler
+ * thread on a frozen broker until the heartbeat declares it dead. While the broker blocks the
+ * connection (a memory or disk alarm), a publish fails at once. Publishing is serialized on one
+ * lock, as a channel is not thread-safe.
  */
 @ApplicationScoped
 @IfBuildProperty(name = "quarkus.cursus.publisher.type", stringValue = "rabbitmq")
@@ -100,8 +93,7 @@ public class RabbitmqConfirmingChannel {
                     + e.getClass().getSimpleName() + "); expected amqp[s]://user:password@host:port/vhost");
         }
         if (config.uri().startsWith("amqps:")) {
-            // setUri's amqps default trusts every certificate; verify against the JVM's trust
-            // store instead, host name included.
+            // setUri's amqps default trusts every certificate.
             try {
                 factory.useSslProtocol(SSLContext.getDefault());
             } catch (Exception e) {
@@ -115,16 +107,13 @@ public class RabbitmqConfirmingChannel {
         factory.setChannelRpcTimeout(timeoutMillis);
         factory.useNio();
         NioParams nio = new NioParams();
-        // Per frame, and a message is at least three (method, header, body): a third of the
-        // budget each keeps one publish within about publish.timeout.
+        // Per frame, and a message has at least three.
         nio.setWriteEnqueuingTimeoutInMs(Math.max(100, timeoutMillis / 3));
         factory.setNioParams(nio);
         factory.setAutomaticRecoveryEnabled(false);
         factory.setTopologyRecoveryEnabled(false);
         factory.setExceptionHandler(new ForgivingExceptionHandler() {
-            // The client logs a lost connection (e.g. missed heartbeats while the broker is
-            // frozen) at ERROR; for the outbox it is a broker outage it handles - the outstanding
-            // publishes fail, the next one reconnects.
+            // ERROR by default, while for the outbox it is a broker outage it handles.
             @Override
             public void handleUnexpectedConnectionDriverException(Connection conn, Throwable exception) {
                 log.warnf("Outbox RabbitMQ connection lost: %s", exception.toString());
@@ -157,9 +146,8 @@ public class RabbitmqConfirmingChannel {
             } catch (IOException | AlreadyClosedException e) {
                 byTag.remove(tag);
                 byMessageId.remove(messageId, pending);
-                // A write that gave up may have queued part of the message's frames: the stream
-                // can't be trusted any more, so drop the connection (the next publish reconnects;
-                // the shutdown listener fails what was outstanding).
+                // A write that gave up may have queued part of the frames, so the connection can't
+                // be trusted any more. The next publish reconnects.
                 abort();
                 throw new OutboxPublishException("RabbitMQ publish failed for event " + messageId, e);
             }
@@ -173,9 +161,7 @@ public class RabbitmqConfirmingChannel {
         }
         try {
             if (connection == null || !connection.isOpen()) {
-                // A block belongs to the connection it was announced on: one that closed while
-                // blocked never gets its "unblocked", and a stale reason would fail every publish
-                // of the new connection before it even tried.
+                // A connection that closed while blocked never gets its "unblocked".
                 blockedReason = null;
                 connection = factory.newConnection(config.connectionName());
                 connection.addBlockedListener(reason -> {

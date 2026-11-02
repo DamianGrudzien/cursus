@@ -16,18 +16,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Backend of the outbox's Dev UI pages (dev mode only — registered by
- * {@code QuarkusCoreBuildSteps} through a {@code JsonRPCProvidersBuildItem}, never in a prod or
- * native build). Called from the {@code qwc-outbox-*.js} web components over Dev UI's JSON-RPC
- * channel; all methods block on the storage, so Dev UI runs them on a worker thread.
- * <p>
- * Storage-agnostic: everything goes through {@link OutboxAdministration} (and, for the backlog
- * extras, the optional {@link OutboxStatsProvider}), so the card works with any storage module
- * that implements them — both built-in ones do.
- * <p>
- * DEAD and FAILED events are listed without their payload: it may be encrypted (see
- * {@code OutboxPayloadTransformer}) or hold personal data, and triage only needs the identifiers
- * and the last error.
+ * Backend of the Dev UI pages, dev mode only. It goes through {@link OutboxAdministration} and
+ * {@link OutboxStatsProvider}, so the card works with any storage implementing them. Events are
+ * listed without their payload: it may be encrypted or hold personal data, and triage doesn't need it.
  */
 public class OutboxJsonRpcService {
 
@@ -44,9 +35,8 @@ public class OutboxJsonRpcService {
     Instance<OutboxStatsProvider> statsProvider;
 
     /**
-     * The current backlog snapshot, the same numbers as the {@code cursus.backlog.*} gauges. Without
-     * an {@link OutboxStatsProvider}, the counts come from {@link OutboxAdministration} and the
-     * oldest-age and blocked numbers are {@code null} (shown as "n/a").
+     * The backlog snapshot. Without an {@link OutboxStatsProvider}, the counts come from
+     * {@link OutboxAdministration} and the other numbers are {@code null}.
      */
     public Map<String, Long> getBacklog() {
         Map<String, Long> backlog = new LinkedHashMap<>();
@@ -75,11 +65,7 @@ public class OutboxJsonRpcService {
         return String.valueOf(administration().countByStatus(OutboxEventStatus.DEAD));
     }
 
-    /**
-     * The live label of the card's "DEAD events" page: the DEAD count, re-read every
-     * {@link #LABEL_REFRESH} and pushed only when it changes — a one-off label would keep showing
-     * the old number after a requeue or after new events go DEAD.
-     */
+    /** The DEAD count, pushed when it changes, for the page's live label. */
     public Multi<String> streamDeadCount() {
         return liveCount(OutboxEventStatus.DEAD);
     }
@@ -90,9 +76,6 @@ public class OutboxJsonRpcService {
     }
 
     /**
-     * Resets a DEAD event to PENDING with a fresh set of attempts (see
-     * {@link OutboxAdministration#requeueDeadEvent(String)}).
-     *
      * @return {@code true} if a DEAD event with this id was requeued
      */
     public boolean requeueDeadEvent(String id) {
@@ -104,21 +87,17 @@ public class OutboxJsonRpcService {
         return String.valueOf(administration().countByStatus(OutboxEventStatus.FAILED));
     }
 
-    /** The live label of the card's "FAILED events" page, like {@link #streamDeadCount()}. */
+    /** The FAILED count, pushed when it changes, for the page's live label. */
     public Multi<String> streamFailedCount() {
         return liveCount(OutboxEventStatus.FAILED);
     }
 
-    /**
-     * One page of FAILED events, soonest-due first, without payloads. Read-only — unlike
-     * {@code OutboxProcessor}'s own retry claim, this never locks or advances an event.
-     */
+    /** One page of FAILED events, soonest due first, without payloads. */
     public List<Map<String, Object>> getFailedEvents(int offset, int limit) {
         return page(OutboxEventStatus.FAILED, offset, limit);
     }
 
-    // One count right away, then one per LABEL_REFRESH. Counting blocks on the storage, so it runs
-    // on a worker thread, not on the ticker's.
+    // On a worker thread: counting blocks on the storage.
     private Multi<String> liveCount(OutboxEventStatus status) {
         return Multi.createBy().concatenating()
                 .streams(Multi.createFrom().item(0L), Multi.createFrom().ticks().every(LABEL_REFRESH))

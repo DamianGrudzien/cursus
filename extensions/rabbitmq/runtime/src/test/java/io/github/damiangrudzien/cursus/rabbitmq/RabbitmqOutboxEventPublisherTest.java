@@ -14,8 +14,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Routing-key resolution and message properties, without a broker (the channel is {@code null};
- * neither method touches it) - see RabbitmqConfirmingChannelIT for the broker side.
+ * Routing-key resolution and message properties, without a broker: the channel is {@code null}, and
+ * {@code RabbitmqOutboxEventPublisherIT} covers the broker side.
  */
 class RabbitmqOutboxEventPublisherTest {
 

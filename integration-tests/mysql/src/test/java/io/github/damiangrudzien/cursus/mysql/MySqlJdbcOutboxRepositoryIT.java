@@ -89,12 +89,12 @@ class MySqlJdbcOutboxRepositoryIT {
         String aggregateId = UUID.randomUUID().toString();
         Instant now = Instant.now();
         // Order is insertion order, not createdAt: the first-inserted event carries the latest createdAt (skewed clock).
-        repository.save(event("W2-1", aggregateId, now.plusSeconds(300)));
-        repository.save(event("W2-2", aggregateId, now.minusSeconds(300)));
+        repository.save(event("ORDER-1", aggregateId, now.plusSeconds(300)));
+        repository.save(event("ORDER-2", aggregateId, now.minusSeconds(300)));
 
         List<String> claimed = ids(claims.claimPending(10));
 
-        Assertions.assertEquals(List.of("W2-1"), claimed);
+        Assertions.assertEquals(List.of("ORDER-1"), claimed);
     }
 
     @Test
@@ -199,10 +199,8 @@ class MySqlJdbcOutboxRepositoryIT {
     }
 
     /**
-     * The scenario that made PostgreSQL's correlated claim queries quadratic (see OutboxSql's
-     * "PostgreSQL claim queries" comment): statistics taken on an almost-empty table, then a
-     * sudden backlog of 30k PENDING/FAILED rows. MySQL keeps the portable queries, so this pins
-     * down how they behave there. Generous bound — it catches a pathological plan, not a slow CI.
+     * Claims under stale statistics, taken on an almost-empty table before a sudden backlog of 30k
+     * rows. The bound is generous: it catches a pathological plan, not a slow CI machine.
      */
     @Test
     void claimsStayFastOnASuddenBacklogWithStaleStatistics() throws SQLException {
@@ -236,11 +234,8 @@ class MySqlJdbcOutboxRepositoryIT {
     }
 
     /**
-     * After a long broker outage the oldest PENDING rows are those of aggregates blocked behind a
-     * FAILED event, and every PENDING claim walks past them: measured 0.5 s per claim on MySQL
-     * for these 100k rows, 3.5 s on MariaDB, which rewrites the correlated NOT EXISTS into a
-     * materialized IN subquery (turning that off per statement made the stale-statistics test
-     * above take 52 s instead). The bound only catches a plan that is no longer linear.
+     * Every PENDING claim walks past the rows of blocked aggregates, the oldest ones after a broker
+     * outage. Slower on MariaDB, which materializes the NOT EXISTS, but it must stay linear.
      */
     @Test
     void claimsStayFastWhenTheOldestPendingRowsAreBlocked() throws SQLException {

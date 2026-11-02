@@ -6,18 +6,10 @@ import io.quarkus.runtime.configuration.DurationConverter;
 import java.time.Duration;
 
 /**
- * The storage-agnostic {@link OutboxConfig} rules, checked twice with the same code:
- * <ul>
- *   <li>at build time by {@code QuarkusCoreBuildSteps.validateOutboxConfig()}, against whatever
- *       config sources are visible then — a fast failure for mistakes in
- *       {@code application.properties};</li>
- *   <li>at startup ({@code RUNTIME_INIT}, before the scheduler's first tick) by
- *       {@code OutboxConfigRecorder}, against the real runtime values — environment variables or
- *       a config source added at deployment bypass the build-time check entirely.</li>
- * </ul>
- * Each check throws {@link IllegalStateException} naming the property and the offending value.
- * Takes plain values, not {@code OutboxConfig}, because at build time {@code OutboxConfig} (a
- * runtime mapping) isn't available.
+ * The storage-agnostic {@link OutboxConfig} rules, checked at build time against the config sources
+ * visible then, and again at startup against the real values. Each check throws
+ * {@link IllegalStateException} naming the property. They take plain values because
+ * {@code OutboxConfig}, a runtime mapping, isn't available at build time.
  */
 public final class OutboxConfigRules {
 
@@ -47,11 +39,7 @@ public final class OutboxConfigRules {
         }
     }
 
-    /**
-     * Only a lower bound: a value above {@code quarkus.cursus.polling.batch-size} can't take effect
-     * (a claim never returns more than a batch) but isn't wrong — and rejecting it would make the
-     * default (20) fail startup for anyone running a smaller batch size.
-     */
+    /** Only a lower bound: the default would otherwise fail with a smaller batch size. */
     public static void checkMaxEventsPerAggregate(int maxEventsPerAggregate) {
         if (maxEventsPerAggregate < 1) {
             throw new IllegalStateException(
@@ -65,18 +53,13 @@ public final class OutboxConfigRules {
         }
     }
 
-    /**
-     * Zero would make every retry immediate — the retry storm exponential backoff exists to
-     * prevent (a FAILED event reclaimed on every cycle, hammering a broker that is already
-     * failing, and burning through max-attempts in seconds).
-     */
+    /** Zero would retry on every cycle, burning through the attempts against a failing broker. */
     public static void checkRetryBaseDelay(Duration baseDelay) {
         if (baseDelay == null || baseDelay.isZero() || baseDelay.isNegative()) {
             throw new IllegalStateException("quarkus.cursus.retry.base-delay must be positive, but was: " + baseDelay);
         }
     }
 
-    /** Below {@code base-delay} the cap would replace even the first delay, which is never meant. */
     public static void checkRetryMaxDelay(Duration maxDelay, Duration baseDelay) {
         if (maxDelay == null || baseDelay != null && maxDelay.compareTo(baseDelay) < 0) {
             throw new IllegalStateException("quarkus.cursus.retry.max-delay (" + maxDelay
@@ -98,7 +81,7 @@ public final class OutboxConfigRules {
         }
     }
 
-    /** The cleanup job loops until a batch deletes fewer rows than this — zero would never end. */
+    /** The cleanup job loops until a batch comes back short, which zero never would. */
     public static void checkCleanupBatchSize(int cleanupBatchSize) {
         if (cleanupBatchSize <= 0) {
             throw new IllegalStateException(
@@ -106,11 +89,7 @@ public final class OutboxConfigRules {
         }
     }
 
-    /**
-     * A {@code String}, not a {@code Duration}, because {@code @Scheduled(every = ...)} reads it —
-     * parsed with the same converter Quarkus uses for {@code Duration} config values, so both
-     * {@code PT5S} and {@code 5s} are accepted, like everywhere else.
-     */
+    /** Parsed like a {@code Duration}, so {@code PT5S} and {@code 5s} both work. */
     public static void checkPollingInterval(String pollingInterval) {
         try {
             if (pollingInterval == null || DurationConverter.parseDuration(pollingInterval.trim()) == null) {
@@ -137,7 +116,6 @@ public final class OutboxConfigRules {
         }
     }
 
-    /** Unset is fine; set, it must be positive. */
     public static void checkHealthMaxOldestPendingAge(Duration maxOldestPendingAge) {
         if (maxOldestPendingAge != null && (maxOldestPendingAge.isZero() || maxOldestPendingAge.isNegative())) {
             throw new IllegalStateException(
@@ -145,7 +123,6 @@ public final class OutboxConfigRules {
         }
     }
 
-    /** Unset is fine; set, it must not be negative. */
     public static void checkHealthMaxDead(Long maxDead) {
         if (maxDead != null && maxDead < 0) {
             throw new IllegalStateException("quarkus.cursus.health.max-dead must not be negative, but was: " + maxDead);
@@ -153,12 +130,8 @@ public final class OutboxConfigRules {
     }
 
     /**
-     * For a storage module with leases (JDBC, MongoDB): a claimed event stays PROCESSING for as
-     * long as its cycle's publish phase legitimately runs, which is bounded by
-     * {@code quarkus.cursus.publish.timeout} (the processor's batch deadline). The lease must
-     * outlive that, otherwise stale-lock recovery on another instance could reclaim (and
-     * re-publish) an event while the instance that claimed it is still within its normal publish
-     * timeout — a duplicate delivery, not just a delay.
+     * For a storage with leases: the lease must outlive a cycle's publish budget, or another
+     * instance could reclaim an event still being published and deliver it twice.
      *
      * @param leaseProperty the module's lease property, e.g. {@code quarkus.cursus.jdbc.lease-duration}
      */

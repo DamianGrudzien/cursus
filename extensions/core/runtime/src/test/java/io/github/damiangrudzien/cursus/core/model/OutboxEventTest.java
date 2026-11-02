@@ -10,12 +10,6 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/**
- * {@link OutboxEvent}: the builder defaults, the defensive copy of headers, a {@code toString()}
- * that can't leak the payload or header values into logs, and {@link OutboxEvent#markFailed}'s
- * truncation of {@code lastError} — a failure message can be an entire exception chain's worth of
- * text, and this caps it so a single pathological failure doesn't bloat every retry's row.
- */
 class OutboxEventTest {
 
     private OutboxEvent.Builder pendingEvent() {

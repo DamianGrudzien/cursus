@@ -27,14 +27,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Black-box end-to-end test of the <em>packaged</em> MongoDB application: the runnable jar in a
- * normal build, the native executable with {@code -Dnative}. Nothing is injected — events go in
- * through {@code PublishResource} (HTTP, the consumer's own {@code ClientSession} transaction) and
- * are checked where they come out (Kafka), so the whole path runs inside the packaged artifact: the
- * session insert with the counter-allocated {@code seq}, the scheduled claim in the repository's own
- * transaction (chains), the Kafka producer, and the persisted outcome. That's what native
- * compilation can break (reflection, resources, class initialization) without any JVM-mode test
- * noticing.
+ * Black-box test of the packaged MongoDB application, the runnable jar or, with {@code -Dnative},
+ * the native executable. Events go in over HTTP and are checked where they come out (Kafka), so the
+ * whole path runs inside the artifact.
  */
 @QuarkusIntegrationTest
 @QuarkusTestResource(QuarkusTestResKafka.class)

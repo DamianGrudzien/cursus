@@ -10,10 +10,6 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/**
- * Unit tests for {@link OutboxMetrics}.
- * Uses an in-memory {@link SimpleMeterRegistry} — no Quarkus context needed.
- */
 class OutboxMetricsTest {
 
     private MeterRegistry registry;

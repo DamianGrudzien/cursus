@@ -1,26 +1,18 @@
 package io.github.damiangrudzien.cursus.core.spi;
 
 /**
- * A point-in-time snapshot of the outbox table's backlog, returned by
- * {@link OutboxStatsProvider#currentBacklogStats()}.
+ * A snapshot of the outbox backlog.
  *
- * @param pendingCount            number of {@code PENDING} events awaiting their first publish
- *                                attempt
- * @param failedCount             number of {@code FAILED} events awaiting a retry
- * @param deadCount               number of {@code DEAD} events requiring manual intervention
- * @param oldestPendingAgeSeconds age in seconds of the oldest {@code PENDING} event
- *                                ({@code now - createdAt}), or {@code 0} if there are none —
- *                                the single most useful number for alerting on a stalled/backed-up
- *                                outbox, since the event counters alone stay quiet as long as
- *                                nothing is failing outright, even while a backlog grows unbounded
- * @param blockedAggregates       number of aggregates that have {@code PENDING} events waiting
- *                                behind a {@code FAILED} event of the same aggregate (or a
- *                                {@code DEAD} one, with
- *                                {@code quarkus.cursus.ordering.dead-blocks-aggregate}), i.e.
- *                                aggregates the ordering guarantee is currently holding back
- * @param blockedPendingCount     number of {@code PENDING} events in those aggregates — how much
- *                                of {@code pendingCount} can't move until a retry succeeds or an
- *                                operator requeues a DEAD event
+ * @param pendingCount            number of {@code PENDING} events
+ * @param failedCount             number of {@code FAILED} events
+ * @param deadCount               number of {@code DEAD} events
+ * @param oldestPendingAgeSeconds age of the oldest {@code PENDING} event, {@code 0} if there are
+ *                                none: the number to alert on, because it grows even when nothing
+ *                                is failing
+ * @param blockedAggregates       number of aggregates with {@code PENDING} events behind a
+ *                                {@code FAILED} event, or a {@code DEAD} one with
+ *                                {@code quarkus.cursus.ordering.dead-blocks-aggregate}
+ * @param blockedPendingCount     number of {@code PENDING} events of those aggregates
  */
 public record OutboxBacklogStats(long pendingCount, long failedCount, long deadCount,
                                  long oldestPendingAgeSeconds, long blockedAggregates,

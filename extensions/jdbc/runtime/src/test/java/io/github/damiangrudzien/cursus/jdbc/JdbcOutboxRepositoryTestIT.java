@@ -125,10 +125,7 @@ class JdbcOutboxRepositoryTestIT {
         try (Connection connection = dataSource.getConnection()) {
 
             try (PreparedStatement preparedStatement1 = connection.prepareStatement("UPDATE outbox_events SET locked_until = ? WHERE id = ?")) {
-                // UTC calendar, not plain setObject(): JdbcOutboxRepository reads/writes this
-                // naive (non-tz) column exclusively through a UTC Calendar (see JdbcOutboxRepository.utcCalendar()),
-                // so this direct write needs to follow the same convention, or the comparison in
-                // recoverStaleLocks() below would be off by the JVM's default-timezone offset.
+                // Through a UTC Calendar, as the repository reads this column.
                 preparedStatement1.setTimestamp(1, Timestamp.from(Instant.now().minusSeconds(secondsToSubtract)),
                         Calendar.getInstance(TimeZone.getTimeZone("UTC")));
                 preparedStatement1.setString(2, id1);
@@ -163,13 +160,8 @@ class JdbcOutboxRepositoryTestIT {
     }
 
     /**
-     * Regression coverage for the {@code locked_by} guard in {@code OutboxSql.UPDATE_SQL}
-     * ({@code WHERE id = ? AND (locked_by = ? OR locked_by IS NULL)}), which once had no test:
-     * every test used a single repository instance/{@code instanceId},
-     * so a stale update from an instance that no longer holds the lease was never exercised.
-     * Simulates two application instances (two {@code JdbcOutboxRepository} objects, each with
-     * its own generated {@code instanceId}, sharing the same real datasource) racing on one
-     * event's lease after a stale-lock recovery hands it to the second instance.
+     * The {@code locked_by} guard: two repositories, each with its own instance id, race on a lease
+     * that stale-lock recovery hands to the second one.
      */
     @Test
     void givenTwoInstancesRaceOnALease_whenStaleInstanceUpdatesAfterAnotherInstanceReclaimedTheRow_thenTheStaleUpdateIsRejected()
@@ -180,23 +172,14 @@ class JdbcOutboxRepositoryTestIT {
         OutboxEvent seed = buildPendingEvent("RACE", UUID.randomUUID().toString(), Instant.now());
         repoA.save(seed);
 
-        // beforeEach() already seeded EVENTS_COUNT other PENDING events with an earlier
-        // created_at, so a batch of 1 would claim one of those instead of "RACE" — claim a batch
-        // big enough to cover all of them and pick "RACE" out specifically. The other claimed
-        // events are harmless: they stay PROCESSING under repoA's lease, untouched by the rest
-        // of this test.
+        // beforeEach() seeded older events, so claim enough to cover them and pick "RACE" out.
         OutboxEvent claimedByA = claimEventTestHelper.claimPendingBatch(repoA, EVENTS_COUNT + 1).stream()
                 .filter(event -> "RACE".equals(event.getId()))
                 .findFirst()
                 .orElse(null);
         Assertions.assertNotNull(claimedByA);
 
-        // Simulate A's lease expiring while A is still "working" on it (e.g. a long GC pause or
-        // a slow broker) — recovery on another instance resets the row and lets B claim it fresh,
-        // exactly as JdbcOutboxRepository.recoverStaleLocks() would do for a genuinely crashed
-        // instance. Same UTC-calendar convention as JdbcOutboxRepository itself (see its
-        // utcCalendar() javadoc) — otherwise this raw write would disagree with recoverStaleLocks()'s
-        // own comparison under a non-UTC JVM default timezone.
+        // A's lease expires while it is still working: recovery lets B claim the row.
         try (Connection connection = dataSource.getConnection();
              PreparedStatement ps = connection.prepareStatement(
                      "UPDATE outbox_events SET locked_until = ? WHERE id = ?")) {
@@ -217,9 +200,7 @@ class JdbcOutboxRepositoryTestIT {
         claimedByA.markPublished();
         repoA.update(claimedByA);
 
-        // The locked_by guard must have rejected A's stale write: the row must still be exactly
-        // what B's claim set it to (PROCESSING), not PUBLISHED — otherwise A would have silently
-        // clobbered B's in-flight claim.
+        // The guard rejected A's stale write: the row is still as B's claim left it.
         Assertions.assertEquals("PROCESSING", currentStatus("RACE"));
 
         // B's own update, using its own locked_by, must succeed normally.
@@ -228,11 +209,7 @@ class JdbcOutboxRepositoryTestIT {
         Assertions.assertEquals("PUBLISHED", currentStatus("RACE"));
     }
 
-    /**
-     * {@code updateAll()} sends every row through the same {@code UPDATE_SQL} as {@code update()},
-     * as one JDBC batch — so the {@code locked_by} guard must still apply per row: a row whose
-     * lease another instance now holds is skipped, while the rest of the batch is written.
-     */
+    /** {@code updateAll()} applies the guard per row: the rest of the batch is still written. */
     @Test
     void givenOneRowLeasedByAnotherInstance_whenUpdatingAllAsBatch_thenOnlyThatRowIsSkipped() throws SQLException {
         List<OutboxEvent> claimed = claimEventTestHelper.claimPendingBatch(jdbcOutboxRepository, EVENTS_COUNT);
@@ -284,11 +261,7 @@ class JdbcOutboxRepositoryTestIT {
         }
     }
 
-    /**
-     * Identical created_at values don't matter for ordering anymore: a chain comes back in
-     * insertion (seq) order — in the claim's tail query and in loadByIds() alike — so the
-     * processor publishes it in the same order the claim picked it in.
-     */
+    /** With identical created_at values, a chain still comes back in insertion order. */
     @Test
     void givenChainEventsWithIdenticalCreatedAt_whenClaimed_thenTheyComeBackInInsertionOrder() {
         String aggregateId = UUID.randomUUID().toString();
@@ -305,10 +278,7 @@ class JdbcOutboxRepositoryTestIT {
         Assertions.assertEquals(List.of("T-c", "T-a", "T-d", "T-b"), claimed);
     }
 
-    /**
-     * Heads claim batch slots before any tail does: a hot aggregate's chain only gets what's left
-     * after every other aggregate's head, so cold aggregates are never crowded out.
-     */
+    /** Heads claim batch slots first, so a hot aggregate can't crowd out cold ones. */
     @Test
     void givenHotAggregateAndColdOnes_whenClaimingChains_thenEveryHeadIsClaimedBeforeTails() {
         String hot = UUID.randomUUID().toString();
@@ -385,12 +355,9 @@ class JdbcOutboxRepositoryTestIT {
     }
 
     /**
-     * Regression test for the claim query going quadratic under stale planner statistics (see
-     * the "PostgreSQL claim queries" section of OutboxSql): statistics taken while the table held
-     * no PENDING/FAILED rows at all, then a sudden backlog of 30k rows — what a broker outage
-     * looks like before autovacuum catches up. The correlated-subquery form needed 7.5–54 s per
-     * claim on this data, the current ordered walk a small fraction of the bound, which is
-     * deliberately generous so this only catches a plan regression, not a slow CI machine.
+     * Claims under stale planner statistics: taken with no PENDING or FAILED rows at all, followed
+     * by a sudden backlog of 30k rows, as after a broker outage. The bound is generous: it catches
+     * a plan regression, not a slow CI machine.
      */
     @Test
     void givenStaleStatisticsAndSuddenBacklog_whenClaiming_thenClaimStaysFast() throws SQLException {
@@ -421,13 +388,7 @@ class JdbcOutboxRepositoryTestIT {
         Assertions.assertTrue(elapsed.compareTo(Duration.ofSeconds(5)) < 0, "claims took " + elapsed);
     }
 
-    /**
-     * Regression test for claims costing O(backlog): the claim queries used to number every
-     * PENDING (FAILED) row per aggregate before picking a batch, 879 ms per claim at 300k PENDING,
-     * which under sustained load let the backlog — and with it every claim — keep growing. A claim
-     * must read about as many rows as it claims, not the backlog: here 80k PENDING and 40k FAILED
-     * rows, and a batch of 100 may walk at most a few hundred of them.
-     */
+    /** A claim reads about as many rows as it claims, not the backlog. */
     @Test
     void givenLargeBacklog_whenClaiming_thenTheClaimWalksOnlyAboutABatchOfRows() throws SQLException {
         try (Connection connection = dataSource.getConnection();
@@ -460,12 +421,7 @@ class JdbcOutboxRepositoryTestIT {
         Assertions.assertTrue(failedWalked <= 300, "FAILED claim walked " + failedWalked + " rows");
     }
 
-    /**
-     * The UPDATEs that lease claimed rows (and reset recovered ones) must reach them by primary
-     * key. With statistics that believe PENDING rows are rare, a plain "status = 'PENDING'" guard
-     * made PostgreSQL walk every PENDING row and compare it with the whole id list: 1.2 s per claim
-     * of 500 at 20k PENDING in the stress cluster.
-     */
+    /** The UPDATEs leasing and resetting rows reach them by primary key, even with stale statistics. */
     @Test
     void givenStaleStatistics_whenLeasingClaimedRows_thenTheUpdateUsesThePrimaryKey() throws SQLException {
         try (Connection connection = dataSource.getConnection();
@@ -624,16 +580,7 @@ class JdbcOutboxRepositoryTestIT {
         Assertions.assertEquals(List.of("SKEW-1", "SKEW-2", "SKEW-3"), chain);
     }
 
-    /**
-     * Regression test for the bug where LOCK_PENDING_SQL's earliest-per-aggregate predicate
-     * matched on created_at's value ({@code created_at = (SELECT MIN(created_at) ...)}) instead
-     * of a specific row's id: two events of the same aggregate sharing an identical
-     * {@code createdAt} both satisfied that predicate and could be claimed together in the same
-     * batch, violating the one-event-per-aggregate guarantee. Both events here are saved with
-     * the exact same {@link Instant} on purpose (a real, if rare, possibility even at full
-     * column precision, and the previous default behavior on MySQL/MariaDB's TIMESTAMP/DATETIME,
-     * which truncate to whole seconds) to force that tie independently of column precision.
-     */
+    /** Two events of one aggregate with an identical {@code createdAt} are not claimed together. */
     @Test
     void givenTwoEventsOfSameAggregateWithIdenticalCreatedAt_whenClaimingPendingBatch_thenOnlyOneIsClaimed() throws SQLException {
         String aggregateId = UUID.randomUUID().toString();
@@ -691,13 +638,7 @@ class JdbcOutboxRepositoryTestIT {
         Assertions.assertTrue(failedBatch.contains("OLD"));
     }
 
-    /**
-     * Regression coverage for {@code mapRow} not mapping {@code next_retry_at} back into the
-     * domain object on read — {@code nextRetryAt} was set correctly in the database (used
-     * correctly by {@code LOCK_FAILED_SQL}'s own {@code WHERE} clause, as proven by the test
-     * above) but silently came back {@code null} on every {@code OutboxEvent} loaded from a
-     * query, a trap for any future code reading it off a freshly-claimed event.
-     */
+    /** {@code nextRetryAt} is mapped back on read. */
     @Test
     void givenFailedEventWithNextRetryAt_whenClaimed_thenNextRetryAtIsPopulatedOnTheLoadedEvent() {
         OutboxEvent event = buildPendingEvent("RETRY-AT", UUID.randomUUID().toString(), Instant.now().minusSeconds(60));
@@ -799,14 +740,7 @@ class JdbcOutboxRepositoryTestIT {
         Assertions.assertEquals(0, jdbcOutboxRepository.countByStatus(OutboxEventStatus.PUBLISHED));
     }
 
-    /**
-     * Regression coverage for batched cleanup deletes (each {@code deletePublishedOlderThan}
-     * call must respect {@code batchSize} via {@code LIMIT}, not delete every eligible row in one
-     * statement — see {@code OutboxSql.DELETE_PUBLISHED_BATCH_SQL}). {@code OutboxProcessor}
-     * itself loops calling this until a call returns fewer than {@code batchSize}; this test
-     * exercises the repository method directly, one call at a time, to pin down exactly how many
-     * rows a single call deletes.
-     */
+    /** One call deletes at most {@code batchSize} rows. */
     @Test
     void givenMorePublishedRowsThanBatchSize_whenDeletingPublishedOlderThan_thenEachCallDeletesAtMostOneBatch()
             throws SQLException {
@@ -866,14 +800,7 @@ class JdbcOutboxRepositoryTestIT {
         Assertions.assertEquals(3, stats.blockedPendingCount());
     }
 
-    /**
-     * Core regression coverage for the fixed default: before this fix, DEAD never appeared in the
-     * claim queries' {@code NOT EXISTS} status list, so a later PENDING event of the same
-     * aggregate as a DEAD sibling would be claimed and published — silently skipping the DEAD
-     * event's place in the aggregate's history. With {@code quarkus.cursus.ordering.dead-blocks-aggregate}
-     * defaulting to {@code true}, that gap can no longer happen: the aggregate stays blocked until
-     * an operator resolves the DEAD event (here, via {@link JdbcOutboxRepository#requeueDeadEvent}).
-     */
+    /** A DEAD event keeps blocking its aggregate until it is requeued. */
     @Test
     void givenDefaultDeadBlocksAggregate_whenAggregateHasDeadEvent_thenLaterPendingEventOfSameAggregateStaysBlockedUntilRequeued()
             throws SQLException {
@@ -900,11 +827,7 @@ class JdbcOutboxRepositoryTestIT {
                 "OLD-DEAD is PROCESSING again after being reclaimed, so it must still block NEW-PENDING");
     }
 
-    /**
-     * Exercises the opt-out path ({@code OutboxSql.LOCK_PENDING_SQL_DEAD_ALLOWS}) explicitly,
-     * since the CDI-managed repository in every other test in this class always uses the default
-     * (blocking) configuration.
-     */
+    /** The opt-out path; the CDI-managed repository always uses the default. */
     @Test
     void givenDeadBlocksAggregateDisabled_whenAggregateHasDeadEvent_thenLaterPendingEventOfSameAggregateIsStillClaimable()
             throws SQLException {

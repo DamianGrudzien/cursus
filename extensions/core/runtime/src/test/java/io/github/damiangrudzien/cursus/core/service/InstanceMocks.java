@@ -35,12 +35,7 @@ public class InstanceMocks {
         return getRecordingOutboxDeadEvent(new ArrayList<>());
     }
 
-    /**
-     * Same as {@link #getOutboxDeadEvent()}, but every event passed to {@code fireAsync} is
-     * appended to {@code sink} — lets tests assert how many times (and with what payload)
-     * {@code OutboxProcessor} notified DEAD events, e.g. to catch a regression where a single
-     * DEAD transition fires the CDI event more than once.
-     */
+    /** Like {@link #getOutboxDeadEvent()}, appending every fired event to {@code sink}. */
     public static Event<OutboxDeadEvent> getRecordingOutboxDeadEvent(List<OutboxDeadEvent> sink) {
         return new Event<OutboxDeadEvent>() {
             @Override

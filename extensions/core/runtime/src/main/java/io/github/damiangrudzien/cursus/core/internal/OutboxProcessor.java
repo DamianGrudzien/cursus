@@ -37,69 +37,29 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.IntSupplier;
 
 /**
- * Storage- and broker-agnostic orchestrator for the outbox pattern: the only place in this
- * library where polling, retry backoff and DEAD-lettering logic live. Everything it does is
- * driven through the two extension points defined in {@code core/spi} — {@link OutboxRepository}
- * for claiming/persisting events and {@link OutboxEventPublisher} for delivering them — so a
- * custom storage or broker module only has to implement those SPIs correctly to plug into this
- * same flow.
- *
- * <h2>Processing flow per cycle ({@link #processOutbox()})</h2>
+ * Storage- and broker-agnostic orchestrator: the only place holding the polling, retry and DEAD
+ * logic. It works through {@link OutboxRepository} and {@link OutboxEventPublisher}.
+ * <p>
+ * One cycle has three steps:
  * <ol>
- *   <li><b>Claim</b> (one short transaction, {@link OutboxProcessingTransactions#claimBatch()}) —
- *       recover PROCESSING rows with expired leases → PENDING via the optional
- *       {@link StaleLockRecoverable} SPI, then claim PENDING events (up to
- *       {@code quarkus.cursus.polling.batch-size}) and, if {@code quarkus.cursus.retry.enabled},
- *       FAILED events within {@code quarkus.cursus.retry.max-attempts} to fill the rest of the
- *       batch</li>
- *   <li><b>Publish</b> (no transaction, different aggregates concurrently) — each claimed event
- *       is handed to {@link OutboxEventPublisher#publishAsync}, and every future in the batch is
- *       awaited against one shared deadline (see {@link #awaitOutcome}); several claimed events
- *       of one aggregate (a chain) go strictly one after another (see {@link #publishChains})</li>
- *   <li><b>Finalize</b> — every PUBLISHED outcome of the cycle in one short transaction
- *       ({@link OutboxProcessingTransactions#persistAll}, falling back to one transaction per
- *       event if that fails); each failure in its own short transaction
- *       ({@link OutboxProcessingTransactions#persist}) as FAILED, or DEAD once retryCount reaches
- *       {@code quarkus.cursus.retry.max-attempts} (+ log ERROR + Micrometer + CDI event, fired only after
- *       that transaction commits)</li>
+ *   <li><b>Claim</b>, in one short transaction ({@link OutboxProcessingTransactions#claimBatch()}):
+ *       recover expired leases, then claim PENDING and due FAILED events.</li>
+ *   <li><b>Publish</b>, with no transaction open, so that a slow broker holds neither row locks
+ *       nor a pooled connection: different aggregates concurrently, the events of one aggregate
+ *       one after another ({@link #publishChains}), all against one deadline.</li>
+ *   <li><b>Persist</b>: all PUBLISHED outcomes in one transaction, each failure in its own.</li>
  * </ol>
- * One scheduled run repeats this cycle back to back ("drains") while claims keep returning
- * events and cycles keep making progress, bounded by {@code quarkus.cursus.polling.drain-max-duration}
- * — see {@link #processOutbox()} and {@link #shouldDrainAgain}.
- * This job runs on the {@code @Scheduled} interval configured by {@code quarkus.cursus.polling.interval}
- * (default 5s), with {@code concurrentExecution = SKIP} so a slow cycle is never joined by an
- * overlapping one competing for the same connection pool. Claiming and persisting each run in
- * their own short transaction via {@link OutboxProcessingTransactions} — deliberately not one
- * transaction spanning the whole cycle, since that used to hold row locks and a pooled connection
- * for as long as the slowest broker round-trip in the batch took: a single slow/hanging publish
- * could exceed the JTA transaction timeout, rolling back every already-successful publish in the
- * batch and causing the whole batch to be redelivered on the next cycle. A separate
- * {@code @Scheduled} cron job, {@link #cleanupOldEvents()} ({@code quarkus.cursus.cleanup.cron}), deletes
- * old PUBLISHED (and, opt-in, DEAD) rows in batches, each its own transaction. A third
- * {@code @Scheduled} job, {@link #refreshBacklogStats()} ({@code quarkus.cursus.metrics.stats-interval}),
- * refreshes the {@code cursus.backlog.*} gauges. All three jobs no-op entirely while
- * {@code quarkus.cursus.enabled=false}.
- *
- * <h2>Monitoring on DEAD events</h2>
- * Three layers fire simultaneously (see {@link #notifyDead(OutboxEvent)}):
- * <ul>
- *   <li><b>Log ERROR with MDC</b> — structured fields for log aggregation (Loki, ELK)</li>
- *   <li><b>Micrometer counter</b> — {@code cursus.events.dead} for Prometheus alerting</li>
- *   <li><b>CDI Event</b> — {@link OutboxDeadEvent} for custom application-level handlers</li>
- * </ul>
- *
- * <h2>Stale lock handling</h2>
- * Both {@link StaleLockRecoverable} (checked at the start of every polling cycle) and
- * {@link StaleLockRelease} (checked once on {@link #shutdown()}) are optional SPIs, looked up
- * via CDI {@link Instance}: a repository that doesn't use lease-based locking simply doesn't
- * implement them, and the corresponding step becomes a no-op rather than failing.
+ * A scheduled run repeats the cycle while it makes progress ({@link #shouldDrainAgain}), within
+ * {@code quarkus.cursus.polling.drain-max-duration}. Two more jobs delete old events
+ * ({@link #cleanupOldEvents()}) and refresh the backlog gauges ({@link #refreshBacklogStats()}).
+ * A DEAD event is reported through a log, a counter and a CDI event ({@link #notifyDead}).
+ * Lease recovery and release are optional SPIs: without them, those steps are no-ops.
  */
 @ApplicationScoped
 public class OutboxProcessor {
 
     private static final Logger log = Logger.getLogger(OutboxProcessor.class);
 
-    // MDC keys used in structured logs for DEAD events
     private static final String MDC_EVENT_ID = "outbox.eventId";
     private static final String MDC_EVENT_TYPE = "outbox.eventType";
     private static final String MDC_AGGREGATE_TYPE = "outbox.aggregateType";
@@ -117,12 +77,10 @@ public class OutboxProcessor {
     private final Instance<OutboxPayloadTransformer> payloadTransformer;
     private final OutboxTracing tracing;
 
-    // Set first thing in shutdown(): a scheduled run that starts afterwards claims nothing, a drain
-    // run in progress stops after its current cycle, and that cycle hands nothing off any more.
+    // Set first thing in shutdown(): no new claims, no more hand-offs.
     private volatile boolean shuttingDown;
 
-    // Held for the whole of a scheduled run; shutdown() waits for it before releasing this
-    // instance's leases (see there).
+    // Held for the whole of a scheduled run, so that shutdown() can wait for it.
     private final ReentrantLock runLock = new ReentrantLock();
 
     @Inject
@@ -155,31 +113,9 @@ public class OutboxProcessor {
                 payloadTransformer, OutboxTracing.NOOP);
     }
 
-    // -------------------------------------------------------------------------
-    // Scheduled jobs
-    // -------------------------------------------------------------------------
-
     /**
-     * Runs one scheduled polling run: one or more back-to-back cycles, each of which claims a
-     * batch of PENDING (and, if retry is enabled, FAILED) events, publishes them (different
-     * aggregates concurrently), and persists the outcome of every attempt.
-     * <p>
-     * Invoked by the Quarkus scheduler every {@code quarkus.cursus.polling.interval}; not intended to be
-     * called directly. Within a cycle ({@link #runCycle()}), claiming happens in one short
-     * transaction ({@link OutboxProcessingTransactions#claimBatch()}); publishing then happens
-     * with no transaction open at all, different aggregates concurrently, bounded by one deadline shared
-     * across the whole batch (see {@link #awaitOutcome}); the cycle's PUBLISHED outcomes are then
-     * persisted together in one short transaction, and each FAILED/DEAD outcome in its own (see
-     * {@link #persistOutcomes} and {@link #handlePublishFailure}). With
-     * {@code quarkus.cursus.ordering.max-events-per-aggregate > 1} a claim can hold several consecutive
-     * events of one aggregate; those are published strictly one after another (see
-     * {@link #publishChains}). After a cycle, another one
-     * starts immediately as long as the previous one made progress (see {@link #shouldDrainAgain}),
-     * within the {@code quarkus.cursus.polling.drain-max-duration} budget — this is what lifts
-     * per-aggregate throughput above one claimable prefix of an aggregate per polling interval
-     * (one event without chains, up to {@code max-events-per-aggregate} with them). Skipped entirely if
-     * {@code quarkus.cursus.enabled=false} — see {@link OutboxDisabledSkipPredicate} — so a
-     * disabled outbox produces zero scheduler executions instead of a steady stream of empty ones.
+     * One scheduled run: cycles back to back until {@link #shouldDrainAgain} says stop. Not called
+     * directly; {@link OutboxDisabledSkipPredicate} skips it while the outbox is disabled.
      */
     @Scheduled(every = "${quarkus.cursus.polling.interval:PT5S}", identity = "outbox-processor",
             concurrentExecution = Scheduled.ConcurrentExecution.SKIP,
@@ -211,15 +147,8 @@ public class OutboxProcessor {
     }
 
     /**
-     * Whether {@link #processOutbox()} should immediately run another cycle instead of waiting
-     * for the next scheduler tick — see {@code OutboxConfig.Polling.drainMaxDuration()} for the
-     * rationale behind each condition. In particular, the loop keys off "claimed anything", not
-     * "claimed a full batch": hot aggregates contribute one event per claim each, so a backlog
-     * concentrated on a few of them never fills a batch. And it keeps going through partial
-     * publish failures as long as the cycle published something: a failed event blocks only its
-     * own aggregate (FAILED is excluded from the next claims until its backoff elapses), so
-     * stopping the whole run for it would hold every healthy aggregate back until the next tick —
-     * with 10% failures on a few hot aggregates, that meant tens of seconds of added latency.
+     * Keys off "claimed anything", not a full batch: a few hot aggregates never fill one. And
+     * partial failures don't stop the run, because a failed event only blocks its own aggregate.
      */
     private boolean shouldDrainAgain(CycleResult result, Instant drainDeadline) {
         return result.claimed() > 0
@@ -230,13 +159,9 @@ public class OutboxProcessor {
     }
 
     /**
-     * Runs one claim-publish-persist cycle and reports how many events it claimed and whether it
-     * made progress, i.e. whether draining may continue: at least one event published, its
-     * outcomes persisted without falling back to per-event transactions, and the publish budget
-     * not exhausted. A cycle where nothing got published (broker down), persistence struggled
-     * (database trouble), or sends ran into the deadline (broker too slow) ends the drain loop in
-     * {@link #processOutbox()}, leaving the affected events to the regular retry/lease machinery
-     * on the next scheduler tick rather than churning through them in a tight loop.
+     * One claim-publish-persist cycle. It made progress if it published something, persisted
+     * without the per-event fallback and stayed within the publish budget. Otherwise draining
+     * stops, and the regular retry and lease handling deals with the events on the next tick.
      */
     private CycleResult runCycle() {
         long startNanos = System.nanoTime();
@@ -247,8 +172,7 @@ public class OutboxProcessor {
             if (!e.isTransientConflict()) {
                 throw e;
             }
-            // Lost a race with a concurrent claim (e.g. a deadlock on MySQL/MariaDB): rolled back,
-            // nothing claimed - the next cycle simply tries again.
+            // Lost a race with a concurrent claim and rolled back, so nothing was claimed.
             log.warnf("Outbox claim conflicted with a concurrent transaction and was rolled back; "
                     + "trying again next cycle (%s)", rootMessage(e));
             return CycleResult.EMPTY;
@@ -261,10 +185,7 @@ public class OutboxProcessor {
 
         log.debugf("Processing %s outbox event(s).", events.size());
 
-        // One deadline shared by the whole cycle, not restarted per event: sends of different
-        // aggregates race each other rather than queue up, so an independent per-event timeout
-        // on top would let sequential future.get() calls stack into up to batch-size * timeout of
-        // worst-case wall-clock wait even though the sends themselves finish concurrently.
+        // One deadline for the whole cycle: sends run concurrently, so per-event timeouts would add up.
         Instant batchDeadline = Instant.now().plus(config.publish().timeout());
         List<OutboxEvent> published = new ArrayList<>(events.size());
         List<OutboxEvent> released = new ArrayList<>();
@@ -285,24 +206,17 @@ public class OutboxProcessor {
 
     /**
      * Publishes a claimed batch as one chain per aggregate, in rounds: round {@code r} hands the
-     * {@code r}-th event of every still-running chain to the publisher at once, then awaits them
-     * all against {@code batchDeadline}. So different aggregates publish concurrently, while a
-     * chain's next event is handed off only after the broker acknowledged the previous one — the
-     * sequencing that keeps per-aggregate order across topics and across a failed send, which
-     * pipelining same-key sends would not (a later record can overtake an expired earlier one in
-     * the producer). A repository that claims one event per aggregate (the default) yields chains
-     * of one, i.e. a single round with every event in flight at once.
+     * {@code r}-th event of every running chain to the publisher, then awaits them all. So
+     * aggregates run concurrently, while a chain's next event waits for the broker's ack of the
+     * previous one. Pipelining instead wouldn't keep order: the events of one aggregate can go to
+     * different topics, and a later record can overtake an expired earlier one in the producer.
      * <p>
-     * When an event fails (or times out) its chain stops there: the event itself goes through
-     * {@link #handlePublishFailure} as usual, and every later event of the chain — never handed
-     * to the publisher — is reset to {@code PENDING} into {@code released}, without counting a
-     * retry. The same happens to all remaining events when the deadline passes or shutdown
-     * starts between rounds - and within a round, to every chain not yet handed off: a hand-off
-     * can block (Kafka's {@code send()} waits up to {@code max.block.ms} for metadata of a broker
-     * it can't reach), and a round that kept handing events off past the deadline could hold its
-     * claims for many times the lease, until other instances reclaim them. An event whose outcome
-     * is unknown is never released: it's the one that was in flight, and it is failed instead, so
-     * it can't be overtaken by its own tail.
+     * When an event fails, its chain stops: the event goes through {@link #handlePublishFailure}
+     * and the later ones, never handed off, go back to PENDING without counting an attempt. The
+     * same happens to everything not yet handed off once the deadline passes or shutdown starts:
+     * a hand-off can block (Kafka's {@code send()} waits for the metadata of an unreachable broker),
+     * so going on would hold the claims far beyond their lease. An event with an unknown outcome
+     * is never released but failed, so that its own tail can't overtake it.
      */
     private void publishChains(List<OutboxEvent> events, Instant batchDeadline,
                                List<OutboxEvent> published, List<OutboxEvent> released) {
@@ -335,9 +249,7 @@ public class OutboxProcessor {
         }
     }
 
-    // Keeps the claim's order both across chains (first-seen aggregate first) and within each
-    // chain — the repository returns each aggregate's events in its insertion order (see
-    // OutboxRepository.findPendingEvents(int, int)), which is exactly its delivery order.
+    // Keeps the claim's order across chains (first-seen aggregate first) and within each chain.
     private static List<Chain> groupIntoChains(List<OutboxEvent> events) {
         Map<String, List<OutboxEvent>> byAggregate = new LinkedHashMap<>();
         for (OutboxEvent event : events) {
@@ -384,21 +296,13 @@ public class OutboxProcessor {
     }
 
     /**
-     * Awaits the outcome of one event's publish attempt against the batch's shared deadline. On
-     * success the event is marked {@code PUBLISHED} in memory and added to {@code published}, to
-     * be persisted together with the rest of the cycle's successes by {@link #persistOutcomes};
-     * on failure it is marked FAILED/DEAD and persisted right away, in its own transaction, by
-     * {@link #handlePublishFailure}.
+     * Awaits one event's attempt. On success the event is marked PUBLISHED, to be persisted with
+     * the rest of the cycle; on failure it is persisted FAILED or DEAD right away.
      * <p>
-     * Any {@link RuntimeException} escaping the failure path (e.g. a broken
-     * {@code MeterRegistry}, a bug in a custom publisher/repository, or {@code persist} itself
-     * failing) is deliberately caught and logged
-     * rather than left to propagate: it can only roll back this one event's own short
-     * transaction, never another event's status, so there is nothing left here for the exception
-     * to protect by propagating further. An {@link Error} is intentionally left to propagate,
-     * since a JVM-level failure should still abort in-flight work.
+     * A {@link RuntimeException} from the failure path is logged rather than propagated: it only
+     * concerns this event, which stays claimed until its lease expires.
      *
-     * @return {@code true} if the publish succeeded, {@code false} on any failure
+     * @return {@code true} if the publish succeeded
      */
     private boolean awaitOutcome(OutboxEvent event, CompletableFuture<Void> future, Instant batchDeadline,
                                  List<OutboxEvent> published) {
@@ -417,8 +321,7 @@ public class OutboxProcessor {
             }
         } catch (RuntimeException unexpected) {
             if (unexpected instanceof OutboxPersistenceException persistence && persistence.isTransientConflict()) {
-                // Lost a race (e.g. a deadlock on MySQL/MariaDB) and rolled back: the event stays
-                // claimed until its lease expires, then it is recovered and retried.
+                // Rolled back: the event stays claimed until its lease expires, then it is retried.
                 log.warnf("Could not record the outcome of outbox event %s (conflict with a concurrent "
                         + "transaction, rolled back); it is retried once its lease expires (%s)", event.getId(),
                         rootMessage(persistence));
@@ -432,18 +335,12 @@ public class OutboxProcessor {
     }
 
     /**
-     * Persists the cycle's PUBLISHED events, together with any chain events released back to
-     * PENDING, in one transaction ({@link OutboxProcessingTransactions#persistAll}) — one commit
-     * per cycle instead of one per event, which matters once the drain loop makes the cycle's own
-     * duration the per-aggregate throughput ceiling. If that shared transaction fails, falls back
-     * to one transaction per event ({@link OutboxProcessingTransactions#persist}), so a single bad
-     * row still can't keep the rest of the batch from being recorded. An event whose fallback
-     * persist also fails simply stays PROCESSING until its lease expires and is then redelivered
-     * (a PUBLISHED one) or claimed again (a released one) — a duplicate, never a loss or a
-     * reordering: while it stays PROCESSING, the claim queries don't hand out any later event of
-     * its aggregate.
+     * Persists the cycle's PUBLISHED and released events in one transaction, falling back to one
+     * transaction per event if that fails, so that a bad row can't hold back the others. An event
+     * whose own transaction fails too stays PROCESSING until its lease expires: delivered again,
+     * but neither lost nor overtaken.
      *
-     * @return {@code true} if the shared transaction succeeded, {@code false} if the fallback ran
+     * @return {@code true} if the shared transaction succeeded
      */
     private boolean persistOutcomes(List<OutboxEvent> outcomes) {
         if (outcomes.isEmpty()) return true;
@@ -495,13 +392,8 @@ public class OutboxProcessor {
     }
 
     /**
-     * Waits for {@code future} to complete, but never past {@code batchDeadline} — unlike
-     * {@code future.get(timeout, unit)} called fresh per event, the remaining budget shrinks as
-     * later events in the batch are awaited, instead of every event getting its own full timeout.
-     * An outcome that is already known is taken as it is, even past the deadline: the deadline
-     * bounds waiting, and a send acknowledged while an earlier event of the round used up the
-     * budget (or, with a publisher that only implements the synchronous {@code publish}, before
-     * this round's awaiting even started) must not be failed and sent again.
+     * Waits for {@code future} until {@code batchDeadline}. A known outcome counts even past the
+     * deadline: it limits waiting, and a send already acknowledged must not be failed and repeated.
      */
     private void awaitDeadline(CompletableFuture<Void> future, Instant batchDeadline)
             throws InterruptedException, ExecutionException, TimeoutException {
@@ -523,22 +415,8 @@ public class OutboxProcessor {
     }
 
     /**
-     * Deletes PUBLISHED events older than {@code quarkus.cursus.cleanup.retention}, and, only when
-     * {@code quarkus.cursus.cleanup.dead-enabled} is set, DEAD events older than
-     * {@code quarkus.cursus.cleanup.dead-retention}.
-     * <p>
-     * Invoked by the Quarkus scheduler on the {@code quarkus.cursus.cleanup.cron} schedule; not
-     * intended to be called directly. Skipped entirely if {@code quarkus.cursus.enabled=false} (see
-     * {@link OutboxDisabledSkipPredicate}); a no-op if {@code quarkus.cursus.cleanup.enabled=false}.
-     * DEAD cleanup stays opt-in because a DEAD event was never delivered, so deleting it discards
-     * data unless the application already captured it via {@link OutboxDeadEvent} or an
-     * equivalent dead-letter process.
-     * <p>
-     * Deletes in batches of {@code quarkus.cursus.cleanup.batch-size}, each batch its own
-     * transaction via {@link OutboxProcessingTransactions#deletePublishedBatch}/{@link OutboxProcessingTransactions#deleteDeadBatch}
-     * — not one transaction for the whole run — so a large backlog is worked off incrementally
-     * instead of one unbounded {@code DELETE} holding locks and generating replication/WAL volume
-     * for the entire backlog at once.
+     * Deletes PUBLISHED events past their retention and, if enabled, DEAD ones, in batches of one
+     * transaction each. Not called directly.
      */
     @Scheduled(cron = "${quarkus.cursus.cleanup.cron:0 0 0 * * ?}", identity = "outbox-cleanup",
             skipExecutionIf = OutboxDisabledSkipPredicate.class)
@@ -557,7 +435,7 @@ public class OutboxProcessor {
         }
     }
 
-    // Repeats one batch delete (its own transaction) until a batch comes back short.
+    // Until a batch comes back short.
     private static int deleteInBatches(IntSupplier deleteBatch, int batchSize) {
         int total = 0;
         int deleted;
@@ -569,14 +447,8 @@ public class OutboxProcessor {
     }
 
     /**
-     * Refreshes the {@code cursus.backlog.*} gauges (PENDING/FAILED/DEAD counts, oldest-PENDING
-     * age) from the optional {@link OutboxStatsProvider} SPI, if the current repository
-     * implements it — a no-op otherwise.
-     * <p>
-     * Invoked by the Quarkus scheduler on its own {@code quarkus.cursus.metrics.stats-interval} schedule
-     * (default 30s), deliberately independent of {@code quarkus.cursus.polling.interval}: computing these
-     * stats is a {@code GROUP BY} scan of the table and doesn't need to run on every claim cycle.
-     * Skipped entirely if {@code quarkus.cursus.enabled=false} — see {@link OutboxDisabledSkipPredicate}.
+     * Refreshes the backlog gauges, if the repository implements {@link OutboxStatsProvider}. Not
+     * called directly.
      */
     @Scheduled(every = "${quarkus.cursus.metrics.stats-interval:PT30S}", identity = "outbox-stats",
             concurrentExecution = Scheduled.ConcurrentExecution.SKIP,
@@ -587,22 +459,9 @@ public class OutboxProcessor {
         metrics.recordBacklogStats(statsProvider.get().currentBacklogStats());
     }
 
-    // -------------------------------------------------------------------------
-    // Internal — event processing
-    // -------------------------------------------------------------------------
-
     /**
-     * Kicks off the publish. Deliberately does NOT call {@link #handlePublishFailure}
-     * itself when {@code publisher.publishAsync()} throws synchronously — it only wraps
-     * the exception into a failed future. Failure handling happens exactly once, in
-     * {@link #awaitOutcome}, which unwraps this same
-     * future via {@code .get()}. Calling {@code handlePublishFailure} here too would double
-     * it (retryCount incremented twice, DB updated twice, DEAD notified twice) for any
-     * publisher that fails synchronously instead of returning an already-failed future.
-     * <p>
-     * Each attempt runs in a send span ({@link OutboxTracing#startSend}, a no-op without
-     * OpenTelemetry): the publisher gets the event with that span's context in its headers, and
-     * the span ends with the attempt's outcome.
+     * Starts one attempt, in a send span ({@link OutboxTracing#startSend}). A synchronous failure
+     * only becomes a failed future: {@link #awaitOutcome} handles every failure, exactly once.
      */
     private CompletableFuture<Void> processAsyncEvent(OutboxEvent event) {
         if (event.getHeaders().containsKey(OutboxHeadersSerializer.UNREADABLE_HEADERS)) {
@@ -630,19 +489,15 @@ public class OutboxProcessor {
         }
     }
 
-    // The publisher gets a copy with the payload decoded by the optional OutboxPayloadTransformer
-    // (e.g. decrypted); the original object keeps the stored payload and is the one whose status
-    // this class updates and persists. A decode failure throws into processAsyncEvent's catch,
-    // i.e. it is an ordinary failed publish attempt (FAILED, then retried/DEAD).
+    // The publisher gets a decoded copy; the stored form stays on the event whose status is tracked.
     private OutboxEvent decodeForPublishing(OutboxEvent event) {
         if (payloadTransformer.isUnsatisfied()) return event;
         return event.withPayload(payloadTransformer.get().decode(event));
     }
 
     /**
-     * Exponential backoff capped at {@code maxDelay}: {@code min(baseDelay * 2^previousFailures,
-     * maxDelay)}. Doubles step by step and stops at the cap, so no overflow for any number of
-     * attempts.
+     * {@code min(baseDelay * 2^previousFailures, maxDelay)}, doubling step by step so that it can't
+     * overflow.
      */
     static Duration retryDelay(int previousFailures, Duration baseDelay, Duration maxDelay) {
         Duration delay = baseDelay;
@@ -652,8 +507,7 @@ public class OutboxProcessor {
         return delay.compareTo(maxDelay) > 0 ? maxDelay : delay;
     }
 
-    // What a failed attempt stores as lastError: the exception's message, or - for one without
-    // (an NPE, a bare TimeoutException) - its type, so a DEAD event always says why.
+    // The exception's message or, without one (an NPE), its type: a DEAD event always says why.
     static String failureMessage(Throwable ex) {
         return ex.getMessage() != null ? ex.getMessage() : ex.toString();
     }
@@ -669,24 +523,13 @@ public class OutboxProcessor {
 
         metrics.recordFailed(event.getEventType(), event.getAggregateType());
 
-        // !config.retry().enabled(): if FAILED events are never reclaimed for another attempt
-        // (see Retry.enabled()'s Javadoc), leaving this one FAILED would mean it's silently stuck
-        // forever — no automatic retry, no DEAD monitoring, and (with the default
-        // dead-blocks-aggregate ordering) no way to even notice its aggregate is blocked. Going
-        // straight to DEAD instead surfaces it through the normal DEAD-monitoring channels below.
+        // With retries off this event would never be claimed again: DEAD at least reports it.
         boolean dead = attempts >= config.retry().maxAttempts() || !config.retry().enabled();
         if (dead) {
             event.markDead();
         }
 
-        // Persist DEAD before notifying: notifyDead()'s log/metric/CDI-event layers claim the
-        // event is "durably DEAD in the database" (see OutboxDeadEvent's javadoc) — that must
-        // already be true by the time any observer sees it, not merely about to become true.
-        // transactions.persist() runs in its own transaction and only returns after that
-        // transaction has committed (or throws, propagating out of this method, if it rolled
-        // back instead) — so reaching the notifyDead() call below is itself the proof that DEAD
-        // is durably persisted, not merely applied to an in-memory object that might still roll
-        // back later.
+        // Before notifying: persist() returns after its commit, so observers see a durable DEAD.
         transactions.persist(event);
 
         if (dead) {
@@ -695,8 +538,7 @@ public class OutboxProcessor {
     }
 
     /**
-     * Fires all three monitoring layers for a DEAD event:
-     * structured log (ERROR + MDC), Micrometer counter, CDI event.
+     * Reports a DEAD event: an ERROR log with MDC fields, a counter and a CDI event.
      */
     private void notifyDead(OutboxEvent event) {
         try {
@@ -727,7 +569,7 @@ public class OutboxProcessor {
 
         metrics.recordDead(event.getEventType(), event.getAggregateType());
 
-        // fireAsync(), not fire(): reaches @ObservesAsync handlers without blocking this thread.
+        // fireAsync(): fire() would skip @ObservesAsync observers, and block this thread.
         deadEventBus.fireAsync(new OutboxDeadEvent(event, event.getRetryCount()))
                 .exceptionally(ex -> {
                     log.errorf(ex, "OutboxDeadEvent observer threw an exception. "
@@ -737,34 +579,18 @@ public class OutboxProcessor {
                 });
     }
 
-    // JBoss LogManager's MDC rejects a null value with an NPE, which would abort notifyDead()
-    // before the ERROR log, the counter and the CDI event - so a missing value is just left out.
+    // JBoss LogManager's MDC throws on a null value, which would abort the notification.
     private static void putMdc(String key, String value) {
         if (value != null) {
             MDC.put(key, value);
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Release all locks on shutdown
-    // -------------------------------------------------------------------------
-
     /**
-     * Releases this instance's own PROCESSING leases back to PENDING on graceful shutdown, via
-     * {@link StaleLockRelease#releaseStaleLocks()} if the current repository implements it (a
-     * no-op otherwise). Unlike stale-lock recovery (see {@link OutboxProcessingTransactions#claimBatch()})
-     * — which reclaims leases that have already expired, regardless of which instance held them
-     * — this runs once, immediately,
-     * scoped to this instance's own in-flight leases, so another instance doesn't have to wait
-     * out the full {@code quarkus.cursus.jdbc.lease-duration} before it can pick up work this
-     * instance was still holding when it shut down.
-     * <p>
-     * Waits for a scheduled run still in progress first (bounded): once {@code shuttingDown} is set
-     * it claims nothing more and hands nothing off, so it ends within about one blocking hand-off.
-     * Releasing while it ran let a claim committed meanwhile outlive the instance - its outcome
-     * writes then failed against storage that had shut down, and its leases stayed until they
-     * expired and another instance recovered them. ShutdownEvent observers run before the
-     * storage extensions shut down, so the run can still persist its outcomes.
+     * Releases this instance's leases on graceful shutdown, so that other instances don't have to
+     * wait for them to expire. First waits, within a bound, for the run in progress: released while
+     * it ran, a claim committed meanwhile would outlive the instance. ShutdownEvent observers run
+     * before the storage extensions stop, so that run can still persist its outcomes.
      */
     @Shutdown
     public void shutdown() {

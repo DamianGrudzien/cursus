@@ -27,42 +27,25 @@ import org.jboss.jandex.DotName;
 import java.time.Duration;
 
 /**
- * Build-time steps for the {@code cursus-mongodb} extension: registering the
- * {@link FeatureBuildItem}, announcing {@code "mongodb"} as a recognized {@code
- * quarkus.cursus.repository.type} value (see {@link OutboxStorageBuildItem}), exposing
- * {@code MongoOutboxRepository}/{@code MongoOutboxService} to ArC, guaranteeing collection
- * creation completes before {@code StartupEvent} fires, and validating MongoDB-specific
- * {@code OutboxConfig} at build time.
+ * Build steps of {@code cursus-mongodb}.
  */
 public class QuarkusMongodbBuildSteps {
 
     private static final String MONGODB = "mongodb";
     private static final DotName OUTBOX_SERVICE = DotName.createSimple(OutboxService.class);
 
-    /**
-     * Registers this extension under the feature name {@code "cursus-mongodb"} — see
-     * {@code QuarkusCoreBuildSteps.feature()} for why every extension deployment module
-     * needs to produce one of these.
-     */
     @BuildStep
     public FeatureBuildItem feature() {
         return new FeatureBuildItem("cursus-mongodb");
     }
 
-    /**
-     * Announces {@code "mongodb"} as a recognized {@code quarkus.cursus.repository.type} value — see
-     * {@code QuarkusCoreBuildSteps.validateRepositoryType}.
-     */
     @BuildStep
     public OutboxStorageBuildItem announceStorageType() {
         return new OutboxStorageBuildItem(MONGODB);
     }
 
     /**
-     * Registers {@code MongoOutboxRepository} and {@code MongoOutboxService} as CDI beans via
-     * {@link AdditionalBeanBuildItem} — this module ships without its own Jandex index — and
-     * only with {@code quarkus.cursus.repository.type=mongodb}, for the reason given on
-     * {@code cursus-jdbc}'s equivalent step.
+     * Only when MongoDB is selected: see {@code QuarkusJdbcBuildSteps.beans}.
      */
     @BuildStep
     public void beans(OutboxBuildTimeConfig buildTimeConfig, BuildProducer<AdditionalBeanBuildItem> beans) {
@@ -72,10 +55,8 @@ public class QuarkusMongodbBuildSteps {
     }
 
     /**
-     * The client the outbox uses ({@code quarkus.cursus.mongodb.client}, the default one if unset).
-     * {@code MongoOutboxRepository} looks it up by name instead of injecting it, so without this
-     * Quarkus wouldn't create a named client's bean at all (it creates the ones injection points
-     * ask for) and could remove an unused default one.
+     * The repository looks its client up by name, so without this Quarkus wouldn't create a named
+     * client's bean, and could remove an unused default one.
      */
     @BuildStep
     public void mongoClient(OutboxBuildTimeConfig buildTimeConfig, OutboxMongodbBuildTimeConfig mongodbBuildTimeConfig,
@@ -88,13 +69,9 @@ public class QuarkusMongodbBuildSteps {
     }
 
     /**
-     * Fails the build when the application uses {@code OutboxService} with MongoDB storage.
-     * {@code OutboxService.publish()} relies on the storage joining the caller's JTA transaction,
-     * which MongoDB doesn't: the event could not be saved atomically with the business write, so
-     * {@code MongoOutboxRepository.save} throws at runtime. Rejecting the injection point here turns
-     * that runtime failure on the first publish into a build error that names the fix. Covers
-     * {@code @Inject OutboxService} and {@code Instance<OutboxService>}; a lookup through
-     * {@code Arc.container()} at runtime still gets the runtime error.
+     * Fails the build when the application injects {@code OutboxService}, which relies on the
+     * storage joining its JTA transaction and so can't work with MongoDB. A runtime lookup through
+     * {@code Arc.container()} still gets the runtime error.
      */
     @BuildStep
     public void rejectOutboxServiceWithMongodb(OutboxBuildTimeConfig buildTimeConfig,
@@ -115,10 +92,6 @@ public class QuarkusMongodbBuildSteps {
         }
     }
 
-    /**
-     * Creates the outbox collection before {@code StartupEvent} fires — same mechanism as
-     * {@code QuarkusJdbcBuildSteps.initOutboxTable}.
-     */
     @BuildStep
     @Record(ExecutionTime.RUNTIME_INIT)
     public ServiceStartBuildItem initOutboxCollection(MongoOutboxRecorder recorder, BeanContainerBuildItem beanContainer,
@@ -132,11 +105,7 @@ public class QuarkusMongodbBuildSteps {
     }
 
     /**
-     * MongoDB-specific {@code OutboxConfig} sanity check — mirrors {@code
-     * QuarkusJdbcBuildSteps.validateJdbcConfig}'s lease-vs-publish-timeout rule. Read via plain
-     * MicroProfile Config rather than injecting {@code OutboxConfig} directly, since it's a
-     * runtime-phase mapping; this is a best-effort check against whatever config sources are
-     * visible at build time.
+     * Checks the lease against the config sources visible at build time.
      */
     @BuildStep
     @Produce(ServiceStartBuildItem.class)

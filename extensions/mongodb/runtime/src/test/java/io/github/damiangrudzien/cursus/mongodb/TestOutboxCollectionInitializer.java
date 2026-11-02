@@ -7,11 +7,8 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 /**
- * Test-only stand-in for what real consumers get from {@code MongoOutboxRecorder} at
- * {@code RUNTIME_INIT} — same reasoning as JDBC's {@code TestOutboxTableInitializer}: a
- * {@code @QuarkusTest} run directly inside this module never loads
- * {@code cursus-mongodb-deployment}, so the recorder-based collection creation never
- * runs here. Deliberately kept out of {@code src/main/java} so it never ships to real consumers.
+ * Creates the collections for this module's own {@code @QuarkusTest}s, which never load
+ * {@code cursus-mongodb-deployment}: see JDBC's {@code TestOutboxTableInitializer}.
  */
 @ApplicationScoped
 public class TestOutboxCollectionInitializer {

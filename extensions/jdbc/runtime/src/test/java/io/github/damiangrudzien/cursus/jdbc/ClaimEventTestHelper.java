@@ -29,13 +29,7 @@ public class ClaimEventTestHelper {
         return jdbcOutboxRepository.findFailedEvents(batch, maxRetryCount);
     }
 
-    /**
-     * Like {@link #getIdsInBatch}, but against a caller-supplied repository instance instead of
-     * the CDI-managed singleton — lets a test construct a second {@code JdbcOutboxRepository}
-     * (with its own, different {@code instanceId}) to simulate two application instances racing
-     * on the same lease, while still claiming through a real ambient JTA transaction the way
-     * {@code JdbcOutboxRepository.claimEvents()} requires (see its Javadoc).
-     */
+    /** Against a given repository, to simulate a second instance, in a real JTA transaction. */
     @Transactional
     public OutboxEvent claimOnePending(JdbcOutboxRepository repository) {
         List<OutboxEvent> claimed = repository.findPendingEvents(1);

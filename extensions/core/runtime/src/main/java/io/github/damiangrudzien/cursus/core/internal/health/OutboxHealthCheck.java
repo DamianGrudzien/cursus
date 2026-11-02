@@ -15,18 +15,13 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * Readiness check "Cursus outbox", active when the application has {@code quarkus-smallrye-health}
- * (registered by {@code QuarkusCoreBuildSteps} through a {@code HealthBuildItem}, switched off with
- * {@code quarkus.cursus.health.enabled=false}).
+ * The "Cursus outbox" readiness check. It reports the snapshot behind the {@code cursus.backlog.*}
+ * gauges, so a probe never queries the storage, and is UP unless a {@code quarkus.cursus.health.*}
+ * threshold is exceeded. A broker outage alone never turns it DOWN: the application must keep
+ * accepting writes then, which is what the outbox is for.
  * <p>
- * Reports the backlog the {@code cursus.backlog.*} gauges show — the last
- * {@code quarkus.cursus.metrics.stats-interval} snapshot, so a probe never queries the storage —
- * and is UP unless a configured threshold ({@code quarkus.cursus.health.*}) is exceeded. A broker
- * outage alone never turns it DOWN: the application must keep accepting writes then (that's what
- * the outbox is for), and a DOWN readiness would take every instance out of the load balancer.
- * <p>
- * No bean-defining annotation on purpose: {@code cursus-core} is a bean archive, and an annotated
- * class would become a bean in applications that don't have the health API at all.
+ * No bean-defining annotation: {@code cursus-core} is a bean archive, so this class would become a
+ * bean in applications without the health API. The deployment module registers it.
  */
 @Readiness
 public class OutboxHealthCheck implements HealthCheck {

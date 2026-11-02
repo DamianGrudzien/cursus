@@ -20,10 +20,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * The Dev UI backend's behaviour that depends on which SPIs the storage module implements: the
- * backlog fallback without an {@link OutboxStatsProvider} (a custom repository — both built-in
- * ones have one), the error without {@link OutboxAdministration}, page-size capping and the live
- * labels. The JSON-RPC wiring itself is covered by the storage modules' {@code DevUiJsonRpcTest}s.
+ * What depends on the SPIs the storage implements, page-size capping and the live labels. The
+ * JSON-RPC wiring is covered by the storage modules' {@code DevUiJsonRpcTest}s.
  */
 class OutboxJsonRpcServiceTest {
 

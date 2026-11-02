@@ -6,12 +6,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
 
-/**
- * {@code OutboxService.publish()} is {@code @Transactional(MANDATORY)} (see its Javadoc), so
- * every test that needs a real, successful publish (as opposed to
- * {@link OutboxServicePublishTransactionIT}, which specifically tests the no-transaction failure
- * case) needs an active transaction to call it from — a plain {@code @Test} method has none.
- */
+/** {@code publish()} needs an active transaction, which a plain {@code @Test} method doesn't have. */
 @ApplicationScoped
 class TransactionalTestPublisher {
 

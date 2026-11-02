@@ -31,20 +31,10 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The end-to-end test of the full pattern in the running application, against real
- * infrastructure ({@code PackagedEndToEndIT} does the same from outside, against the packaged
- * jar and the native executable): {@code OutboxService.publish()} (JDBC, real PostgreSQL via Dev Services) →
- * {@code OutboxProcessor}'s scheduled claim/publish/persist cycle (see
- * {@code OutboxProcessingTransactions}) → a real Kafka broker (Testcontainers, via
- * {@link QuarkusTestResKafka} — not Quarkus's Kafka Dev Services, see that class's Javadoc for
- * why) → a plain {@link KafkaConsumer} reading the record back.
- * <p>
- * The other tests either stop at "the beans wire up" ({@link IntegrationTestIT}),
- * exercises {@code JdbcOutboxRepository} directly without going through {@code OutboxProcessor}
- * at all ({@code JdbcOutboxRepositoryTestIT}, which also runs with {@code quarkus.cursus.enabled=false}),
- * or uses an in-memory repository/publisher mock ({@code OutboxProcessorTest}). None of those
- * would catch a bug that only shows up when a real claim transaction commits, a real broker
- * genuinely acknowledges a send, and a real second transaction persists PUBLISHED afterwards.
+ * The full pattern in the running application, against real infrastructure:
+ * {@code OutboxService.publish()}, the scheduled claim, publish and persist, and a real Kafka
+ * broker, with a plain {@link KafkaConsumer} reading the record back.
+ * {@code PackagedEndToEndIT} does the same from outside.
  */
 @QuarkusTest
 @QuarkusTestResource(QuarkusTestResKafka.class)
@@ -76,9 +66,7 @@ class EndToEndOutboxKafkaIT {
 
         publisher.publish(event);
 
-        // Proves the full cycle committed: OutboxProcessingTransactions.claimBatch() claimed it,
-        // the Kafka publish genuinely succeeded, and OutboxProcessingTransactions.persist()
-        // committed PUBLISHED — not just that the in-memory OutboxEvent object was mutated.
+        // PUBLISHED in the table: a real claim, a real ack and a real second transaction.
         await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
                 assertEquals("PUBLISHED", currentStatus(eventId)));
 
@@ -117,9 +105,7 @@ class EndToEndOutboxKafkaIT {
                     .aggregateType("Order")
                     .aggregateId(aggregateId)
                     .payload(String.valueOf(seq))
-                    // Deliberately *decreasing* createdAt: an aggregate's order is its insertion
-                    // order (the seq column), never the application clock — so this must not
-                    // reverse the delivery order.
+                    // Decreasing createdAt, which must not reverse the delivery order.
                     .createdAt(base.minusMillis(seq))
                     .build());
         }

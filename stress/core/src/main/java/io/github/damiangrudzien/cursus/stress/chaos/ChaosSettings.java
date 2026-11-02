@@ -10,8 +10,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * Runtime-adjustable fault injection for {@link ChaosPublisherDecorator}. Per replica - the
  * scenario scripts set it on every replica.
  *
- * @param failureRate  probability that a publish fails before anything is sent to Kafka
- * @param ackLossRate  probability that a publish is reported as failed after Kafka already
+ * @param failureRate  probability that a publish fails before anything is sent
+ * @param ackLossRate  probability that a publish is reported as failed after the broker already
  *                     acknowledged it (lost ack) - forces a retry, i.e. a duplicate delivery
  * @param extraLatencyMs delay added before a publish outcome is reported; above
  *                     {@code quarkus.cursus.publish.timeout} it turns into a timeout after the

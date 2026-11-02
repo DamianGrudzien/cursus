@@ -51,46 +51,21 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * MongoDB-based implementation of {@link OutboxRepository}, targeting a MongoDB replica set
- * (required for the multi-document transactions this repository's claim algorithm relies on —
- * a standalone {@code mongod} does not support transactions at all; even a single-node replica
- * set does). Also implements the optional {@link StaleLockRecoverable} and {@link
- * StaleLockRelease} SPIs, mirroring {@code JdbcOutboxRepository}'s lease-based locking,
- * {@link OutboxStatsProvider} (the {@code cursus.backlog.*} gauges) and
- * {@link OutboxAdministration} (count, browse and requeue for operators and the Dev UI).
+ * {@link OutboxRepository} on a MongoDB replica set, with the optional SPIs for operators,
+ * statistics and leases. A replica set, because a claim needs multi-document transactions.
  * <p>
- * MongoDB has no JTA/XA participation, so unlike {@code JdbcOutboxRepository}, {@link #save}
- * cannot give {@code OutboxService.publish()}'s {@code @Transactional(MANDATORY)} ambient-
- * transaction trick any real atomicity — it throws {@link UnsupportedOperationException} rather
- * than silently persisting an event with no actual guarantee. The real entry point for this
- * storage backend is {@code MongoOutboxService.publish(event, ClientSession)}, used inside the
- * caller's own {@code session.startTransaction()} alongside their business write — which only
- * gives a real atomicity guarantee when that business write is also against this same MongoDB
- * deployment, in the same session.
- *
- * <h2>Per-aggregate ordering without {@code SELECT ... FOR UPDATE SKIP LOCKED}</h2>
- * MongoDB has no cross-document {@code NOT EXISTS}/row locking equivalent, so the anti-join that
- * guarantees "at most one claimable event per {@code aggregateId} across the cluster" ({@link
- * OutboxRepository}'s class Javadoc) is done as one multi-document read-then-write inside the
- * library's own internal {@code ClientSession} transaction (separate from, and unrelated to, the
- * caller's own session for {@code save}): walk the {@code PENDING} events oldest
- * {@code createdAt} first, skip aggregates that are blocked (an event {@code PROCESSING}, or
- * {@code FAILED}/{@code DEAD} per {@code quarkus.cursus.ordering.dead-blocks-aggregate}), take
- * the earliest-by-{@code seq} event(s) of each remaining aggregate, then mark them
- * {@code PROCESSING} — all within one transaction, so no other instance can observe or act on a
- * partial result. Two instances claiming the same event both write it, so one of them gets a
- * {@code WriteConflict} and {@code withTransaction} retries its whole claim.
- *
- * <h2>{@code seq}: one counter per aggregate</h2>
- * An aggregate's order is {@code seq}, allocated by {@code saveWithSession} from a counter
- * document per {@code aggregateId} (collection {@code <collection-name>_counters}), incremented
- * inside the caller's transaction. Two transactions publishing for the same aggregate both write
- * that counter, so the second gets a {@code WriteConflict} and — retried by
- * {@code ClientSession.withTransaction} — allocates its number only after the first committed:
- * an aggregate's {@code seq} order is its commit order, with no gaps from rolled-back
- * transactions. Transactions of different aggregates never touch the same counter. ({@code seq}
- * is not comparable across aggregates; which aggregates a claim serves first goes by
- * {@code createdAt}, as in {@code JdbcOutboxRepository}.)
+ * MongoDB takes no part in JTA, so {@link #save} throws: the entry point is
+ * {@code MongoOutboxService.publish(event, session)}, in the caller's transaction.
+ * <p>
+ * A claim runs in the library's own transaction: it walks the PENDING events oldest first, skips
+ * blocked aggregates, takes the earliest events of the others by {@code seq} and leases them. Two
+ * instances claiming one event both write it, so one gets a {@code WriteConflict} and
+ * {@code withTransaction} retries its claim.
+ * <p>
+ * An aggregate's order is {@code seq}, from a counter document per aggregate, incremented in the
+ * caller's transaction. Two transactions publishing for one aggregate both write that counter, so
+ * the second one is retried after the first committed: {@code seq} order is commit order. It
+ * doesn't compare across aggregates.
  */
 @ApplicationScoped
 @IfBuildProperty(name = "quarkus.cursus.repository.type", stringValue = "mongodb")
@@ -108,9 +83,8 @@ public class MongoOutboxRepository
     // The server's error code for creating a collection that already exists.
     private static final int NAMESPACE_EXISTS = 48;
 
-    // A claim's walk over the PENDING events reads chunks growing from twice the batch up to this,
-    // so passing a long run of events that yield nothing (a hot or blocked aggregate's) takes few
-    // round trips; it also bounds the $in lists built from a chunk.
+    // A claim's walk reads chunks growing up to this, so that passing a long run of events yielding
+    // nothing takes few round trips. It also bounds the $in lists built from a chunk.
     private static final int MAX_WALK_CHUNK = 16_000;
 
     private final MongoClient mongoClient;
@@ -127,15 +101,13 @@ public class MongoOutboxRepository
                 databaseName(buildTimeConfig.client()));
     }
 
-    // quarkus.cursus.mongodb.client. Looked up, not injected, so the deployment step registers the
-    // client (MongoClientBuildItem) to have its bean created and kept.
+    // Looked up, not injected, so the deployment step has the client's bean created and kept.
     private static String clientName(OutboxMongodbBuildTimeConfig buildTimeConfig) {
         return buildTimeConfig.client().orElse(DEFAULT_CLIENT_NAME);
     }
 
-    // The client's database, read by its (public) property name rather than through the Mongo
-    // extension's own config classes, which aren't API. A named client's key may be written with
-    // or without quotes around the name, and the lookup doesn't treat the two as the same key.
+    // By the public property name: the Mongo extension's config classes aren't API. A named client's
+    // key may be written with or without quotes, and the lookup tells the two apart.
     private static String databaseName(Optional<String> clientName) {
         Config config = ConfigProvider.getConfig();
         List<String> keys = clientName
@@ -175,9 +147,7 @@ public class MongoOutboxRepository
     }
 
     /**
-     * Creates the outbox collection and its indexes if missing. Called at {@code RUNTIME_INIT} by
-     * {@code MongoOutboxRecorder}, mirroring {@code JdbcOutboxRecorder}'s table creation, when
-     * {@code quarkus.cursus.mongodb.auto-create-collection=true}.
+     * Creates the collections and indexes if missing. Runs once at startup.
      */
     public void createCollectionIfNotExists() {
         MongoDatabase db = database();
@@ -192,8 +162,7 @@ public class MongoOutboxRepository
             createCollection(db, countersCollectionName());
         }
         MongoCollection<Document> coll = db.getCollection(name);
-        // The claim's walk over PENDING events (covered: no document fetch), status pages,
-        // DEAD cleanup.
+        // The claim's walk (covered, no document fetch), status pages, DEAD cleanup.
         coll.createIndex(Indexes.ascending("status", "createdAt", "_id", "aggregateId"));
         // Per aggregate: is it blocked, its first PENDING event, a chain's next ones.
         coll.createIndex(Indexes.ascending("aggregateId", "status", "seq"));
@@ -202,8 +171,7 @@ public class MongoOutboxRepository
         log.infof("Outbox MongoDB collection initialized (instanceId=%s).", instanceId);
     }
 
-    // Instances starting together (several replicas of a first deployment) can all see the
-    // collection missing: the ones losing the race get NamespaceExists, which is what they wanted.
+    // Instances starting together can all see it missing, and the losers get NamespaceExists.
     private static void createCollection(MongoDatabase db, String name) {
         try {
             db.createCollection(name);
@@ -224,14 +192,10 @@ public class MongoOutboxRepository
     }
 
     /**
-     * Mongo-specific publish affordance (not part of {@link OutboxRepository}), used by
-     * {@code MongoOutboxService.publish(event, session)}. Allocates {@code seq} from the event's
-     * aggregate counter and inserts, both within the caller's own session/transaction.
-     * <p>
-     * A {@link MongoException} labelled {@code TransientTransactionError} (e.g. the
-     * {@code WriteConflict} of two transactions publishing for the same aggregate) is rethrown
-     * as it is, not wrapped: {@code ClientSession.withTransaction} retries the whole transaction
-     * only for such an exception.
+     * Allocates {@code seq} and inserts the event, both in the caller's transaction. Not part of
+     * {@link OutboxRepository}: {@code MongoOutboxService.publish} calls it. A
+     * {@code TransientTransactionError} is rethrown as it is, because {@code withTransaction} only
+     * retries on that exception.
      */
     void saveWithSession(OutboxEvent event, ClientSession session) {
         try {
@@ -247,9 +211,7 @@ public class MongoOutboxRepository
         }
     }
 
-    // Per aggregate, not one global counter: a single counter document serialized every
-    // publishing transaction of the whole deployment (each conflicting with every concurrent one).
-    // See the class Javadoc for what the per-aggregate counter guarantees.
+    // Per aggregate: one global counter would make every pair of publishing transactions conflict.
     private long nextSeq(ClientSession session, String aggregateId) {
         Document result = countersCollection().findOneAndUpdate(session,
                 Filters.eq("_id", aggregateId),
@@ -282,9 +244,8 @@ public class MongoOutboxRepository
             return List.of();
         }
 
-        // Same selection as JdbcOutboxRepository.findPendingEvents(int, int): heads first, so a
-        // few hot aggregates can't crowd out cold ones; then each head's following events, in head
-        // order, while capacity remains. Always a prefix of an aggregate's events.
+        // Heads first, so that a few hot aggregates can't crowd out cold ones; then each head's next
+        // events, in head order, while capacity remains.
         int capacity = batchSize - heads.size();
         Map<String, List<String>> tails = capacity > 0 && maxEventsPerAggregate > 1
                 ? findTails(session, heads, maxEventsPerAggregate - 1)
@@ -303,20 +264,12 @@ public class MongoOutboxRepository
     private record ChainHead(String id, long seq) {
     }
 
-    // The heads of up to batchSize claimable aggregates, oldest createdAt first. The PENDING
-    // events are walked in (createdAt, _id) order, in chunks, over the covering
-    // (status, createdAt, _id, aggregateId) index; only an aggregate seen for the first time costs
-    // anything more, and that is decided per chunk with two queries bounded by the chunk: which
-    // of its new aggregates are blocked, and the first PENDING event (by seq) of the others - one
-    // DISTINCT_SCAN step of the (aggregateId, status, seq) index per aggregate.
-    //
-    // So a claim costs about the batch, not the backlog. The aggregation this replaced grouped
-    // every PENDING event by aggregate: 555 ms at 300k PENDING (40 ms now), 2.2 s with 300k FAILED
-    // aggregates (0.6 s now) - and it excluded blocked aggregates with a distinct() of all of them
-    // passed to $nin, which fails outright ("distinct too big, 16mb cap") with about 400k of
-    // them, the size of the backlog a long broker outage leaves behind. The walk still passes
-    // every PENDING event in front of the claimable ones - a hot aggregate's or blocked
-    // aggregates' - but at the cost of reading index keys (~3-4 us each), not of queries.
+    // The heads of up to batchSize claimable aggregates, oldest createdAt first. PENDING events are
+    // walked in chunks over a covering index, and only an aggregate seen for the first time costs
+    // more: two queries per chunk ask which new aggregates are blocked and what their first PENDING
+    // event is. So a claim costs about a batch, plus the index keys of the events in front of the
+    // claimable ones. Checking per chunk also keeps the blocked set small: collected in one
+    // distinct(), it fails past 16 MB, the size of the backlog a long broker outage leaves.
     private List<ChainHead> findHeads(ClientSession session, int batchSize, List<String> blockingStatuses) {
         List<ChainHead> heads = new ArrayList<>();
         Set<String> seen = new HashSet<>();
@@ -417,13 +370,8 @@ public class MongoOutboxRepository
     }
 
     private List<OutboxEvent> claimFailed(ClientSession session, int batchSize, int maxRetryCount) {
-        // Only exclude aggregates with something else PROCESSING right now - a FAILED event's own
-        // aggregate naturally has this one FAILED row (that's what's being claimed), and the
-        // claim invariant guarantees no other non-terminal row can exist for it at the same time
-        // (see the claim algorithm in the class Javadoc).
-        // Bounded by the events in flight (about a batch per instance, plus a crashed instance's
-        // until their leases are recovered), unlike the FAILED and DEAD aggregates, which a PENDING
-        // claim therefore checks per walked chunk instead (findHeads).
+        // Only PROCESSING: an aggregate has no other non-terminal event next to a FAILED one. Unlike
+        // the FAILED and DEAD aggregates, those in flight are few enough to collect at once.
         Set<String> blocked = blockedAggregateIds(session, Set.of(OutboxEventStatus.PROCESSING.name()));
 
         List<Document> selected = collection()
@@ -448,8 +396,7 @@ public class MongoOutboxRepository
                 .into(new HashSet<>());
     }
 
-    // ids in claim order; the full documents are read back (inside the same transaction, so with
-    // the PROCESSING status just set) only for these.
+    // ids in claim order; the documents are read back only for these.
     private List<OutboxEvent> claim(ClientSession session, List<String> ids) {
         Date lockedUntil = Date.from(Instant.now().plus(mongoConfig.leaseDuration()));
 
@@ -492,8 +439,7 @@ public class MongoOutboxRepository
                     .toList();
             var result = collection().bulkWrite(models);
             if (result.getMatchedCount() < events.size()) {
-                // At least one event's lease was reclaimed since claiming; bulkWrite doesn't say
-                // which, so fall back to the per-event path's own warning for an exact id.
+                // bulkWrite doesn't say which lease was reclaimed, so look for the exact ids.
                 for (OutboxEvent event : events) {
                     if (collection().countDocuments(Filters.and(Filters.eq("_id", event.getId()),
                             Filters.eq("lockedBy", instanceId))) == 0) {
@@ -572,9 +518,8 @@ public class MongoOutboxRepository
                 }
             }
 
-            // Same definition as JdbcOutboxRepository: PENDING events whose aggregate has a FAILED
-            // (or, with dead-blocks-aggregate, DEAD) event. One pass grouped by aggregate, over the
-            // (aggregateId, status) index, instead of one lookup per PENDING event.
+            // PENDING events whose aggregate has a FAILED (or, with dead-blocks-aggregate, DEAD)
+            // event, in one pass grouped by aggregate.
             List<String> blocking = config.ordering().deadBlocksAggregate()
                     ? List.of(OutboxEventStatus.FAILED.name(), OutboxEventStatus.DEAD.name())
                     : List.of(OutboxEventStatus.FAILED.name());
@@ -616,8 +561,7 @@ public class MongoOutboxRepository
         if (limit < 1) {
             throw new IllegalArgumentException("limit must be at least 1, but was: " + limit);
         }
-        // Same order as JdbcOutboxRepository.findByStatus (see OutboxAdministration), served by the
-        // (status, nextRetryAt) and (status, createdAt) indexes; _id breaks ties for stable pages.
+        // See OutboxAdministration.findByStatus; _id breaks ties for stable pages.
         Bson order = status == OutboxEventStatus.FAILED
                 ? Sorts.ascending("nextRetryAt", "_id")
                 : Sorts.ascending("createdAt", "_id");

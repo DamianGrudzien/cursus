@@ -25,48 +25,23 @@ import java.time.Duration;
 import java.util.List;
 
 /**
- * Build-time steps for the {@code cursus-jdbc} extension: registering the
- * {@link FeatureBuildItem}, announcing {@code "jdbc"} as a recognized {@code
- * quarkus.cursus.repository.type} value (see {@link OutboxStorageBuildItem}), exposing
- * {@code JdbcOutboxRepository} to ArC, guaranteeing table creation completes before
- * {@code StartupEvent} fires, and validating JDBC-specific config at build time. The Dev UI card
- * is storage-agnostic and lives in {@code cursus-core-deployment}.
+ * Build steps of {@code cursus-jdbc}.
  */
 public class QuarkusJdbcBuildSteps {
 
-    /**
-     * Registers this extension under the feature name {@code "cursus-jdbc"} — see
-     * {@code QuarkusCoreBuildSteps.feature()} for why every extension deployment module
-     * needs to produce one of these.
-     */
     @BuildStep
     public FeatureBuildItem feature() {
         return new FeatureBuildItem("cursus-jdbc");
     }
 
-    /**
-     * Announces {@code "jdbc"} as a recognized {@code quarkus.cursus.repository.type} value — see
-     * {@code QuarkusCoreBuildSteps.validateRepositoryType}, which collects one of these from
-     * every storage module on the classpath instead of each one hardcoding its own check
-     * against a literal name.
-     */
     @BuildStep
     public OutboxStorageBuildItem announceStorageType() {
         return new OutboxStorageBuildItem("jdbc");
     }
 
     /**
-     * Registers {@code JdbcOutboxRepository} as a CDI bean via {@link AdditionalBeanBuildItem},
-     * for the same reason as {@code cursus-core}'s beans: this module also ships without
-     * its own Jandex index, so ArC needs to be told about the class explicitly instead of
-     * discovering it by scanning. Only when JDBC is the selected storage
-     * ({@code quarkus.cursus.repository.type}, default {@code jdbc}): the class's own
-     * {@code @IfBuildProperty} doesn't gate a bean registered this way (it is evaluated against the
-     * bean archive index, which a jar without a Jandex index isn't part of), so with another storage
-     * module on the classpath both repositories would be beans. Must run before {@link
-     * #initOutboxTable} can resolve the bean, which it does implicitly by consuming a
-     * {@link BeanContainerBuildItem} that Quarkus's ArC processing only produces once all
-     * {@link AdditionalBeanBuildItem}s have been folded into the bean container.
+     * Only when JDBC is selected: the class's {@code @IfBuildProperty} doesn't gate a bean registered
+     * this way, so with another storage on the classpath both repositories would be beans.
      */
     @BuildStep
     public void beans(OutboxBuildTimeConfig buildTimeConfig, BuildProducer<AdditionalBeanBuildItem> beans) {
@@ -80,9 +55,7 @@ public class QuarkusJdbcBuildSteps {
     }
 
     /**
-     * Fails the build when {@code quarkus.cursus.jdbc.datasource} names a datasource that isn't
-     * configured (or, unset, when there is no default datasource) — instead of the first claim
-     * failing at runtime.
+     * Fails the build when the datasource isn't configured, instead of the first claim at runtime.
      */
     @BuildStep
     @Produce(ServiceStartBuildItem.class)
@@ -103,12 +76,7 @@ public class QuarkusJdbcBuildSteps {
     }
 
     /**
-     * Creates the outbox table before {@code StartupEvent} fires, so it can never race
-     * against Quarkus Scheduler's first {@code @Scheduled} tick — see the Javadoc on
-     * {@link JdbcOutboxRecorder} for why a plain {@code @Observes StartupEvent} bean
-     * ({@code OutboxJdbcLifecycle}, now removed) could not guarantee this. Producing
-     * {@link ServiceStartBuildItem} is what makes ARC's lifecycle build step wait for this
-     * recorder before it dispatches {@code StartupEvent} at all.
+     * Before {@code StartupEvent}, see {@link JdbcOutboxRecorder}.
      */
     @BuildStep
     @Record(ExecutionTime.RUNTIME_INIT)
@@ -124,12 +92,8 @@ public class QuarkusJdbcBuildSteps {
     }
 
     /**
-     * JDBC-specific {@code OutboxConfig} sanity checks — see
-     * {@code QuarkusCoreBuildSteps.validateOutboxConfig} for the storage-agnostic ones and
-     * {@code validateRepositoryType} for the {@code quarkus.cursus.repository.type} selector itself.
-     * Read via plain MicroProfile Config rather than injecting {@code OutboxConfig} directly,
-     * since it's a runtime-phase mapping; this is a best-effort check against whatever config
-     * sources are visible at build time.
+     * Checks the lease against the config sources visible at build time, through plain MicroProfile
+     * Config: {@code OutboxConfig} is a runtime mapping.
      */
     @BuildStep
     @Produce(ServiceStartBuildItem.class)

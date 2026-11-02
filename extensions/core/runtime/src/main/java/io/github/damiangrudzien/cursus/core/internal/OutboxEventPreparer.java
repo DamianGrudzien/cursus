@@ -6,12 +6,8 @@ import io.github.damiangrudzien.cursus.core.spi.OutboxPayloadTransformer;
 import jakarta.enterprise.inject.Instance;
 
 /**
- * Validation and {@link OutboxPayloadTransformer} encoding shared by every storage-specific
- * publish entry point — {@code OutboxService.publish()} (JTA, {@code @Transactional(MANDATORY)})
- * and {@code MongoOutboxService.publish(event, ClientSession)} (Mongo session-based, in the
- * {@code cursus-mongodb} module — MongoDB doesn't participate in JTA, so it needs its own
- * entry point, but the same rules on what a caller is allowed to publish). Extracted here instead
- * of duplicated so the two publish paths can't drift apart.
+ * Validation and payload encoding shared by {@code OutboxService.publish()} and
+ * {@code MongoOutboxService.publish()}, so that the two entry points can't drift apart.
  */
 public final class OutboxEventPreparer {
 
@@ -19,18 +15,11 @@ public final class OutboxEventPreparer {
     }
 
     /**
-     * Fails fast on a required-but-blank field, rather than letting an incomplete event reach
-     * the storage layer and surface as an opaque storage-level error far from where the mistake
-     * was actually made. Also fails fast on a caller-supplied {@code status}/{@code retryCount}/
-     * {@code publishedAt} that isn't the builder's own default: {@link OutboxEvent}'s builder
-     * exposes every field (storage implementations need them), but only {@code OutboxProcessor}'s
-     * {@code markPublished}/{@code markFailed}/{@code markDead} are supposed to ever set these —
-     * a caller passing e.g. {@code status(PUBLISHED)} would silently persist a row claiming
+     * Rejects a blank required field, and a lifecycle field set by the caller: the builder exposes
+     * those for storage implementations, and {@code status(PUBLISHED)} would store a row claiming a
      * delivery that never happened.
      *
-     * @throws IllegalArgumentException if any required field is null/blank, a header name is
-     *         null/blank, or {@code status}/{@code retryCount}/{@code publishedAt} aren't the
-     *         builder's PENDING-event defaults
+     * @throws IllegalArgumentException if the event is not a complete, fresh {@code PENDING} one
      */
     public static void validate(OutboxEvent event) {
         requireNonBlank(event.getEventType(), "eventType");
@@ -57,11 +46,9 @@ public final class OutboxEventPreparer {
     }
 
     /**
-     * Applies the optional {@link OutboxPayloadTransformer} (e.g. encryption at rest) to a copy,
-     * after {@link #validate} has already checked the plaintext payload. The caller's own event
-     * object is left untouched.
+     * Applies the optional {@link OutboxPayloadTransformer} to a copy of the event.
      *
-     * @throws IllegalStateException if a configured transformer returns a null/blank payload
+     * @throws IllegalStateException if the transformer returns a blank payload
      */
     public static OutboxEvent encode(OutboxEvent event, Instance<OutboxPayloadTransformer> payloadTransformer) {
         if (payloadTransformer.isUnsatisfied()) return event;

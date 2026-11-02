@@ -16,17 +16,8 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Regression coverage for the validation {@code OutboxService.publish()} applies
- * ({@code OutboxEventPreparer.validate}): it rejects a caller-supplied
- * {@code status}/{@code retryCount}/{@code publishedAt} — {@link OutboxEvent}'s builder
- * exposes every field, including ones only {@code OutboxProcessor}'s {@code mark*()} methods are
- * meant to set, so this is the one place that catches a caller accidentally (or maliciously)
- * publishing an event that already claims to be PUBLISHED/FAILED/DEAD.
- * <p>
- * Plain JUnit, not {@code @QuarkusTest}: {@code publish()}'s {@code @Transactional(MANDATORY)}
- * annotation is inert without a real CDI/Narayana interceptor — the MANDATORY-transaction
- * behavior itself is covered separately by {@code OutboxServicePublishTransactionIT} in
- * {@code cursus-integration-tests}, which needs a real container for exactly that reason.
+ * The validation of {@code publish()}. Plain JUnit, so {@code @Transactional(MANDATORY)} is inert
+ * here: {@code OutboxServicePublishTransactionIT} covers it in a real container.
  */
 class OutboxServiceTest {
 

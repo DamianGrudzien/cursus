@@ -36,12 +36,8 @@ import java.time.Duration;
 import java.util.List;
 
 /**
- * Build-time steps that turn {@code cursus-core} into a proper Quarkus extension:
- * registering the extension's {@link FeatureBuildItem}, exposing its runtime CDI beans to ArC,
- * making the runtime jar visible to sibling extensions' own Jandex-based build-time scans,
- * validating storage-agnostic {@code OutboxConfig} rules at build time and again at startup, the
- * optional integrations (the readiness check with {@code quarkus-smallrye-health}, trace
- * propagation with {@code quarkus-opentelemetry}), and — in dev mode — the Dev UI card.
+ * Build steps of {@code cursus-core}: its beans, config validation, the optional health and tracing
+ * integrations, and the Dev UI card.
  */
 public class QuarkusCoreBuildSteps {
 
@@ -51,34 +47,16 @@ public class QuarkusCoreBuildSteps {
     private static final String OTEL_TRACING_CLASS =
             "io.github.damiangrudzien.cursus.core.internal.tracing.OtelOutboxTracing";
 
-    /**
-     * Registers this extension under the feature name {@code "cursus-core"}. This is what
-     * makes {@code cursus-core} show up in Quarkus's "Installed Features" build report
-     * and is what the {@code quarkus-extension-maven-plugin}-generated descriptor expects every
-     * augmenting deployment module to produce — without it the module wouldn't be recognized as
-     * a proper extension at all.
-     */
     @BuildStep
     public FeatureBuildItem feature() {
         return new FeatureBuildItem("cursus-core");
     }
 
     /**
-     * Registers the core beans ({@code OutboxService}, {@code OutboxMetrics},
-     * {@code OutboxProcessor}, {@code OutboxProcessingTransactions}, {@code OutboxHeadersSerializer},
-     * {@code OutboxDisabledSkipPredicate} and the default no-op {@code OutboxTracing}) explicitly.
-     * {@link #indexOutboxCore()} makes {@code cursus-core} part of the bean archive too, so the
-     * annotated classes would be discovered anyway; the explicit list keeps their registration
-     * from depending on that, and documents what this module contributes. The flip side of being a
-     * bean archive: a class whose dependencies are optional ({@code OutboxHealthCheck},
-     * {@code OtelOutboxTracing}) carries no bean-defining annotation and is registered only when
-     * its dependency is there (see {@link #healthCheck} and {@link #tracing}).
-     * <p>
-     * {@code OutboxProcessingTransactions} specifically needs to be a real, separately injected
-     * CDI bean (not folded into {@code OutboxProcessor} as private methods): its
-     * {@code @Transactional} methods only run in their own transaction when invoked through its
-     * CDI client proxy, which requires it to be injected and called from another bean rather than
-     * self-invoked.
+     * The core beans. {@link #indexOutboxCore()} would discover the annotated ones too; the list
+     * keeps registration from depending on that. A class with an optional dependency carries no
+     * bean-defining annotation, because in a bean archive it would become a bean without that
+     * dependency: {@link #healthCheck} and {@link #tracing} register those.
      */
     @BuildStep
     public AdditionalBeanBuildItem beans() {
@@ -88,15 +66,9 @@ public class QuarkusCoreBuildSteps {
     }
 
     /**
-     * {@code cursus-core} has no embedded Jandex index of its own anymore (removed in
-     * favor of this proper extension mechanism). {@link AdditionalBeanBuildItem} alone is
-     * enough for ArC to register its beans, but {@code OutboxProcessor}'s {@code @Scheduled}
-     * methods are discovered by the *separate* quarkus-scheduler-deployment extension, which
-     * scans the build-time combined Jandex index — a class only reachable via
-     * {@code AdditionalBeanBuildItem} is invisible to that scan. This build item tells Quarkus
-     * to index the jar directly, exactly the scenario its own Javadoc describes ("used when a
-     * dependency does not contain a marker file"). It also makes the jar part of the bean archive
-     * (see {@link #beans()}).
+     * Indexes the jar: {@code quarkus-scheduler} finds {@code @Scheduled} methods in the build's
+     * combined index, and classes known only from {@link AdditionalBeanBuildItem} aren't in it. This
+     * also makes the jar a bean archive.
      */
     @BuildStep
     public IndexDependencyBuildItem indexOutboxCore() {
@@ -104,12 +76,9 @@ public class QuarkusCoreBuildSteps {
     }
 
     /**
-     * Storage-agnostic {@code OutboxConfig} sanity checks ({@link OutboxConfigRules}) that don't
-     * need any particular storage/publisher module on the classpath. Read via plain MicroProfile
-     * Config instead of injecting {@code OutboxConfig} directly, since it's a runtime-phase
-     * mapping — this is a best-effort, build-time check against whatever config sources are
-     * visible now; {@link #validateRuntimeOutboxConfig} repeats the same rules against the real
-     * runtime values.
+     * Checks {@link OutboxConfigRules} against the config sources visible at build time, through
+     * plain MicroProfile Config: {@code OutboxConfig} is a runtime mapping.
+     * {@link #validateRuntimeOutboxConfig} repeats this with the real values.
      */
     @BuildStep
     @Produce(ServiceStartBuildItem.class)
@@ -143,9 +112,7 @@ public class QuarkusCoreBuildSteps {
     }
 
     /**
-     * The "Cursus outbox" readiness check, for applications with {@code quarkus-smallrye-health}
-     * (nothing consumes the item otherwise). By class name: the health API is an optional
-     * dependency of {@code cursus-core}, so this module mustn't load the class.
+     * By class name: the health API is an optional dependency, so this module mustn't load the class.
      */
     @BuildStep
     public HealthBuildItem healthCheck(OutboxBuildTimeConfig buildTimeConfig) {
@@ -153,10 +120,7 @@ public class QuarkusCoreBuildSteps {
     }
 
     /**
-     * OpenTelemetry trace propagation, when the application has an OpenTelemetry tracer (and
-     * {@code quarkus.cursus.tracing.enabled}): {@code OtelOutboxTracing} replaces the default
-     * no-op {@code OutboxTracing}. By class name, like the health check: the OpenTelemetry API is
-     * an optional dependency of {@code cursus-core}.
+     * By class name, like {@link #healthCheck}: the OpenTelemetry API is an optional dependency.
      */
     @BuildStep
     public void tracing(Capabilities capabilities, OutboxBuildTimeConfig buildTimeConfig,
@@ -171,11 +135,7 @@ public class QuarkusCoreBuildSteps {
     }
 
     /**
-     * Dev UI card (dev mode only): a "Backlog" page with the {@code cursus.backlog.*} numbers, a
-     * "FAILED events" page to see what's still due for retry, and a "DEAD events" page to inspect
-     * and requeue DEAD events — all backed by {@link OutboxJsonRpcService}, which only talks to the
-     * {@code OutboxAdministration}/{@code OutboxStatsProvider} SPIs, so the card works with every
-     * storage module. The web components live in this module's {@code src/main/resources/dev-ui}.
+     * The Dev UI card: backlog, FAILED events, and DEAD events with their requeue action.
      */
     @BuildStep(onlyIf = IsDevelopment.class)
     public CardPageBuildItem devUiCard() {
@@ -203,12 +163,9 @@ public class QuarkusCoreBuildSteps {
     }
 
     /**
-     * Repeats {@link #validateOutboxConfig}'s rules at startup against the real runtime
-     * configuration: environment variables and config sources added at deployment
-     * never reach the build-time check. {@code RUNTIME_INIT} + {@link ServiceStartBuildItem} —
-     * the same mechanism as the JDBC table creation — makes it finish before {@code StartupEvent},
-     * i.e. before the scheduler's first tick, so a bad value stops the application from starting
-     * instead of surfacing as a failing job.
+     * Repeats {@link #validateOutboxConfig} at startup with the real values. Finishing before
+     * {@code StartupEvent} means before the scheduler's first tick, so a bad value stops the
+     * application instead of failing a job.
      */
     @BuildStep
     @Record(ExecutionTime.RUNTIME_INIT)
@@ -219,22 +176,9 @@ public class QuarkusCoreBuildSteps {
     }
 
     /**
-     * Validates {@code quarkus.cursus.repository.type} against whichever storage modules actually
-     * announced themselves via {@link OutboxStorageBuildItem} — avoids every storage module
-     * hardcoding its own check against a literal name, which couldn't scale to a second storage
-     * module without the two depending on each other.
-     * <p>
-     * Declaring the {@code List<OutboxStorageBuildItem>} parameter is enough for Quarkus to defer
-     * this step until every producer across the augmentation classpath (every storage module's
-     * own deployment steps) has run — no explicit ordering annotation needed for a
-     * {@code MultiBuildItem}.
-     * <p>
-     * Skips validation entirely when the list is empty: that happens in a deployment-module-only
-     * test context with no storage module on the classpath at all (e.g. this module's own
-     * {@code InvalidBatchSizeConfigTest}-style tests), where there is nothing to validate against
-     * and no storage bean to register anyway — not a real app missing a storage module, which
-     * would instead fail later at CDI injection of {@code OutboxRepository} into
-     * {@code OutboxService}.
+     * Checks {@code quarkus.cursus.repository.type} against the storage modules on the classpath.
+     * No storage at all means a deployment-only test: a real application without one fails on the
+     * injection of {@code OutboxRepository}.
      */
     @BuildStep
     @Produce(ServiceStartBuildItem.class)
@@ -256,10 +200,7 @@ public class QuarkusCoreBuildSteps {
     }
 
     /**
-     * Validates {@code quarkus.cursus.publisher.type} against the publisher modules on the
-     * classpath (each announces itself via {@link OutboxPublisherBuildItem}) - the publisher
-     * counterpart of {@link #validateRepositoryType}, with the same rationale; skipped when no
-     * publisher module is on the classpath (deployment-module-only tests).
+     * Checks {@code quarkus.cursus.publisher.type}, like {@link #validateRepositoryType}.
      */
     @BuildStep
     @Produce(ServiceStartBuildItem.class)

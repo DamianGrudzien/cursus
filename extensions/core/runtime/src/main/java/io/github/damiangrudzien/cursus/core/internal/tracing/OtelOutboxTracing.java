@@ -16,19 +16,13 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * {@link OutboxTracing} with OpenTelemetry: registered by {@code QuarkusCoreBuildSteps} when the
- * application has {@code quarkus-opentelemetry} (tracer capability) and
- * {@code quarkus.cursus.tracing.enabled} is on. The context travels in the headers through the
- * application's configured propagator (W3C {@code traceparent}/{@code tracestate}, and
- * {@code baggage}, by default).
+ * {@link OutboxTracing} with OpenTelemetry. The context travels in the headers through the
+ * application's configured propagator. A send is a {@link SpanKind#PRODUCER} span following the
+ * messaging conventions, plus {@code cursus.*} attributes; an event stored without a context starts
+ * a new trace.
  * <p>
- * A send is a {@link SpanKind#PRODUCER} span named {@code send <eventType>}, following the
- * OpenTelemetry messaging conventions ({@code messaging.system} is the publisher type,
- * {@code messaging.message.id} the event id), with the outbox's own attributes ({@code cursus.*}).
- * An event stored without a context starts a new trace at its send.
- * <p>
- * No bean-defining annotation on purpose: {@code cursus-core} is a bean archive, and an annotated
- * class would become a bean in applications without the OpenTelemetry API.
+ * No bean-defining annotation: {@code cursus-core} is a bean archive, so this class would become a
+ * bean in applications without the OpenTelemetry API. The deployment module registers it.
  */
 public class OtelOutboxTracing implements OutboxTracing {
 

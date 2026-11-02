@@ -9,10 +9,8 @@ import io.quarkus.runtime.annotations.Recorder;
 import org.jboss.logging.Logger;
 
 /**
- * Creates the outbox collection at {@code RUNTIME_INIT}, before {@code StartupEvent} is fired —
- * same reasoning and mechanism as {@code JdbcOutboxRecorder} (see its Javadoc): a plain
- * {@code @Observes StartupEvent} bean would race against Quarkus Scheduler's own
- * {@code @Observes @Priority(PLATFORM_BEFORE) StartupEvent} listener.
+ * Creates the outbox collection at {@code RUNTIME_INIT}, before the scheduler starts: see
+ * {@code JdbcOutboxRecorder}.
  */
 @Recorder
 public class MongoOutboxRecorder {
@@ -20,9 +18,7 @@ public class MongoOutboxRecorder {
     private static final Logger log = Logger.getLogger(MongoOutboxRecorder.class);
 
     /**
-     * Re-checks the lease-vs-publish-timeout rule against the real runtime values at {@code
-     * RUNTIME_INIT} — the build-time check in {@code QuarkusMongodbBuildSteps} can't see values
-     * supplied at deployment.
+     * Repeats the build-time lease rule against the real values, before the scheduler starts.
      */
     public void validateConfig(BeanContainer beanContainer) {
         OutboxConfigRules.checkLeaseLongerThanPublishTimeout("quarkus.cursus.mongodb.lease-duration",

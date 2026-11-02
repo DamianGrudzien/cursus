@@ -126,12 +126,7 @@ class OutboxProcessorTest {
         assertThat(counter(OutboxMetrics.METRIC_PUBLISHED)).isEqualTo(1.0);
     }
 
-    /**
-     * Regression test for the bug where OutboxProcessor.processAsyncEvent() called
-     * handlePublishFailure() itself on a synchronous publisher exception, AND awaiting the
-     * resulting failed future called it again — double-incrementing retryCount for a single real
-     * failure.
-     */
+    /** A publisher throwing synchronously counts as one failed attempt, not two. */
     @Test
     void givenPendingEvent_whenPublisherFailsSynchronously_thenRetryCountIncrementsExactlyOnce() {
         repository.save(OutboxRepositoryMock.pendingEvent("A"));
@@ -145,10 +140,7 @@ class OutboxProcessorTest {
         assertThat(counter(OutboxMetrics.METRIC_FAILED)).isEqualTo(1.0);
     }
 
-    /**
-     * Published without its headers, the event could go to another topic (no _outbox_topic) and
-     * reach consumers without the headers they rely on - it fails instead, and is retried.
-     */
+    /** Published without its headers, the event could reach the wrong topic: it fails instead. */
     @Test
     void givenEventWhoseStoredHeadersAreUnreadable_whenProcessing_thenItFailsWithoutBeingPublished() {
         repository.save(OutboxEvent.builder()
@@ -201,13 +193,7 @@ class OutboxProcessorTest {
         assertThat(deadEvents.get(0).getOutboxEvent().getId()).isEqualTo("A");
     }
 
-    /**
-     * With {@code quarkus.cursus.retry.enabled=false}, {@code OutboxProcessor} never claims {@code FAILED}
-     * events for another attempt (see {@code OutboxConfig.Retry.enabled()}'s Javadoc) — leaving a
-     * failed event in {@code FAILED} would mean it's stuck forever with no automatic retry, no
-     * DEAD monitoring, and (with the default {@code dead-blocks-aggregate} ordering) its aggregate
-     * silently blocked. A single failure must go straight to DEAD instead.
-     */
+    /** With retries off a FAILED event would never be claimed again, so it goes straight to DEAD. */
     @Test
     void givenRetryDisabled_whenPublishFails_thenEventGoesStraightToDeadInsteadOfStuckFailed() {
         SmallRyeConfig retryDisabledConfig = new SmallRyeConfigBuilder()
@@ -240,13 +226,7 @@ class OutboxProcessorTest {
         assertThat(deadEvents.get(0).getOutboxEvent().getId()).isEqualTo("A");
     }
 
-    /**
-     * Regression test for the bug where notifyDead() (ERROR log, Micrometer counter, and
-     * OutboxDeadEvent CDI event) fired even when the repository.update() call persisting that
-     * same DEAD status subsequently failed — violating OutboxDeadEvent's documented guarantee
-     * that an event is already durably DEAD in the database before any observer of it exists.
-     * update() must run first; if it throws, notifyDead() must never run.
-     */
+    /** Observers are promised a durable DEAD: if persisting it fails, nothing is reported. */
     @Test
     void givenUpdateFailsWhileMarkingEventDead_thenDeadIsNeverNotified() {
         OutboxEvent event = OutboxRepositoryMock.pendingEvent("A");
@@ -278,12 +258,7 @@ class OutboxProcessorTest {
         assertThat(counter(OutboxMetrics.METRIC_DEAD)).isEqualTo(0.0);
     }
 
-    /**
-     * A timed-out attempt has no exception message of its own (the JDK's TimeoutException has
-     * none): the event must still record why, and going DEAD that way must still be reported -
-     * a null lastError used to make the MDC throw before the ERROR log, the counter and the CDI
-     * event.
-     */
+    /** A bare TimeoutException has no message: the event must still say why, and be reported. */
     @Test
     void givenAttemptsThatTimeOut_whenTheLastOneDoes_thenTheDeadEventIsReportedWithAReason() {
         config = new SmallRyeConfigBuilder()
@@ -313,15 +288,7 @@ class OutboxProcessorTest {
         assertThat(OutboxProcessor.failureMessage(new IllegalStateException("boom"))).isEqualTo("boom");
     }
 
-    /**
-     * Regression test for the bug where an unexpected RuntimeException while finalizing one
-     * event in the batch could propagate out of the whole processOutbox() loop instead of being
-     * contained to that one event. Now that each event's outcome is persisted in its own
-     * transaction via {@link OutboxProcessingTransactions#persist}, this also confirms that
-     * isolation holds at the orchestration level even outside a real JTA container. Here, "B"
-     * throws from repository.update() on its first (successful) write; "A" must still end up
-     * PUBLISHED.
-     */
+    /** A failure while persisting one event stays with it: "A" still ends up PUBLISHED. */
     @Test
     void givenOneEventFailsUnexpectedlyDuringFinalization_thenOtherEventsInTheBatchAreStillCommitted() {
         OutboxRepositoryMock poisonedRepository = new OutboxRepositoryMock() {
@@ -347,12 +314,7 @@ class OutboxProcessorTest {
     // Drain loop (quarkus.cursus.polling.drain-max-duration)
     // -------------------------------------------------------------------------
 
-    /**
-     * Draining: a real repository never returns two events of one aggregate in the same claim
-     * (without chains), so a backlog concentrated on one aggregate used to drain at one event per polling
-     * interval. {@link OneEventPerClaimRepository} reproduces that cap; one scheduled run must now
-     * keep claiming until the backlog is empty.
-     */
+    /** A backlog on one aggregate drains within one scheduled run, one event per claim. */
     @Test
     void givenBacklogCappedAtOneEventPerClaim_whenProcessOutboxRuns_thenOneRunDrainsAllOfIt() {
         OneEventPerClaimRepository cappedRepository = new OneEventPerClaimRepository();
@@ -385,10 +347,7 @@ class OutboxProcessorTest {
         assertThat(cappedRepository.get("B").getStatus()).isEqualTo(OutboxEventStatus.PENDING);
     }
 
-    /**
-     * With a broker down, draining must not churn through every aggregate's head event in one
-     * run, turning each of them FAILED — the first failed cycle ends the run.
-     */
+    /** A broker outage must not turn every aggregate's head FAILED: the first failed cycle ends the run. */
     @Test
     void givenPublishFails_whenProcessOutboxRuns_thenDrainStopsAfterTheFailedCycle() {
         OneEventPerClaimRepository cappedRepository = new OneEventPerClaimRepository();
@@ -422,10 +381,7 @@ class OutboxProcessorTest {
         assertThat(elapsed).isLessThan(Duration.ofSeconds(5));
     }
 
-    /**
-     * A run the scheduler starts after shutdown began claims nothing: its claims would come after
-     * the leases were released, and outlive the instance.
-     */
+    /** A run starting after shutdown began claims nothing: its claims would outlive the instance. */
     @Test
     void givenShutdownStarted_whenProcessOutboxRuns_thenNothingIsClaimed() {
         OneEventPerClaimRepository cappedRepository = new OneEventPerClaimRepository();
@@ -441,10 +397,7 @@ class OutboxProcessorTest {
         assertThat(cappedRepository.get("B").getStatus()).isEqualTo(OutboxEventStatus.PENDING);
     }
 
-    /**
-     * Shutdown waits for the run in progress before it releases the leases: releasing first let
-     * that run's claims and outcome writes race the release and the storage shutting down.
-     */
+    /** Shutdown releases the leases only after the run in progress has ended. */
     @Test
     void givenARunInProgress_whenShutdownStarts_thenItWaitsForTheRunBeforeReleasingTheLeases() throws Exception {
         repository.save(OutboxRepositoryMock.pendingEvent("A"));
@@ -511,10 +464,7 @@ class OutboxProcessorTest {
         assertThat(counter(OutboxMetrics.METRIC_PUBLISHED)).isEqualTo(3.0);
     }
 
-    /**
-     * If the shared PUBLISHED transaction fails, every event must still be persisted through the
-     * per-event fallback — and, since the cycle wasn't clean, the drain loop must not go on.
-     */
+    /** If the shared transaction fails, each event goes through the fallback, and draining stops. */
     @Test
     void givenBatchPersistFails_thenEachEventIsPersistedIndividuallyAndDrainStops() {
         OneEventPerClaimRepository failingBatchRepository = new OneEventPerClaimRepository() {
@@ -556,11 +506,7 @@ class OutboxProcessorTest {
         }
     }
 
-    /**
-     * The core ordering rule for chains: once an event fails, nothing after it in its chain may be
-     * handed to the publisher in this cycle — those events go back to PENDING untouched (no retry
-     * counted), while the failed one is FAILED as usual and keeps blocking its aggregate.
-     */
+    /** After a failure nothing later in its chain is sent: those events go back to PENDING. */
     @Test
     void givenChainEventFails_thenEarlierArePublishedItIsFailedAndLaterAreReleasedNeverSent() {
         config = configWith("quarkus.cursus.ordering.max-events-per-aggregate", "5");
@@ -607,10 +553,7 @@ class OutboxProcessorTest {
         assertThat(chainRepository.get("A3").getStatus()).isEqualTo(OutboxEventStatus.PENDING);
     }
 
-    /**
-     * A timed-out event's outcome is unknown (it may still reach the broker), so it must be
-     * failed, not released — releasing it could let its own tail overtake it on the next claim.
-     */
+    /** A timed-out event may still arrive, so it is failed, not released: its tail can't overtake it. */
     @Test
     void givenChainEventTimesOut_thenItIsFailedAndTheTailIsReleased() {
         config = new SmallRyeConfigBuilder()
@@ -632,10 +575,7 @@ class OutboxProcessorTest {
         assertThat(recordingPublisher.handedOff).doesNotContain("A3");
     }
 
-    /**
-     * The deadline bounds waiting, not outcomes already known: an event acked while an earlier
-     * one of the same round used up the budget was delivered, and failing it would send it again.
-     */
+    /** An outcome already known counts past the deadline: failing it would send the event again. */
     @Test
     void givenOneSendHangsPastTheDeadline_thenAnAlreadyAckedSendOfTheRoundIsStillPublished() {
         config = new SmallRyeConfigBuilder()
@@ -656,13 +596,7 @@ class OutboxProcessorTest {
         assertThat(chainRepository.get("B1").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
     }
 
-    /**
-     * A hand-off that blocks - a publisher implementing only the synchronous publish(), or Kafka's
-     * send() waiting for metadata of an unreachable broker - must not let one round run on past
-     * the deadline: chains not handed off by then are released without an attempt, instead of
-     * holding their leases until another instance reclaims them. The sends that did complete
-     * count as published, although the deadline had passed by the time they were awaited.
-     */
+    /** A blocking hand-off can't run past the deadline: the chains not handed off are released. */
     @Test
     void givenHandOffsThatBlock_whenTheDeadlinePassesMidRound_thenTheRestOfTheRoundIsReleasedUnsent() {
         config = new SmallRyeConfigBuilder()
@@ -752,12 +686,7 @@ class OutboxProcessorTest {
         }
     }
 
-    /**
-     * A failure on one aggregate must not stop the drain loop for the others: A1 fails (and,
-     * with retries off, goes DEAD, blocking A), B keeps being claimed one event per cycle and is
-     * fully published within the same scheduled run. Before, the first failed cycle ended the
-     * run and B2/B3 waited for the next tick.
-     */
+    /** A failure on one aggregate doesn't stop draining the others. */
     @Test
     void givenOneAggregateFails_whenOthersStillPublish_thenDrainingContinuesForThem() {
         config = new SmallRyeConfigBuilder()
@@ -829,10 +758,7 @@ class OutboxProcessorTest {
         }
     }
 
-    /**
-     * Chain-aware in-memory claim: up to {@code maxEventsPerAggregate} PENDING events per
-     * aggregate, in store (= insertion = created_at) order.
-     */
+    /** In-memory chain claim: up to {@code maxEventsPerAggregate} PENDING events per aggregate. */
     private static class ChainRepository extends OutboxRepositoryMock {
         int claims;
 
@@ -841,12 +767,7 @@ class OutboxProcessorTest {
             return findPendingEvents(batchSize, 1);
         }
 
-        /**
-         * Like the real repositories, never hands out a PENDING event of an aggregate that has a
-         * FAILED or DEAD event (the mock never persists PROCESSING) — without this, a drain loop
-         * that keeps going after a partial failure would re-claim a released chain tail straight
-         * away, which no real repository allows.
-         */
+        /** Like the real repositories, skips an aggregate with a FAILED or DEAD event. */
         @Override
         public List<OutboxEvent> findPendingEvents(int batchSize, int maxEventsPerAggregate) {
             claims++;
@@ -869,8 +790,7 @@ class OutboxProcessorTest {
             return claimed;
         }
 
-        // FAILED events are retried by the FAILED claim in the real flow, but only after their
-        // backoff; this mock has no clock, so never hand them out again within one test.
+        // This mock has no clock for the backoff, so FAILED events are never handed out again.
         @Override
         public List<OutboxEvent> findFailedEvents(int batchSize, int maxRetryCount) {
             return List.of();
@@ -1002,10 +922,7 @@ class OutboxProcessorTest {
         assertThrows(OutboxPersistenceException.class, processor::processOutbox);
     }
 
-    /**
-     * Mimics the real repositories' per-aggregate cap (never two events of one aggregate per
-     * claim) in its simplest form — at most one event per claim — and counts claims.
-     */
+    /** At most one event per claim; counts the claims. */
     private static class OneEventPerClaimRepository extends OutboxRepositoryMock {
         int claims;
 

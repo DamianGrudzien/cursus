@@ -8,10 +8,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-/**
- * {@link OutboxEventPublisher} test double with a configurable failure mode, so tests can
- * exercise {@code OutboxProcessor}'s success and failure handling without a real broker.
- */
+/** {@link OutboxEventPublisher} test double with a configurable failure mode. */
 public class OutboxEventPublisherMock implements OutboxEventPublisher {
 
     public enum Mode {

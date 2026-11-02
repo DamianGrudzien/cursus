@@ -1,13 +1,11 @@
 package io.github.damiangrudzien.cursus.core.internal;
 
 /**
- * Header names the publishers treat specially. An event's own headers are forwarded to the
- * broker, except the library's control headers ({@value #CONTROL_PREFIX}…, e.g. the topic or
- * routing-key override, which the library reads but never forwards) — and a publisher's standard
- * headers ({@code outbox-event-id} and the like) always carry the library's value: an event header
- * of the same name is dropped. Applications often copy incoming request headers into the event;
- * without that rule a caller could set {@code outbox-event-id} and make consumers that deduplicate
- * by it drop or merge events.
+ * Header names the publishers treat specially. The library's control headers
+ * ({@value #CONTROL_PREFIX}…) are read but never forwarded. A publisher's standard headers
+ * ({@code outbox-event-id} and the like) always carry the library's value, and an event header of
+ * the same name is dropped: applications often copy request headers into the event, and a caller
+ * must not be able to fake the id that consumers deduplicate by.
  */
 public final class OutboxHeaderNames {
 

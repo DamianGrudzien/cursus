@@ -7,12 +7,7 @@ import org.testcontainers.utility.DockerImageName;
 import java.util.HashMap;
 import java.util.Map;
 
-/**
- * {@code MongoDBContainer} auto-initializes itself as a single-node replica set, which is what
- * makes multi-document ACID transactions (required by {@code MongoOutboxRepository}'s claim
- * algorithm — see its class Javadoc) available at all; a plain standalone {@code mongod} does
- * not support transactions.
- */
+/** {@code MongoDBContainer} starts a single-node replica set, which the claims' transactions need. */
 public class QuarkusTestResMongo implements QuarkusTestResourceLifecycleManager {
 
     private MongoDBContainer mongoDBContainer;

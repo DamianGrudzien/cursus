@@ -14,7 +14,7 @@ import java.util.Set;
 /**
  * Builds the {@link StressReport} from the two independent sides: the storage under test
  * ({@link StorageInspector}: outbox and business data) and the verifier's own database
- * ({@link VerifierStore}: what reached Kafka).
+ * ({@link VerifierStore}: what reached the broker).
  */
 @ApplicationScoped
 public class ReportService {

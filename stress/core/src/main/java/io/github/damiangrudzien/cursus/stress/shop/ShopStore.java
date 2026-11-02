@@ -8,7 +8,7 @@ package io.github.damiangrudzien.cursus.stress.shop;
  * or a conflicting document write), so that its events are inserted in {@code eventSeq} order.
  * <p>
  * Report invariants that rest on this contract: the sum of {@code eventSeq} over an aggregate type
- * equals its number of outbox events (atomicity), and per aggregate the events arrive on Kafka in
+ * equals its number of outbox events (atomicity), and per aggregate the events arrive on the broker in
  * {@code eventSeq} order (ordering).
  */
 public interface ShopStore {
