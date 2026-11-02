@@ -42,7 +42,8 @@ public class OutboxDeadEvent {
     }
 
     /**
-     * @return the event, already {@code DEAD}, with the retry count and error of its final attempt
+     * @return the event, already {@code DEAD}, with the retry count and error of its final attempt;
+     *         its payload is as stored, encoded if an {@code OutboxPayloadTransformer} is in use
      */
     public OutboxEvent getOutboxEvent() {
         return outboxEvent;

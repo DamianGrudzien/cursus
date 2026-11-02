@@ -17,6 +17,10 @@ import org.jboss.logging.Logger;
  * An event must be saved in the transaction of the business write, so that the two commit or roll
  * back together. {@link #publish} therefore requires an active transaction and throws without one,
  * rather than open its own and silently lose that guarantee.
+ * <p>
+ * Delivery is at least once, so consumers must be idempotent: deduplicate on the event id. The
+ * events of one aggregate arrive in order only if the transactions publishing them don't run
+ * concurrently, e.g. because they lock the aggregate's row.
  *
  * <pre>
  * {@code

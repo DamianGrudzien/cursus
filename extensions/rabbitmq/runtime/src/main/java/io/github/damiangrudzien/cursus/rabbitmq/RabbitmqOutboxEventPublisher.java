@@ -43,7 +43,7 @@ public class RabbitmqOutboxEventPublisher implements OutboxEventPublisher {
     /** Overrides the routing key, honored only with {@code quarkus.cursus.rabbitmq.allow-routing-key-override-header}. */
     public static final String HEADER_ROUTING_KEY_OVERRIDE = "_outbox_routing_key";
 
-    /** Standard header: the outbox event id (also the {@code message-id} property). */
+    /** Standard header: the event id, which consumers deduplicate on (also the {@code message-id} property). */
     public static final String HEADER_EVENT_ID = "outbox-event-id";
 
     /** Standard header: the event type (also the {@code type} property). */

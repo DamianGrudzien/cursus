@@ -23,7 +23,7 @@ public interface OutboxKafkaConfig {
 
     /**
      * Whether the topic is {@code aggregateType.eventType}, e.g. {@code Order.OrderCreated}. Takes
-     * precedence over {@link #topicPrefix()}.
+     * precedence over {@code quarkus.cursus.kafka.topic-prefix}.
      */
     @WithDefault("false")
     boolean useAggregateTypeAsTopicPrefix();
@@ -63,8 +63,8 @@ public interface OutboxKafkaConfig {
         Optional<Integer> retries();
 
         /**
-         * Producer {@code linger.ms}: how long records wait to be batched. Chains are sent in rounds,
-         * and lingering batches a round's sends across aggregates.
+         * Producer {@code linger.ms}: how long records wait to be sent together in one request.
+         * {@code 0} sends them one by one, which costs throughput and latency under load.
          */
         @WithDefault("PT0.005S")
         Duration linger();
@@ -82,7 +82,6 @@ public interface OutboxKafkaConfig {
          */
         Optional<String> clientId();
 
-        /**
         /**
          * How long shutdown waits for buffered records to be acknowledged before dropping them.
          */

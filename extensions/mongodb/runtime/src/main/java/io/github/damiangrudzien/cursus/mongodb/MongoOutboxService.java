@@ -39,7 +39,8 @@ import org.jboss.logging.Logger;
  * </pre>
  * Prefer {@code withTransaction}: two transactions publishing for the same aggregate conflict by
  * design, and it retries the second one. With manual transactions, retry a
- * {@code TransientTransactionError} yourself.
+ * {@code TransientTransactionError} yourself. Delivery is at least once, so consumers must be
+ * idempotent: deduplicate on the event id.
  */
 @ApplicationScoped
 @IfBuildProperty(name = "quarkus.cursus.repository.type", stringValue = "mongodb")

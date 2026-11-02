@@ -35,8 +35,8 @@ public interface OutboxRabbitmqConfig {
     String exchange();
 
     /**
-     * Whether the publisher declares {@link #exchange()} as durable. Turn it off when the topology
-     * is managed elsewhere, or for the default exchange ({@code ""}), which can't be declared.
+     * Whether the publisher declares the exchange, durable. Turn it off when the topology is managed
+     * elsewhere, or for the default exchange ({@code ""}), which can't be declared.
      */
     @WithDefault("true")
     boolean declareExchange();
@@ -67,7 +67,7 @@ public interface OutboxRabbitmqConfig {
 
     /**
      * Whether the routing key is {@code aggregateType.eventType}, e.g. {@code Order.OrderCreated}.
-     * Takes precedence over {@link #routingKeyPrefix()}.
+     * Takes precedence over {@code quarkus.cursus.rabbitmq.routing-key-prefix}.
      */
     @WithDefault("false")
     boolean useAggregateTypeAsRoutingKeyPrefix();

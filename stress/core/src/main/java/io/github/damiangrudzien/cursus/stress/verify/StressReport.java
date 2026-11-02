@@ -5,8 +5,9 @@ import java.util.Map;
 
 /**
  * Snapshot of every guarantee the outbox is supposed to give, computed from the storage under test
- * (business data, outbox events) and the verifier's own database (what reached the broker). {@code verdict} is {@code PASS} only if no
- * hard invariant is broken; {@code drained} tells whether the numbers are final yet.
+ * (business data, outbox events) and the verifier's own database (what reached the broker).
+ * {@code verdict} is {@code PASS} unless a hard invariant is broken; {@code drained} tells whether
+ * the numbers are final yet.
  */
 public record StressReport(
         String verdict,

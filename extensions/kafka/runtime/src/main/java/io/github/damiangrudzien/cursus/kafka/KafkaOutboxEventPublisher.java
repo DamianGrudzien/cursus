@@ -49,13 +49,13 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
     /** Overrides the topic, honored only with {@code quarkus.cursus.kafka.allow-topic-override-header}. */
     public static final String HEADER_TOPIC_OVERRIDE = "_outbox_topic";
 
-    /** Standard header forwarded to Kafka: the logical event type name. */
+    /** Standard header: the event type. */
     public static final String HEADER_EVENT_TYPE = "outbox-event-type";
 
-    /** Standard header forwarded to Kafka: the aggregate type. */
+    /** Standard header: the aggregate type. */
     public static final String HEADER_AGGREGATE_TYPE = "outbox-aggregate-type";
 
-    /** Standard header forwarded to Kafka: the outbox event UUID. */
+    /** Standard header: the event id, which consumers deduplicate on. */
     public static final String HEADER_EVENT_ID = "outbox-event-id";
 
     // An event header of the same name is dropped (see OutboxHeaderNames): Kafka allows repeated

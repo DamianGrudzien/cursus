@@ -53,7 +53,12 @@ import java.util.UUID;
  * </ul>
  * The table comes from auto-create ({@code quarkus.cursus.jdbc.auto-create-table}) or from the
  * Flyway and Liquibase scripts under {@code db/} in this jar. {@code headers} is stored as plain
- * JSON, so don't put secrets there.
+ * JSON, so don't put secrets there. On MySQL and MariaDB run the datasource at
+ * {@code READ COMMITTED}: at their default isolation level, claims deadlock with concurrent outbox
+ * inserts, which fails business transactions.
+ * <p>
+ * Applications don't call this class: they use {@code OutboxService} and
+ * {@link OutboxAdministration}.
  */
 @ApplicationScoped
 @IfBuildProperty(name = "quarkus.cursus.repository.type", stringValue = "jdbc", enableIfMissing = true)

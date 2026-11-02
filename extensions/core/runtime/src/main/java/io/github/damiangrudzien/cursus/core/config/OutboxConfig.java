@@ -11,14 +11,15 @@ import java.util.Optional;
 /**
  * Runtime configuration shared by every module ({@code quarkus.cursus.*}). Each module has its own
  * root ({@code quarkus.cursus.jdbc.*}, {@code quarkus.cursus.kafka.*}, ...), and the build-time
- * selectors are in {@link OutboxBuildTimeConfig}.
+ * selectors are in {@link OutboxBuildTimeConfig}. Time values take {@code PT5S} or {@code 5s}.
  */
 @ConfigMapping(prefix = "quarkus.cursus")
 @ConfigRoot(phase = ConfigPhase.RUN_TIME)
 public interface OutboxConfig {
 
     /**
-     * Whether the scheduled jobs run. Doesn't affect {@code publish()}, which keeps storing events.
+     * Whether this instance runs the scheduled jobs. Doesn't affect {@code publish()}, which keeps
+     * storing events.
      */
     @WithDefault("true")
     boolean enabled();
@@ -60,7 +61,8 @@ public interface OutboxConfig {
 
     interface Polling {
         /**
-         * How often the polling job runs. A time value, like {@code PT5S} or {@code 5s}.
+         * How often the polling job starts; at least one second. A backlog doesn't wait for it: see
+         * {@code quarkus.cursus.polling.drain-max-duration}.
          */
         @WithDefault("PT5S")
         String interval();
@@ -74,10 +76,11 @@ public interface OutboxConfig {
 
         /**
          * How long one scheduled run may keep claiming batches back to back ("draining") instead
-         * of waiting for the next {@link #interval()}.
+         * of waiting for the next {@code quarkus.cursus.polling.interval}.
          * <p>
          * Another cycle starts as long as the previous one claimed something, published at least
-         * one event, persisted its outcomes normally and stayed within {@link Publish#timeout()}.
+         * one event, persisted its outcomes normally and stayed within
+         * {@code quarkus.cursus.publish.timeout}.
          * So a broker outage ends the run, while a failed event only holds back its own aggregate.
          * {@code PT0S} disables draining.
          */
@@ -89,9 +92,8 @@ public interface OutboxConfig {
         /**
          * Failed publish attempts after which an event goes {@code DEAD} instead of being retried.
          * <p>
-         * With {@link #baseDelay()} and {@link #maxDelay()} this sets how long a broker can be
-         * unreachable before events start going {@code DEAD}: about an hour and a half with the
-         * defaults.
+         * With the retry delays this sets how long a broker can be unreachable before events start
+         * going {@code DEAD}: about an hour and a half with the defaults.
          */
         @WithDefault("10")
         int maxAttempts();
@@ -104,14 +106,14 @@ public interface OutboxConfig {
         boolean enabled();
 
         /**
-         * Backoff after a failed attempt: {@code min(baseDelay * 2^previousFailures, maxDelay)}.
+         * Backoff after a failed attempt: {@code min(base-delay * 2^previousFailures, max-delay)}.
          * The later events of the aggregate wait as well.
          */
         @WithDefault("PT1M")
         Duration baseDelay();
 
         /**
-         * Upper bound of the backoff (see {@link #baseDelay()}); at least {@link #baseDelay()}.
+         * Upper bound of the backoff; at least {@code quarkus.cursus.retry.base-delay}.
          */
         @WithDefault("PT15M")
         Duration maxDelay();
@@ -136,8 +138,8 @@ public interface OutboxConfig {
          * A chain is published strictly in order: the next event is sent only after the broker
          * acknowledged the previous one, while chains of different aggregates run concurrently.
          * When an event fails, the rest of its chain goes back to {@code PENDING} without counting
-         * an attempt. A whole chain shares {@link Publish#timeout()}, so this value times the
-         * broker's round trip should stay well below it.
+         * an attempt. A whole chain shares {@code quarkus.cursus.publish.timeout}, so this value
+         * times the broker's round trip should stay well below it.
          */
         @WithDefault("20")
         int maxEventsPerAggregate();
@@ -146,8 +148,9 @@ public interface OutboxConfig {
     interface Publish {
         /**
          * How long one cycle waits for the broker's acknowledgements: one deadline shared by the
-         * whole batch, not one per event. Events not handed off by then go back to {@code PENDING}.
-         * Also bounds the Kafka producer's {@code max.block.ms} and the RabbitMQ client's
+         * whole batch, not one per event. An event still unacknowledged then counts as a failed
+         * attempt and is retried, so it may arrive twice; one not handed off yet goes back to
+         * {@code PENDING}. Also bounds the Kafka producer's {@code max.block.ms} and the RabbitMQ client's
          * connection, handshake and RPC timeouts.
          */
         @WithDefault("PT10S")
@@ -188,7 +191,7 @@ public interface OutboxConfig {
         int batchSize();
 
         /**
-         * Cron expression of the cleanup job; by default every day at midnight.
+         * Cron expression of the cleanup job, with seconds; by default every day at midnight.
          */
         @WithDefault("0 0 0 * * ?")
         String cron();
@@ -197,8 +200,8 @@ public interface OutboxConfig {
     interface Health {
         /**
          * Readiness turns DOWN while the oldest {@code PENDING} event is older than this; unset, it
-         * never does. Mind the effect: a broker outage longer than this takes every instance out
-         * of the load balancer.
+         * never does. Measured every {@code quarkus.cursus.metrics.stats-interval}. Mind the
+         * effect: a broker outage longer than this takes every instance out of the load balancer.
          */
         Optional<Duration> maxOldestPendingAge();
 
@@ -211,8 +214,8 @@ public interface OutboxConfig {
 
     interface Metrics {
         /**
-         * How often the {@code cursus.backlog.*} gauges are refreshed. Separate from
-         * {@code polling.interval}, because computing them scans the backlog.
+         * How often the {@code cursus.backlog.*} gauges are refreshed; at least one second. Separate
+         * from {@code quarkus.cursus.polling.interval}, because computing them scans the backlog.
          */
         @WithDefault("PT30S")
         String statsInterval();

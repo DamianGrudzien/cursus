@@ -9,7 +9,8 @@ import java.util.concurrent.CompletableFuture;
  * <p>
  * Implementations are CDI beans. The built-in ones are {@code KafkaOutboxEventPublisher} and
  * {@code RabbitmqOutboxEventPublisher}, one of them active, selected by
- * {@code quarkus.cursus.publisher.type} at build time. Implement this interface for another broker.
+ * {@code quarkus.cursus.publisher.type} at build time. To add a broker, implement this interface in
+ * a bean annotated {@code @Alternative @Priority(1)}.
  */
 public interface OutboxEventPublisher {
 

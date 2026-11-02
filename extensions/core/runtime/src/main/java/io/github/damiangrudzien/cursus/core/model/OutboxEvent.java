@@ -291,7 +291,8 @@ public class OutboxEvent {
         }
 
         /**
-         * @param eventType the logical event type, e.g. "OrderCreated"
+         * @param eventType the logical event type, e.g. "OrderCreated"; at most 255 characters
+         *                  with the JDBC storage
          * @return this builder
          */
         public Builder eventType(String eventType) {
@@ -300,7 +301,8 @@ public class OutboxEvent {
         }
 
         /**
-         * @param aggregateType the aggregate type, e.g. "Order"
+         * @param aggregateType the aggregate type, e.g. "Order"; at most 255 characters with the
+         *                      JDBC storage
          * @return this builder
          */
         public Builder aggregateType(String aggregateType) {
@@ -309,7 +311,9 @@ public class OutboxEvent {
         }
 
         /**
-         * @param aggregateId the aggregate id — events of one aggregate are delivered in order
+         * @param aggregateId the aggregate id, the unit of delivery order: its events arrive in
+         *                    order if the transactions publishing them don't run concurrently. At
+         *                    most 255 characters with the JDBC storage
          * @return this builder
          */
         public Builder aggregateId(String aggregateId) {
@@ -327,7 +331,9 @@ public class OutboxEvent {
         }
 
         /**
-         * @param headers headers forwarded to the broker; copied, {@code null} means none
+         * @param headers headers forwarded to the broker; copied, {@code null} means none. Names
+         *                starting with {@code _outbox_} are control headers, which are not
+         *                forwarded, and a name a publisher uses itself is dropped
          * @return this builder
          */
         public Builder headers(Map<String, String> headers) {
