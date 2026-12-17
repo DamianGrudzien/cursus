@@ -1,6 +1,6 @@
 # Shared by the stress apps; built by scripts/stress.sh (or `docker compose build` in an app
 # module) after `mvn -pl :cursus-stress-<storage> -am package -DskipTests` from the repository root.
-# Newest supported runtime; the library itself is compiled for Java 17 and CI covers 17 and 21.
+# Newest supported runtime; the library itself is compiled for Java 17.
 FROM eclipse-temurin:25-jre
 WORKDIR /app
 COPY target/quarkus-app/lib/ /app/lib/

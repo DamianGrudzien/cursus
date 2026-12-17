@@ -1,11 +1,12 @@
 -- The verifier's own database, separate from the storage under test (PostgreSQL, MySQL, MongoDB,
--- ...): what reached Kafka, as seen by an independent consumer, and the dead letters recorded by
+-- ...): what reached the broker, as seen by an independent consumer, and the dead letters recorded by
 -- the OutboxDeadEvent observer. event_id is COLLATE "C" so that ORDER BY event_id is binary order,
 -- the order the report merges these rows with the storage's outbox events in.
 
--- One row per physical Kafka record the verifier has processed. Makes the verifier's own
--- redeliveries (crash before offset commit) idempotent, so they are never mistaken for
--- duplicates produced by the outbox.
+-- One row per physical delivery the verifier has processed (a Kafka record; a RabbitMQ delivery,
+-- keyed by queue, connection and delivery tag). Makes the verifier's own Kafka re-reads (crash
+-- before offset commit) idempotent, so they are never mistaken for duplicates produced by the
+-- outbox.
 CREATE TABLE verifier_delivery
 (
     topic         VARCHAR(255) NOT NULL,
@@ -15,7 +16,7 @@ CREATE TABLE verifier_delivery
     PRIMARY KEY (topic, partition, record_offset)
 );
 
--- One row per distinct outbox event id seen on Kafka.
+-- One row per distinct outbox event id seen on the broker.
 CREATE TABLE verifier_event
 (
     event_id          VARCHAR(36) COLLATE "C" NOT NULL PRIMARY KEY,

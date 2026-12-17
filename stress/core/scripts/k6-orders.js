@@ -1,7 +1,8 @@
 // External HTTP load against the business API (alternative to the built-in generator):
 //   docker run --rm -i --network host grafana/k6 run - < scripts/k6-orders.js
 // Spreads requests over the three replicas; each iteration walks one order through its
-// whole lifecycle (3 outbox events for the same aggregate, in order).
+// whole lifecycle (3 outbox events for the same aggregate, in order) and adjusts one random SKU
+// (a 4th event).
 import http from 'k6/http';
 import { check } from 'k6';
 

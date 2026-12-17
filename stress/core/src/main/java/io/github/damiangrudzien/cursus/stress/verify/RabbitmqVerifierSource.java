@@ -30,8 +30,9 @@ import java.util.function.BooleanSupplier;
  * the topology under which RabbitMQ keeps an aggregate's order.
  * <p>
  * A delivery is identified as (queue, connection generation, delivery tag): delivery tags restart
- * on every channel, and a message redelivered after a verifier restart is a new physical delivery
- * (counted as a duplicate, which at-least-once allows).
+ * on every channel, and a message delivered again on a new connection (verifier restart, rewind) is
+ * a new physical delivery - counted as a duplicate if it had been stored already, which
+ * at-least-once allows.
  */
 @ApplicationScoped
 @IfBuildProperty(name = "stress.broker", stringValue = "rabbitmq")
@@ -40,13 +41,15 @@ public class RabbitmqVerifierSource implements VerifierSource {
     private static final Logger log = Logger.getLogger(RabbitmqVerifierSource.class);
     private static final int MAX_BATCH = 1000;
 
-    private record Received(String queue, Delivery delivery) {
+    /** {@code delivery} is null for the {@link #wakeup()} marker. */
+    private record Received(String queue, Delivery delivery, int generation) {
     }
 
     @ConfigProperty(name = "quarkus.cursus.rabbitmq.uri")
     String uri;
 
     private final BlockingQueue<Received> inbox = new LinkedBlockingQueue<>();
+    private BooleanSupplier running = () -> false;
     private Connection connection;
     private Channel channel;
     private int generation;
@@ -54,6 +57,7 @@ public class RabbitmqVerifierSource implements VerifierSource {
 
     @Override
     public void open(BooleanSupplier running) {
+        this.running = running;
         while (running.getAsBoolean()) {
             try {
                 ConnectionFactory factory = new ConnectionFactory();
@@ -62,14 +66,20 @@ public class RabbitmqVerifierSource implements VerifierSource {
                 channel = connection.createChannel();
                 RabbitmqTopology.declare(channel);
                 channel.basicQos(MAX_BATCH);
-                generation = ThreadLocalRandom.current().nextInt(1, Integer.MAX_VALUE);
+                int current;
+                do {
+                    current = ThreadLocalRandom.current().nextInt(1, Integer.MAX_VALUE);
+                } while (current == generation);
+                generation = current;
+                int ofThisConnection = current;
                 for (String queue : Shop.TOPICS) {
-                    channel.basicConsume(queue, false, (tag, delivery) -> inbox.add(new Received(queue, delivery)), tag -> { });
+                    channel.basicConsume(queue, false,
+                            (tag, delivery) -> inbox.add(new Received(queue, delivery, ofThisConnection)), tag -> { });
                 }
                 return;
             } catch (Exception e) {
                 log.warnf("Cannot consume from RabbitMQ yet: %s", e.getMessage());
-                KafkaVerifierSource.sleep(2000);
+                VerifierSource.sleep(2000);
             }
         }
     }
@@ -90,6 +100,10 @@ public class RabbitmqVerifierSource implements VerifierSource {
         }
         List<ReceivedEvent> batch = new ArrayList<>(received.size());
         for (Received r : received) {
+            // The wakeup() marker, or a delivery of a closed connection (the broker requeued it).
+            if (r.delivery() == null || r.generation() != generation) {
+                continue;
+            }
             lastTag = Math.max(lastTag, r.delivery().getEnvelope().getDeliveryTag());
             ReceivedEvent parsed = parse(r);
             if (parsed != null) {
@@ -101,33 +115,32 @@ public class RabbitmqVerifierSource implements VerifierSource {
 
     @Override
     public void commit() {
-        ack(true);
-    }
-
-    @Override
-    public void rewind() {
-        ack(false);
-    }
-
-    private void ack(boolean stored) {
         if (lastTag < 0) {
             return;
         }
         try {
-            if (stored) {
-                channel.basicAck(lastTag, true);
-            } else {
-                channel.basicNack(lastTag, true, true);
-            }
+            channel.basicAck(lastTag, true);
         } catch (IOException e) {
-            throw new IllegalStateException("Cannot " + (stored ? "ack" : "requeue") + " verifier deliveries", e);
+            throw new IllegalStateException("Cannot ack verifier deliveries", e);
         }
         lastTag = -1;
     }
 
+    /**
+     * Reconnects: closing the connection requeues every unacknowledged delivery, in queue order.
+     * Requeuing only the last poll's would let the deliveries already waiting in the inbox be
+     * stored ahead of them - an ordering violation the outbox didn't cause.
+     */
+    @Override
+    public void rewind() {
+        lastTag = -1;
+        close();
+        open(running);
+    }
+
     @Override
     public void wakeup() {
-        inbox.add(new Received(null, null));
+        inbox.add(new Received(null, null, 0));
     }
 
     @Override
@@ -142,9 +155,6 @@ public class RabbitmqVerifierSource implements VerifierSource {
     }
 
     private ReceivedEvent parse(Received r) {
-        if (r.delivery() == null) {
-            return null; // wakeup()
-        }
         Map<String, Object> headers = r.delivery().getProperties().getHeaders();
         String eventId = header(headers, "outbox-event-id");
         String aggregateType = header(headers, "outbox-aggregate-type");

@@ -19,10 +19,8 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -111,58 +109,67 @@ public class JdbcStorageInspector implements StorageInspector {
         long inventoryMutations = count(c, "SELECT coalesce(sum(event_seq), 0) FROM inventory_item");
         long inventoryOutboxRows = count(c, "SELECT count(*) FROM outbox_events WHERE aggregate_type = ?",
                 Shop.INVENTORY_AGGREGATE);
-        List<String> mismatches = new ArrayList<>();
-        if (orderMutations != orderOutboxRows) {
-            mismatches.addAll(mismatches(c, "shop_order", "id", Shop.ORDER_AGGREGATE));
-        }
-        if (inventoryMutations != inventoryOutboxRows) {
-            mismatches.addAll(mismatches(c, "inventory_item", "sku", Shop.INVENTORY_AGGREGATE));
-        }
+        List<String> mismatches = new ArrayList<>(mismatches(c, "shop_order", "id", Shop.ORDER_AGGREGATE));
+        mismatches.addAll(mismatches(c, "inventory_item", "sku", Shop.INVENTORY_AGGREGATE));
         return new Snapshot(backlog, publishedLastMinute, blockedBehindDead, orderMutations, orderOutboxRows,
                 inventoryMutations, inventoryOutboxRows, mismatches);
     }
 
     /**
-     * Aggregates whose business-side event_seq differs from their number of outbox rows. Compared
-     * in Java (portable SQL only; this runs only when the totals already differ).
+     * Up to 20 aggregates whose business-side event_seq differs from their number of outbox rows
+     * (or that have outbox rows but no business row), with their outbox rows. Compared in the
+     * database, portable SQL.
      */
     private List<String> mismatches(Connection c, String table, String idColumn, String aggregateType)
             throws SQLException {
-        Map<String, Long> eventSeq = new LinkedHashMap<>();
-        try (Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery("SELECT " + idColumn + ", event_seq FROM " + table)) {
-            while (rs.next()) {
-                eventSeq.put(rs.getString(1), rs.getLong(2));
-            }
-        }
-        Map<String, List<String>> events = new LinkedHashMap<>();
-        try (PreparedStatement ps = c.prepareStatement("""
-                SELECT aggregate_id, event_type, status, headers, created_at FROM outbox_events
-                WHERE aggregate_type = ? ORDER BY aggregate_id, seq
-                """)) {
+        String counts = "(SELECT aggregate_id, count(*) AS n FROM outbox_events WHERE aggregate_type = ? "
+                + "GROUP BY aggregate_id)";
+        String sql = """
+                SELECT * FROM (
+                  SELECT b.%2$s AS id, b.event_seq AS event_seq, coalesce(o.n, 0) AS n FROM %1$s b
+                  LEFT JOIN %3$s o ON o.aggregate_id = b.%2$s
+                  WHERE b.event_seq <> coalesce(o.n, 0)
+                  UNION ALL
+                  SELECT o.aggregate_id, NULL, o.n FROM %3$s o
+                  WHERE NOT EXISTS (SELECT 1 FROM %1$s b WHERE b.%2$s = o.aggregate_id)
+                ) m LIMIT 20
+                """.formatted(table, idColumn, counts);
+        List<String> result = new ArrayList<>();
+        Map<String, String> summaries = new LinkedHashMap<>();
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, aggregateType);
+            ps.setString(2, aggregateType);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    events.computeIfAbsent(rs.getString(1), k -> new ArrayList<>()).add(rs.getString(2) + "/"
-                            + rs.getString(3) + "@" + sourceInstance(rs.getString(4)) + " " + rs.getTimestamp(5).toInstant());
+                    long seq = rs.getLong(2);
+                    String eventSeq = rs.wasNull() ? "none" : String.valueOf(seq);
+                    summaries.put(rs.getString(1), "eventSeq=" + eventSeq + ", outbox rows=" + rs.getLong(3));
                 }
             }
         }
-        Set<String> ids = new LinkedHashSet<>(eventSeq.keySet());
-        ids.addAll(events.keySet());
-        List<String> result = new ArrayList<>();
-        for (String id : ids) {
-            Long seq = eventSeq.get(id);
-            List<String> ofAggregate = events.getOrDefault(id, List.of());
-            if (seq == null || seq != ofAggregate.size()) {
-                result.add(aggregateType + " " + id + ": eventSeq=" + (seq == null ? "none" : seq)
-                        + ", outbox rows=" + ofAggregate.size() + " [" + String.join(", ", ofAggregate) + "]");
-                if (result.size() == 20) {
-                    break;
-                }
-            }
+        for (Map.Entry<String, String> mismatch : summaries.entrySet()) {
+            result.add(aggregateType + " " + mismatch.getKey() + ": " + mismatch.getValue()
+                    + " [" + String.join(", ", outboxRows(c, aggregateType, mismatch.getKey())) + "]");
         }
         return result;
+    }
+
+    private List<String> outboxRows(Connection c, String aggregateType, String aggregateId) throws SQLException {
+        List<String> rows = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement("""
+                SELECT event_type, status, headers, created_at FROM outbox_events
+                WHERE aggregate_type = ? AND aggregate_id = ? ORDER BY seq
+                """)) {
+            ps.setString(1, aggregateType);
+            ps.setString(2, aggregateId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    rows.add(rs.getString(1) + "/" + rs.getString(2) + "@" + sourceInstance(rs.getString(3))
+                            + " " + rs.getTimestamp(4).toInstant());
+                }
+            }
+        }
+        return rows;
     }
 
     private String sourceInstance(String headers) {

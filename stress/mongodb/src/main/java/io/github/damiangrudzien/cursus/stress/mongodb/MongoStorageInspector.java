@@ -13,6 +13,7 @@ import com.mongodb.client.model.Projections;
 import com.mongodb.client.model.Sorts;
 import io.github.damiangrudzien.cursus.mongodb.OutboxMongodbConfig;
 import io.github.damiangrudzien.cursus.stress.shop.Shop;
+import io.github.damiangrudzien.cursus.stress.shop.StressEvents;
 import io.github.damiangrudzien.cursus.stress.storage.StorageInspector;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -23,12 +24,9 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
-import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Consumer;
 
 /** The report's view of MongoDB: the library's outbox collection and the shop's collections. */
@@ -106,13 +104,10 @@ public class MongoStorageInspector implements StorageInspector {
         long inventoryMutations = sumEventSeq(session, MongoShopStore.INVENTORY);
         long inventoryOutboxRows = outbox().countDocuments(session, Filters.eq("aggregateType", Shop.INVENTORY_AGGREGATE));
 
-        List<String> mismatches = new ArrayList<>();
-        if (orderMutations != orderOutboxRows) {
-            mismatches.addAll(mismatches(session, MongoShopStore.ORDERS, Shop.ORDER_AGGREGATE));
-        }
-        if (inventoryMutations != inventoryOutboxRows) {
-            mismatches.addAll(mismatches(session, MongoShopStore.INVENTORY, Shop.INVENTORY_AGGREGATE));
-        }
+        List<String> mismatches = new ArrayList<>(mismatches(session, MongoShopStore.ORDERS, Shop.ORDER_AGGREGATE,
+                orderMutations != orderOutboxRows));
+        mismatches.addAll(mismatches(session, MongoShopStore.INVENTORY, Shop.INVENTORY_AGGREGATE,
+                inventoryMutations != inventoryOutboxRows));
         return new Snapshot(backlog, publishedLastMinute, blockedBehindDead, orderMutations, orderOutboxRows,
                 inventoryMutations, inventoryOutboxRows, mismatches);
     }
@@ -128,37 +123,54 @@ public class MongoStorageInspector implements StorageInspector {
         return sum == null ? 0 : ((Number) sum.get("total")).longValue();
     }
 
-    /** Aggregates whose business-side eventSeq differs from their number of outbox events. */
-    private List<String> mismatches(ClientSession session, String collection, String aggregateType) {
-        Map<String, Long> eventSeq = new HashMap<>();
-        db().getCollection(collection).find(session).projection(Projections.include("eventSeq"))
-                .forEach(doc -> eventSeq.put(doc.getString("_id"), doc.getLong("eventSeq")));
-        Map<String, List<String>> events = new HashMap<>();
-        outbox().find(session, Filters.eq("aggregateType", aggregateType))
-                .sort(Sorts.ascending("aggregateId", "seq"))
-                .projection(Projections.include("aggregateId", "eventType", "status", "headers", "createdAt"))
-                .forEach(doc -> {
-                    Document headers = doc.get("headers", Document.class);
-                    Object instance = headers == null ? null : headers.get("x-source-instance");
-                    events.computeIfAbsent(doc.getString("aggregateId"), k -> new ArrayList<>())
-                            .add(doc.getString("eventType") + "/" + doc.getString("status") + "@"
-                                    + (instance == null ? "?" : instance) + " " + doc.getDate("createdAt").toInstant());
-                });
+    /**
+     * Up to 20 aggregates whose business-side eventSeq differs from their number of outbox events,
+     * with those events. Every aggregate with outbox events is compared on each report; a business
+     * document without any (eventSeq above 0, no event) is looked for only when the totals differ,
+     * since otherwise the per-aggregate check above already accounts for every event.
+     */
+    private List<String> mismatches(ClientSession session, String collection, String aggregateType,
+                                    boolean totalsDiffer) {
+        Map<String, String> summaries = new LinkedHashMap<>();
+        outbox().aggregate(session, List.of(
+                        Aggregates.match(Filters.eq("aggregateType", aggregateType)),
+                        Aggregates.group("$aggregateId", Accumulators.sum("n", 1L)),
+                        Aggregates.lookup(collection, "_id", "_id", "business"),
+                        Aggregates.project(new Document("n", 1)
+                                .append("eventSeq", new Document("$first", "$business.eventSeq"))),
+                        Aggregates.match(Filters.expr(new Document("$ne", List.of("$eventSeq", "$n")))),
+                        Aggregates.limit(20)))
+                .forEach(doc -> summaries.put(doc.getString("_id"), "eventSeq="
+                        + (doc.get("eventSeq") == null ? "none" : doc.get("eventSeq"))
+                        + ", outbox rows=" + ((Number) doc.get("n")).longValue()));
+        if (totalsDiffer && summaries.size() < 20) {
+            db().getCollection(collection).aggregate(session, List.of(
+                            Aggregates.match(Filters.gt("eventSeq", 0L)),
+                            Aggregates.lookup(outboxConfig.collectionName(), "_id", "aggregateId", "events"),
+                            Aggregates.match(Filters.expr(new Document("$eq", List.of(new Document("$size",
+                                    new Document("$filter", new Document("input", "$events")
+                                            .append("cond", new Document("$eq", List.of("$$this.aggregateType", aggregateType))))),
+                                    0)))),
+                            Aggregates.project(Projections.include("eventSeq")),
+                            Aggregates.limit(20 - summaries.size())))
+                    .forEach(doc -> summaries.put(doc.getString("_id"),
+                            "eventSeq=" + doc.get("eventSeq") + ", outbox rows=0"));
+        }
 
         List<String> result = new ArrayList<>();
-        Set<String> ids = new LinkedHashSet<>(eventSeq.keySet());
-        ids.addAll(events.keySet());
-        for (String id : ids) {
-            Long seq = eventSeq.get(id);
-            List<String> ofAggregate = events.getOrDefault(id, List.of());
-            if (seq == null || seq != ofAggregate.size()) {
-                result.add(aggregateType + " " + id + ": eventSeq=" + (seq == null ? "none" : seq)
-                        + ", outbox rows=" + ofAggregate.size() + " [" + String.join(", ", ofAggregate) + "]");
-                if (result.size() == 20) {
-                    break;
-                }
-            }
-        }
+        summaries.forEach((id, summary) -> {
+            List<String> events = new ArrayList<>();
+            outbox().find(session, Filters.and(Filters.eq("aggregateType", aggregateType), Filters.eq("aggregateId", id)))
+                    .sort(Sorts.ascending("seq"))
+                    .projection(Projections.include("eventType", "status", "headers", "createdAt"))
+                    .forEach(doc -> {
+                        Document headers = doc.get("headers", Document.class);
+                        Object instance = headers == null ? null : headers.get(StressEvents.HEADER_SOURCE_INSTANCE);
+                        events.add(doc.getString("eventType") + "/" + doc.getString("status") + "@"
+                                + (instance == null ? "?" : instance) + " " + doc.getDate("createdAt").toInstant());
+                    });
+            result.add(aggregateType + " " + id + ": " + summary + " [" + String.join(", ", events) + "]");
+        });
         return result;
     }
 

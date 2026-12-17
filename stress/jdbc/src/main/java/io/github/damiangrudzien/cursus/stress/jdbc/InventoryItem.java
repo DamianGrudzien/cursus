@@ -10,7 +10,7 @@ import jakarta.persistence.Table;
 /**
  * A deliberately "hot" aggregate: the load generator funnels many events into a handful of
  * SKUs, which exercises both row-lock contention on the business side and the outbox's
- * one-event-per-aggregate-per-cycle claiming limit.
+ * per-aggregate claim limit (at most one chain of an aggregate per claim).
  */
 @Entity
 @Table(name = "inventory_item")

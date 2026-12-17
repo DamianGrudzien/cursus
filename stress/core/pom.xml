@@ -17,10 +17,10 @@
 
     <!--
         The storage-agnostic part of the stress apps: load generator, chaos publisher decorator,
-        the independent Kafka verifier (with its own PostgreSQL database, separate from the
-        storage under test), the report, the control API and the scenario scripts. A stress app
-        (cursus-stress-jdbc, cursus-stress-mongodb) adds one storage module and implements the
-        two ports in the shop and storage packages. A bean archive (META-INF/beans.xml), so
+        the independent verifier reading the broker (with its own PostgreSQL database, separate
+        from the storage under test), the report, the control API and the scenario scripts. A
+        stress app (cursus-stress-jdbc, -mysql, -mariadb, -mongodb, -rabbitmq) adds one storage
+        module and implements the two ports in the shop and storage packages. A bean archive (META-INF/beans.xml), so
         Quarkus discovers its beans and REST resources in the app. Not published - see README.md.
     -->
     <properties>

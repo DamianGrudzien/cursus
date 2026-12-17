@@ -1,7 +1,8 @@
 # A production-like Kafka for the Kafka stress clusters (KAFKA_TOPOLOGY=kafka-cluster): three
 # KRaft nodes, every topic replicated three times with min.insync.replicas=2, so acks=all waits
 # for a real follower - instead of the single broker of docker-compose.kafka.yml, where it doesn't.
-# The first node keeps the service name "kafka" (what the scripts pause for outage scenarios).
+# The first node keeps the service name "kafka", which the apps' depends_on names; the outage
+# scenarios pause all three nodes.
 
 x-kafka-node: &kafka-node
   image: apache/kafka:3.9.1

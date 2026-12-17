@@ -146,7 +146,7 @@ public class KafkaVerifierSource implements VerifierSource {
             } catch (Exception e) {
                 log.warnf("Cannot create verifier topics yet: %s", e.getMessage());
             }
-            sleep(2000);
+            VerifierSource.sleep(2000);
         }
     }
 
@@ -162,11 +162,4 @@ public class KafkaVerifierSource implements VerifierSource {
         return props;
     }
 
-    static void sleep(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-    }
 }

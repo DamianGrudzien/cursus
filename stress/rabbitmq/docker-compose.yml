@@ -32,7 +32,7 @@ x-app: &app
     QUARKUS_CURSUS_ORDERING_MAX_EVENTS_PER_AGGREGATE: ${MAX_EVENTS_PER_AGGREGATE:-20}
   restart: "no"
   healthcheck:
-    test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/localhost/8080 && printf \"GET /q/health/ready HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q UP <&3'"]
+    test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/localhost/8080 && printf \"GET /q/health/ready HTTP/1.0\\r\\n\\r\\n\" >&3 && head -n 1 <&3 | grep -q \" 200 \"'"]
     interval: 5s
     timeout: 3s
     retries: 30

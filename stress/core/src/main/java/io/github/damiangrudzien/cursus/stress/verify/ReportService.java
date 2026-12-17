@@ -128,13 +128,17 @@ public class ReportService {
             failures.add("Atomicity broken for inventory: " + a.inventoryMutations() + " business mutations vs "
                     + a.inventoryOutboxRows() + " outbox rows");
         }
+        if (!a.mismatches().isEmpty()) {
+            failures.add("Atomicity broken per aggregate: " + a.mismatches().size()
+                    + " aggregate(s) listed whose eventSeq differs from their outbox events (atomicity.mismatches)");
+        }
         if (d.deliveredButUnknownToOutbox() > 0) {
             failures.add(d.deliveredButUnknownToOutbox()
-                    + " event(s) reached Kafka without a committed outbox row (leaked from a rolled-back transaction?)");
+                    + " event(s) reached the broker without a committed outbox row (leaked from a rolled-back transaction?)");
         }
         if (d.publishedButNotDeliveredAfterGrace() > 0) {
             failures.add(d.publishedButNotDeliveredAfterGrace() + " event(s) marked PUBLISHED more than "
-                    + DELIVERY_GRACE.toSeconds() + "s ago but never seen on Kafka (lost)");
+                    + DELIVERY_GRACE.toSeconds() + "s ago but never seen on the broker (lost)");
         }
         if (d.orderingViolations() > 0) {
             failures.add(d.orderingViolations() + " per-aggregate ordering violation(s)");

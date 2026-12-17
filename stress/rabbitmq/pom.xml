@@ -17,7 +17,7 @@
 
     <!--
         The JDBC stress app on PostgreSQL publishing to RabbitMQ: compiles cursus-stress-jdbc's
-        sources (build-helper) with cursus-rabbitmq next to cursus-kafka (which cursus-stress-core
+        sources and takes its V100 schema (build-helper) with cursus-rabbitmq next to cursus-kafka (which cursus-stress-core
         brings), selected by quarkus.cursus.publisher.type=rabbitmq; the verifier reads RabbitMQ
         (stress.broker=rabbitmq). Not published - see cursus-stress-core/README.md.
     -->
@@ -151,6 +151,23 @@
                             <sources>
                                 <source>${project.basedir}/../jdbc/src/main/java</source>
                             </sources>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>add-stress-jdbc-schema</id>
+                        <phase>generate-resources</phase>
+                        <goals>
+                            <goal>add-resource</goal>
+                        </goals>
+                        <configuration>
+                            <resources>
+                                <resource>
+                                    <directory>${project.basedir}/../jdbc/src/main/resources</directory>
+                                    <includes>
+                                        <include>db/stress/**</include>
+                                    </includes>
+                                </resource>
+                            </resources>
                         </configuration>
                     </execution>
                 </executions>

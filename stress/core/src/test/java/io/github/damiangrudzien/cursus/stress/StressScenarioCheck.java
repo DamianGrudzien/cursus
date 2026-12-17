@@ -13,17 +13,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A condensed version of the docker-compose scenarios on a single replica (Dev Services storage,
- * verifier database and Kafka), shared by every stress app: each one runs it as its own
+ * verifier database and broker), shared by every stress app: each one runs it as its own
  * {@code @QuarkusTest StressScenarioIT extends StressScenarioCheck}. Concurrent business load with
  * intentional rollbacks, poison events, injected broker failures and lost acks, then a check of
  * every invariant in the report - both before and after the DEAD events are requeued (the
  * requeued events must still arrive ahead of the later events of their aggregates they were
  * blocking).
  * <p>
- * Inventory traffic is spread over 50 SKUs on purpose: the outbox delivers at most one claimable
- * prefix per aggregate per polling cycle, so a handful of very hot SKUs would turn this into a
- * multi-minute drain (that limit has its own {@code hot-aggregates} scenario in
- * {@code scripts/stress.sh}).
+ * Inventory traffic is spread over 50 SKUs on purpose: a claim takes at most one chain of an
+ * aggregate, so a handful of very hot SKUs would turn this into a long drain (that limit has its
+ * own {@code hot-aggregates} scenarios in {@code scripts/stress.sh}).
  */
 public abstract class StressScenarioCheck {
 

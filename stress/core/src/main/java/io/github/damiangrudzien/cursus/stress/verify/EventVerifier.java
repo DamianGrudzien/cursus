@@ -85,7 +85,7 @@ public class EventVerifier {
                 } catch (RuntimeException e) {
                     log.warnf("Verifier could not store a batch, re-reading it: %s", e.getMessage());
                     source.rewind();
-                    KafkaVerifierSource.sleep(1000);
+                    VerifierSource.sleep(1000);
                 }
             }
         } finally {

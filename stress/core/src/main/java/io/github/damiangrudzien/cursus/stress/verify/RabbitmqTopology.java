@@ -8,11 +8,13 @@ import io.quarkus.arc.properties.IfBuildProperty;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
+import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.util.Locale;
 
 /**
  * Declares the stress topology on RabbitMQ at startup, on every replica: the outbox exchange,
@@ -43,7 +45,7 @@ public class RabbitmqTopology {
                     return;
                 } catch (Exception e) {
                     log.warnf("Cannot declare the stress RabbitMQ topology yet: %s", e.getMessage());
-                    KafkaVerifierSource.sleep(2000);
+                    VerifierSource.sleep(2000);
                 }
             }
         }, "stress-topology");
@@ -52,9 +54,11 @@ public class RabbitmqTopology {
     }
 
     static void declare(Channel channel) throws IOException {
-        String exchange = ConfigProvider.getConfig().getOptionalValue("quarkus.cursus.rabbitmq.exchange", String.class)
-                .orElse("outbox");
-        channel.exchangeDeclare(exchange, "topic", true);
+        Config config = ConfigProvider.getConfig();
+        String exchange = config.getOptionalValue("quarkus.cursus.rabbitmq.exchange", String.class).orElse("outbox");
+        // The library's exchange-type is an enum (DIRECT, TOPIC, ...); RabbitMQ names them in lower case.
+        String type = config.getOptionalValue("quarkus.cursus.rabbitmq.exchange-type", String.class).orElse("topic");
+        channel.exchangeDeclare(exchange, type.toLowerCase(Locale.ROOT), true);
         for (String topic : Shop.TOPICS) {
             channel.queueDeclare(topic, true, false, false, null);
             channel.queueBind(topic, exchange, topic);

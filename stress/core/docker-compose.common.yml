@@ -1,7 +1,7 @@
 # Services every stress cluster shares, included by each stress app's docker-compose.yml: the
 # verifier's own PostgreSQL (separate from the storage under test) and Prometheus. The broker
-# comes from docker-compose.kafka.yml (or the app's own file, for RabbitMQ), the apps app-1..app-3
-# and the storage under test from the including file.
+# comes from docker-compose.kafka.yml or docker-compose.kafka-cluster.yml (or the app's own file,
+# for RabbitMQ), the apps app-1..app-3 and the storage under test from the including file.
 
 services:
   verifier-db:

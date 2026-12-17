@@ -46,9 +46,10 @@ public interface StorageInspector {
      * @param blockedBehindDead  PENDING/FAILED events of an aggregate that has a DEAD event
      * @param orderMutations     sum of {@code eventSeq} over all orders
      * @param orderOutboxRows    outbox events of aggregate type {@code Order}
-     * @param mismatches         empty when the totals match; otherwise up to 20 aggregates per type
-     *                           whose {@code eventSeq} differs from their number of outbox events,
-     *                           with what is known about those events
+     * @param mismatches         up to 20 aggregates per type whose {@code eventSeq} differs from their
+     *                           number of outbox events, with what is known about those events -
+     *                           compared per aggregate, since a missing event on one aggregate and a
+     *                           phantom one on another leave the totals equal
      */
     record Snapshot(Backlog backlog, long publishedLastMinute, long blockedBehindDead,
                     long orderMutations, long orderOutboxRows,

@@ -6,11 +6,11 @@
 # (PostgreSQL publishing to RabbitMQ). Use the same STORAGE for every command of a run.
 #
 #   ./scripts/stress.sh up                 build the app and start the cluster
-#   ./scripts/stress.sh all                run every scenario below, one after another
-#   ./scripts/stress.sh <scenario>         steady | flaky-broker | broker-outage | instance-crash
-#                                          | poison | slow-broker | hot-aggregates
-#                                          | hot-aggregates-heavy | hot-aggregates-chaos
-#                                          | long-outage | cold-start-outage | saturation
+#   ./scripts/stress.sh all                steady, flaky-broker, broker-outage, instance-crash,
+#                                          poison, slow-broker, hot-aggregates, long-outage and
+#                                          cold-start-outage, one after another
+#   ./scripts/stress.sh <scenario>         one of those, or (not part of all) hot-aggregates-heavy
+#                                          | hot-aggregates-chaos | saturation
 #   ./scripts/stress.sh load <rate/s per replica> <seconds> [extra JSON fields]
 #   ./scripts/stress.sh chaos <failureRate> <ackLossRate> <extraLatencyMs>
 #   ./scripts/stress.sh report | status | reset | down
@@ -37,8 +37,13 @@ MODULE="cursus-stress-$STORAGE"
 MODULE_DIR="$STRESS_DIR/$STORAGE"
 [ -f "$MODULE_DIR/docker-compose.yml" ] || { echo "Unknown STORAGE '$STORAGE' (no stress/$STORAGE/docker-compose.yml)" >&2; exit 2; }
 COMPOSE=(docker compose -f "$MODULE_DIR/docker-compose.yml")
-# The broker service of this cluster (kafka or rabbitmq), paused by the outage scenarios.
-BROKER="$("${COMPOSE[@]}" config --services 2>/dev/null | grep -E -x 'kafka|rabbitmq' | head -1)"
+export KAFKA_TOPOLOGY="${KAFKA_TOPOLOGY:-kafka}"
+if [ "$KAFKA_TOPOLOGY" = kafka-cluster ]; then
+  export KAFKA_BOOTSTRAP="kafka:9092,kafka-2:9092,kafka-3:9092" TOPIC_REPLICATION_FACTOR=3
+fi
+# The broker services of this cluster (kafka, kafka-2, kafka-3 or rabbitmq), paused together by
+# the outage scenarios. Empty if docker compose can't read the cluster's files.
+mapfile -t BROKERS < <("${COMPOSE[@]}" config --services 2>/dev/null | grep -E -x 'kafka(-[0-9]+)?|rabbitmq')
 APPS=(app-1 app-2 app-3)
 declare -A PORTS=([app-1]=8081 [app-2]=8082 [app-3]=8083)
 RATE="${RATE:-300}"
@@ -47,19 +52,22 @@ DRAIN_TIMEOUT="${DRAIN_TIMEOUT:-600}"
 HOT_RATE="${HOT_RATE:-100}"
 OUTAGE_SECONDS="${OUTAGE_SECONDS:-180}"
 REPORT_URL="http://localhost:8081/stress/report"
-export KAFKA_TOPOLOGY="${KAFKA_TOPOLOGY:-kafka}"
-if [ "$KAFKA_TOPOLOGY" = kafka-cluster ]; then
-  export KAFKA_BOOTSTRAP="kafka:9092,kafka-2:9092,kafka-3:9092" TOPIC_REPLICATION_FACTOR=3
-fi
+# Per replica, taken by reset: process start time and counter values, for the counters' change
+# during a scenario (see report).
+declare -A BASE=()
 
 log() { printf '\n\033[1;34m[%s] %s\033[0m\n' "$(date +%H:%M:%S)" "$*"; }
 
 up() {
+  if [ "$KAFKA_TOPOLOGY" = kafka-cluster ] && [[ " ${BROKERS[*]} " != *" kafka-2 "* ]]; then
+    echo "KAFKA_TOPOLOGY=kafka-cluster: STORAGE=$STORAGE does not publish to Kafka" >&2
+    return 2
+  fi
   log "Building $MODULE"
   # -DskipTests, not -Dmaven.test.skip: the app's test classpath needs cursus-stress-core's test-jar.
   (cd "$REPO_DIR" && mvn -B -q -pl ":$MODULE" -am package -DskipTests)
   stop_apps
-  log "Starting $STORAGE storage, verifier database, $BROKER ($KAFKA_TOPOLOGY), 3 app replicas, prometheus"
+  log "Starting $STORAGE storage, verifier database, ${BROKERS[*]}, 3 app replicas, prometheus"
   "${COMPOSE[@]}" up -d --build --wait
   netem
 }
@@ -87,7 +95,25 @@ stop_apps() {
   for app in $(running_apps); do
     curl -fsS -X POST "http://localhost:${PORTS[$app]}/stress/shutdown" > /dev/null 2>&1 || true
   done
-  while [ -n "$(running_apps)" ]; do sleep 1; done
+  wait_for_exit 120 "${APPS[@]}"
+}
+
+# Fails if a replica still runs TIMEOUT seconds after it was asked to shut down.
+wait_for_exit() { # wait_for_exit TIMEOUT APP...
+  local deadline=$((SECONDS + $1)) timeout="$1" app left
+  shift
+  while true; do
+    left=()
+    for app in "$@"; do
+      [ -z "$("${COMPOSE[@]}" ps -q --status running "$app" 2>/dev/null)" ] || left+=("$app")
+    done
+    [ ${#left[@]} -gt 0 ] || return 0
+    if [ $SECONDS -ge $deadline ]; then
+      echo "  ! ${left[*]} still running ${timeout} s after the shutdown request" >&2
+      return 1
+    fi
+    sleep 1
+  done
 }
 
 down() { stop_apps; "${COMPOSE[@]}" down -v --remove-orphans; }
@@ -99,12 +125,23 @@ running_apps() {
   done
 }
 
-each_app() { # each_app METHOD PATH [BODY]
-  local app
+each_app() { # each_app METHOD PATH [BODY] - fails if any replica refused
+  local app failed=0
   for app in $(running_apps); do
     curl -fsS -X "$1" -H 'Content-Type: application/json' ${3:+-d "$3"} \
-      "http://localhost:${PORTS[$app]}$2" > /dev/null || echo "  ! $app did not accept $1 $2"
+      "http://localhost:${PORTS[$app]}$2" > /dev/null || { echo "  ! $app did not accept $1 $2"; failed=1; }
   done
+  return $failed
+}
+
+# Pauses or unpauses every broker node together: pausing one node of a Kafka cluster would only
+# move its partitions' leadership to the others.
+brokers() { # brokers pause|unpause
+  if [ ${#BROKERS[@]} -eq 0 ]; then
+    echo "  ! no broker service found in $MODULE_DIR/docker-compose.yml" >&2
+    return 1
+  fi
+  "${COMPOSE[@]}" "$1" "${BROKERS[@]}"
 }
 
 load() { # load RATE SECONDS [EXTRA_JSON_FIELDS]
@@ -120,14 +157,32 @@ chaos() { # chaos FAILURE_RATE ACK_LOSS_RATE EXTRA_LATENCY_MS
 
 no_chaos() { chaos 0 0 0; }
 
-# Sum of a Prometheus counter over the running replicas (a replica without it counts 0).
+# A Prometheus metric of one replica, summed over its tags (0 if it has none).
+metric_of() { # metric_of APP NAME
+  curl -fsS "http://localhost:${PORTS[$1]}/q/metrics" | awk -v m="$2" '
+    index($1, m) == 1 && (length($1) == length(m) || substr($1, length(m) + 1, 1) == "{") { s += $2 }
+    END { printf "%d", s }'
+}
+
+# Sum of a Prometheus counter over the running replicas.
 metric_sum() { # metric_sum NAME
   local app total=0 value
   for app in $(running_apps); do
-    value="$(curl -fsS "http://localhost:${PORTS[$app]}/q/metrics" | awk -v m="$1" '
-      index($1, m) == 1 && (length($1) == length(m) || substr($1, length(m) + 1, 1) == "{") { s += $2 }
-      END { printf "%d", s }')"
+    value="$(metric_of "$app" "$1")"
     total=$((total + value))
+  done
+  echo "$total"
+}
+
+# A counter's change since reset, over the running replicas. A replica restarted since then counts
+# from its restart: what a crashed replica counted before is gone with it.
+metric_delta() { # metric_delta NAME
+  local app total=0 value base
+  for app in $(running_apps); do
+    value="$(metric_of "$app" "$1")"
+    base="${BASE[$app:$1]:-0}"
+    [ "$(metric_of "$app" process_start_time_seconds)" = "${BASE[$app:start]:-}" ] || base=0
+    total=$((total + value - base))
   done
   echo "$total"
 }
@@ -135,8 +190,16 @@ metric_sum() { # metric_sum NAME
 reset() {
   log "Resetting data"
   each_app DELETE /stress/load
-  sleep 2
+  wait_for_load
   curl -fsS -X POST http://localhost:8081/stress/reset
+  local app name
+  BASE=()
+  for app in $(running_apps); do
+    BASE[$app:start]="$(metric_of "$app" process_start_time_seconds)"
+    for name in cursus_events_failed_total cursus_events_recovered_total; do
+      BASE[$app:$name]="$(metric_of "$app" "$name")"
+    done
+  done
 }
 
 status() {
@@ -158,7 +221,7 @@ wait_for_load() {
   done
 }
 
-# Drained outbox + nothing left for the verifier to catch up on.
+# Drained outbox + nothing left for the verifier to catch up on; fails after DRAIN_TIMEOUT.
 wait_for_drain() {
   log "Waiting for the outbox to drain (timeout ${DRAIN_TIMEOUT}s)"
   local deadline=$((SECONDS + DRAIN_TIMEOUT)) r
@@ -168,18 +231,26 @@ wait_for_drain() {
     if echo "$r" | jq -e '.drained and .delivery.publishedButNotDelivered == 0' > /dev/null; then return; fi
     sleep 5
   done
-  echo "  ! outbox did not drain in time"
+  echo "  ! outbox did not drain within ${DRAIN_TIMEOUT} s"
+  return 1
 }
 
 report() {
-  # The library's own counters, summed over the replicas since they started: they tell why an
-  # event was delivered twice (a failed attempt whose send did arrive, a recovered lease).
-  local failed recovered
-  failed="$(metric_sum cursus_events_failed_total)"
-  recovered="$(metric_sum cursus_events_recovered_total)"
-  curl -fsS "$REPORT_URL" | jq --argjson failed "$failed" --argjson recovered "$recovered" \
-    '{verdict, failures, warnings, drained, outbox, atomicity, delivery, latency,
-      countersSinceReplicaStart: {failedAttempts: $failed, recoveredLeases: $recovered}}'
+  # The library's own counters, summed over the replicas: they tell why an event was delivered
+  # twice (a failed attempt whose send did arrive, a recovered lease). Since the scenario's reset,
+  # or since the replicas started when run on its own.
+  local failed recovered key=countersSinceReplicaStart
+  if [ ${#BASE[@]} -gt 0 ]; then
+    key=countersSinceReset
+    failed="$(metric_delta cursus_events_failed_total)"
+    recovered="$(metric_delta cursus_events_recovered_total)"
+  else
+    failed="$(metric_sum cursus_events_failed_total)"
+    recovered="$(metric_sum cursus_events_recovered_total)"
+  fi
+  curl -fsS "$REPORT_URL" | jq --arg key "$key" --argjson failed "$failed" --argjson recovered "$recovered" \
+    '{verdict, failures, warnings, drained, outbox, atomicity, delivery, latency}
+      + {($key): {failedAttempts: $failed, recoveredLeases: $recovered}}'
 }
 
 # With quarkus.cursus.ordering.dead-blocks-aggregate=true (the default) later events of an aggregate
@@ -187,24 +258,35 @@ report() {
 # DEAD events on every replica, requeue them once, and let them drain too - the verifier then
 # checks each requeued event still arrives before the events it was blocking.
 requeue_dead() { # requeue_dead SCENARIO_NAME
-  local before
-  before="$(curl -fsS "$REPORT_URL" | jq -c '{dead: .outbox.deadRows, blockedBehindDead: .outbox.blockedBehindDead}')"
+  local before _
+  # The OutboxDeadEvent observer is asynchronous: give it a few seconds for the last DEAD events.
+  for _ in 1 2 3 4 5; do
+    before="$(curl -fsS "$REPORT_URL" | jq -c '{dead: .outbox.deadRows, blockedBehindDead: .outbox.blockedBehindDead,
+      deadWithoutNotification: .outbox.deadWithoutNotification}')"
+    echo "$before" | jq -e '.deadWithoutNotification == 0' > /dev/null && break
+    sleep 2
+  done
   echo "$before" > "$MODULE_DIR/target/stress-dead-$1.json"
   if echo "$before" | jq -e '.dead == 0' > /dev/null; then return; fi
   log "Before requeue: $before - curing and requeuing DEAD events"
-  each_app POST '/stress/dead/requeue?requeue=false'
-  curl -fsS -X POST http://localhost:8081/stress/dead/requeue; echo
+  each_app POST '/stress/dead/requeue?requeue=false' || return 1
+  curl -fsS -X POST http://localhost:8081/stress/dead/requeue || return 1
+  echo
   wait_for_drain
 }
 
+# Prints and saves the report; fails on a FAIL verdict or an outbox that didn't drain.
 finish() { # finish SCENARIO_NAME
+  local ok=0
   wait_for_load
   no_chaos
-  wait_for_drain
-  requeue_dead "$1"
+  wait_for_drain || ok=1
+  requeue_dead "$1" || ok=1
   log "Report after scenario: $1"
   report | tee "$MODULE_DIR/target/stress-report-$1.json"
-  jq -e '.verdict == "PASS"' "$MODULE_DIR/target/stress-report-$1.json" > /dev/null
+  jq -e '.verdict == "PASS"' "$MODULE_DIR/target/stress-report-$1.json" > /dev/null \
+    || { echo "  ! verdict FAIL"; ok=1; }
+  return $ok
 }
 
 # --- scenarios ---------------------------------------------------------------------------
@@ -226,11 +308,11 @@ broker_outage() {
   reset; no_chaos
   load "$RATE" "$DURATION"
   sleep $((DURATION / 3))
-  log "Pausing $BROKER for 30 s"
-  "${COMPOSE[@]}" pause "$BROKER"
+  log "Pausing ${BROKERS[*]} for 30 s"
+  brokers pause
   sleep 30
-  log "Resuming $BROKER"
-  "${COMPOSE[@]}" unpause "$BROKER"
+  log "Resuming ${BROKERS[*]}"
+  brokers unpause
   finish broker-outage
 }
 
@@ -255,6 +337,8 @@ poison() {
   finish poison
   jq -e '.dead > 0 and .blockedBehindDead > 0' "$MODULE_DIR/target/stress-dead-poison.json" > /dev/null \
     || { echo "  ! expected DEAD events blocking later events of their orders"; return 1; }
+  jq -e '.deadWithoutNotification == 0' "$MODULE_DIR/target/stress-dead-poison.json" > /dev/null \
+    || { echo "  ! DEAD events without a recorded OutboxDeadEvent"; return 1; }
   jq -e '.outbox.deadRows == 0' "$MODULE_DIR/target/stress-report-poison.json" > /dev/null \
     || { echo "  ! DEAD events left after requeue"; return 1; }
 }
@@ -270,10 +354,10 @@ slow_broker() {
 
 hot_aggregates() {
   reset; no_chaos
-  # Almost everything goes to 5 SKUs. The outbox claims at most one event per aggregate per
-  # claim (the price of its ordering guarantee), so these ~1600 events drain one cycle
-  # round-trip at a time per SKU. With quarkus.cursus.polling.drain-max-duration=PT0S that is one per
-  # polling interval - expect PASS, but with minutes of latency. Keep the rate low.
+  # Almost everything goes to 5 SKUs. A claim takes at most MAX_EVENTS_PER_AGGREGATE consecutive
+  # events of an aggregate (the price of its ordering guarantee), so each SKU drains one chain per
+  # claim. With chains of one and quarkus.cursus.polling.drain-max-duration=PT0S that is one event
+  # per polling interval - expect PASS, but with minutes of latency. Keep the rate low.
   load 20 30 '"inventoryShare": 0.9, "hotSkus": 5'
   DRAIN_TIMEOUT=$((DRAIN_TIMEOUT > 900 ? DRAIN_TIMEOUT : 900)) finish hot-aggregates
 }
@@ -308,51 +392,51 @@ check_outage() { # check_outage SCENARIO_NAME RECOVERED
 
 # The broker unreachable for minutes while the replicas are busy. A short burst of load first, so the
 # backlog is claimed early and its FAILED events really get retried (under sustained load, fresh
-# PENDING events fill every batch and FAILED ones wait). Paused mid-traffic, the producers' requests
-# time out, they lose the cluster metadata and every send() then blocks for max.block.ms
-# (= quarkus.cursus.publish.timeout). Expected: no lease is recovered - a cycle stops handing events
-# off at its deadline instead of blocking on one send after another far past its lease - and
-# nothing goes DEAD.
+# PENDING events fill every batch and FAILED ones wait). Paused mid-traffic, every send waits up to
+# quarkus.cursus.publish.timeout (on Kafka the producers lose the cluster metadata, and send()
+# blocks for max.block.ms). Expected: no lease is recovered - a cycle stops handing events off at
+# its deadline instead of blocking on one send after another far past its lease - and nothing goes
+# DEAD.
 long_outage() {
   reset; no_chaos
   load 100 20
   sleep 5
   local before after
   before="$(metric_sum cursus_events_recovered_total)"
-  log "Pausing $BROKER for ${OUTAGE_SECONDS} s"
-  "${COMPOSE[@]}" pause "$BROKER"
+  log "Pausing ${BROKERS[*]} for ${OUTAGE_SECONDS} s"
+  brokers pause
   sleep "$OUTAGE_SECONDS"
   after="$(metric_sum cursus_events_recovered_total)"
-  log "Resuming $BROKER (leases recovered during the outage: $((after - before)))"
-  "${COMPOSE[@]}" unpause "$BROKER"
+  log "Resuming ${BROKERS[*]} (leases recovered during the outage: $((after - before)))"
+  brokers unpause
   finish long-outage
   check_outage long-outage "$((after - before))"
 }
 
-# The broker down before the traffic starts (idle producer connections: sends fail fast, attempt after
-# attempt), then app-2 and app-3 restarted while it still is - fresh producers without cluster
-# metadata, whose sends block. Expected: the retry schedule (backoff capped at
-# quarkus.cursus.retry.max-delay, enough max-attempts) outlasts the outage, so nothing goes DEAD -
-# an outage must not turn the backlog into DEAD events an operator has to requeue one by one - and
-# no lease is recovered.
+# The broker down before the traffic starts (idle connections: sends fail fast, attempt after
+# attempt), then app-2 and app-3 restarted while it still is - fresh publishers that can't connect
+# (on Kafka, producers without cluster metadata, whose sends block). Expected: the retry schedule
+# (backoff capped at quarkus.cursus.retry.max-delay, enough max-attempts) outlasts the outage, so
+# nothing goes DEAD - an outage must not turn the backlog into DEAD events an operator has to
+# requeue one by one - and no lease is recovered.
 cold_start_outage() {
   reset; no_chaos
-  log "Pausing $BROKER"
-  "${COMPOSE[@]}" pause "$BROKER"
+  log "Pausing ${BROKERS[*]}"
+  brokers pause
   load "$RATE" 20
   wait_for_load
-  log "Restarting app-2 and app-3 while $BROKER is down (graceful; may wait for the producer flush)"
+  log "Restarting app-2 and app-3 while ${BROKERS[*]} is down (graceful; may wait for the producer flush)"
   curl -fsS -X POST http://localhost:8082/stress/shutdown > /dev/null
   curl -fsS -X POST http://localhost:8083/stress/shutdown > /dev/null
-  while [ -n "$(running_apps | grep -E 'app-2|app-3' || true)" ]; do sleep 1; done
+  wait_for_exit 120 app-2 app-3
   # --no-deps: starting the dependencies would try to start the paused broker
   "${COMPOSE[@]}" up -d --no-deps --wait app-2 app-3
   local before after
   before="$(metric_sum cursus_events_recovered_total)"
   sleep 60
   after="$(metric_sum cursus_events_recovered_total)"
-  log "Resuming $BROKER (leases recovered in the 60 s after the restart: $((after - before)))"
-  "${COMPOSE[@]}" unpause "$BROKER"
+  log "Resuming ${BROKERS[*]} (leases recovered in the 60 s after the restart: $((after - before)))"
+  brokers unpause
   finish cold-start-outage
   check_outage cold-start-outage "$((after - before))"
 }
@@ -378,7 +462,7 @@ saturation() {
   # The counters live as long as the replicas, across runs: everything relative to this.
   base="$(metric_sum cursus_events_published_total)"
   {
-    echo "saturation: STORAGE=$STORAGE KAFKA_TOPOLOGY=$KAFKA_TOPOLOGY NET_DELAY=${NET_DELAY:-0} PAYLOAD_BYTES=${PAYLOAD_BYTES:-0} threads=${SAT_THREADS:-32}"
+    echo "saturation: STORAGE=$STORAGE brokers=${BROKERS[*]} NET_DELAY=${NET_DELAY:-0} PAYLOAD_BYTES=${PAYLOAD_BYTES:-0} threads=${SAT_THREADS:-32}"
     printf '%-14s %13s %13s %10s\n' "rate/replica" "committed/s" "published/s" "backlog"
   } | tee "$out"
   for rate in ${SAT_RATES:-300 1000 2000 4000}; do
@@ -408,10 +492,12 @@ saturation() {
   finish "saturation${LABEL:+-$LABEL}"
 }
 
+# Each scenario in its own process: bash ignores set -e inside a function called as a condition,
+# so a scenario's failing steps would not stop or fail it.
 all() {
   local failed=() s
-  for s in steady flaky_broker broker_outage instance_crash poison slow_broker hot_aggregates long_outage cold_start_outage; do
-    if ! "$s"; then failed+=("$s"); fi
+  for s in steady flaky-broker broker-outage instance-crash poison slow-broker hot-aggregates long-outage cold-start-outage; do
+    "$0" "$s" || failed+=("$s")
   done
   log "Scenarios failed: ${failed[*]:-none}"
   [ ${#failed[@]} -eq 0 ]
@@ -430,5 +516,5 @@ case "$cmd" in
   hot-aggregates-chaos) hot_aggregates_chaos ;;
   long-outage) long_outage ;;
   cold-start-outage) cold_start_outage ;;
-  *) sed -n '2,22p' "$0" ;;
+  *) sed -n '2,/^set -euo pipefail$/{/^#/p;}' "$0" ;;
 esac

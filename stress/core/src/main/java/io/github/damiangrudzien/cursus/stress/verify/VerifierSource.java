@@ -31,4 +31,13 @@ public interface VerifierSource {
     void wakeup();
 
     void close();
+
+    /** Waits between retries; an interrupt ends the wait and stays set. */
+    static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
 }

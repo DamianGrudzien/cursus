@@ -81,11 +81,11 @@ public class StressResource {
     @PUT
     @Path("/chaos")
     public ChaosSettings.Settings setChaos(ChaosSettings.Settings settings) {
-        try {
-            chaos.set(settings);
-        } catch (IllegalArgumentException e) {
-            throw new WebApplicationException(e.getMessage(), Response.Status.BAD_REQUEST);
+        // Invalid rates are rejected while the body is read (the Settings constructor).
+        if (settings == null) {
+            throw new WebApplicationException("A chaos settings body is required", Response.Status.BAD_REQUEST);
         }
+        chaos.set(settings);
         return chaos.get();
     }
 
@@ -149,7 +149,8 @@ public class StressResource {
 
     /**
      * Wipes all business, outbox and verifier data. Only meant for an idle cluster between runs;
-     * Kafka topics are left as they are (the verifier has already committed past them).
+     * the broker's topics and queues are left as they are (the verifier has already acknowledged
+     * what they hold).
      */
     @POST
     @Path("/reset")
