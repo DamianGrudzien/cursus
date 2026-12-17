@@ -5,9 +5,14 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-  # Plugins and the few versions the root POM pins itself (Quarkus manages the rest)
+  # Plugins and the versions the POMs pin themselves (Quarkus manages the rest). Quarkus itself in
+  # one pull request: the root's quarkus.version and the example's platform BOM move together.
   - package-ecosystem: "maven"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    groups:
+      quarkus:
+        patterns:
+          - 'io.quarkus*'

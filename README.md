@@ -9,8 +9,8 @@ aggregate, from as many application instances as you run.
 - **At-least-once delivery** with retries, exponential backoff and a `DEAD` state that you can
   monitor and requeue.
 - **Per-aggregate ordering** across instances, topics and retries.
-- **Multi-instance safe:** claims use `SELECT … FOR UPDATE SKIP LOCKED` plus leases, so a crashed
-  instance's work is picked up by the others.
+- **Multi-instance safe:** claims lock rows (`SELECT … FOR UPDATE SKIP LOCKED` on JDBC,
+  transactions on MongoDB) and take leases, so a crashed instance's work is picked up by the others.
 - **Storage:** PostgreSQL, MySQL, MariaDB (JDBC) or MongoDB (replica set). **Broker:** Apache
   Kafka, RabbitMQ, or your own publisher.
 - **Quarkus-native:** proper extensions with build-time validation, Micrometer metrics,
@@ -32,12 +32,13 @@ aggregate, from as many application instances as you run.
 10. [Extending Cursus](#extending-cursus)
 11. [Compatibility and versioning](#compatibility-and-versioning)
 12. [Building from source](#building-from-source)
+13. [License](#license)
 
 ## Requirements
 
 - Java 17 or newer
 - Quarkus 3.38 or newer (0.5.0 is built against 3.38.2)
-- One storage: PostgreSQL, MySQL, MariaDB, or a MongoDB replica set
+- One storage: PostgreSQL, MySQL 8.0.13+, MariaDB 10.6+, or a MongoDB 5.0+ replica set (not sharded)
 - One broker: Apache Kafka or RabbitMQ, unless you plug in your own publisher
 
 Tested with PostgreSQL 16, MySQL 8.4, MariaDB 11.4, MongoDB 7.0, Kafka 3.8/3.9 and RabbitMQ 4.1.
@@ -110,7 +111,7 @@ public class OrderService {
     OutboxService outbox;
 
     @Transactional
-    public void createOrder(Order order) {
+    public void createOrder(ShopOrder order) {
         order.persist();
 
         outbox.publish(OutboxEvent.builder()
@@ -135,7 +136,8 @@ can't share it yet.
 
 ```properties
 quarkus.datasource.db-kind=postgresql
-kafka.bootstrap.servers=broker:9092
+# production only: in dev mode and tests, Dev Services start Kafka when this is unset
+%prod.kafka.bootstrap.servers=broker:9092
 
 # let in-flight requests finish before Hibernate ORM shuts down (see below)
 quarkus.shutdown.timeout=PT30S
@@ -150,7 +152,8 @@ key. In dev mode and tests, Quarkus Dev Services provide the database and Kafka.
 `quarkus.datasource."orders"` — the datasource of the business data, since one transaction can't
 span two (non-XA) datasources.
 
-**MySQL / MariaDB:** also set `quarkus.datasource.jdbc.transaction-isolation-level=read-committed`.
+**MySQL / MariaDB:** also set `quarkus.datasource.jdbc.transaction-isolation-level=read-committed`
+(`quarkus.datasource."<name>".jdbc.transaction-isolation-level` for a named datasource).
 At InnoDB's default `REPEATABLE READ`, the outbox claims' locking reads take gap locks that
 deadlock with your transactions' outbox inserts, so some business transactions fail with
 "Deadlock found". Cursus logs a warning at startup when the datasource runs at that level.
@@ -189,7 +192,7 @@ quarkus.mongodb.database=shop
 @Inject MongoClient mongoClient;
 @Inject MongoOutboxService outbox;
 
-public void createOrder(Order order) {
+public void createOrder(ShopOrder order) {
     try (ClientSession session = mongoClient.startSession()) {
         session.withTransaction(() -> {
             orders.insertOne(session, toDocument(order));
@@ -215,6 +218,11 @@ counter, a small document in `<collection>_counters`), and `withTransaction` ret
 once the first has committed — which is what keeps the aggregate's events in commit order. With
 `startTransaction()`/`commitTransaction()`, retry a `TransientTransactionError` yourself.
 
+The outbox lives in the client's `quarkus.mongodb[."name"].database`, or in a database named
+`outbox` without one — a database in the connection string is not used. `<collection>_counters`
+keeps one small document per aggregate, also after its events were cleaned up; delete a counter
+only for an aggregate that has no outbox events left.
+
 With `quarkus.cursus.mongodb.auto-create-collection=false`, create the collection, its
 `<collection>_counters` companion and these indexes yourself before the first publish:
 
@@ -228,7 +236,10 @@ db.createCollection("outbox_events_counters")
 
 A **replica set** is required (a single-node one is fine): standalone `mongod` has no
 multi-document transactions. Everything else — ordering, retries, leases, chains, cleanup,
-metrics, administration and the Dev UI card — works the same as with JDBC.
+metrics, administration and the Dev UI card — works the same as with JDBC, with two differences:
+an outcome recorded after its lease expired is dropped (JDBC also records it when nobody holds
+the event), and aggregates are served by their oldest PENDING `createdAt` rather than their head's
+— they differ only when `createdAt` doesn't follow publish order.
 
 ## RabbitMQ
 
@@ -316,7 +327,7 @@ publishing it (a payload too large for its memory, say) is retried without end i
 
 Every record carries these headers, plus the headers of the `OutboxEvent` — except the control
 headers starting with `_outbox_` (read by Cursus, never sent) and any event header named like one
-of these, which always carry Cursus's own values, so an event header copied from an incoming
+of these or `outbox-aggregate-id` (sent on RabbitMQ), which always carry Cursus's own values, so an event header copied from an incoming
 request can't fake an event id:
 
 | Header | Value |
@@ -397,15 +408,15 @@ environment variable stops the application instead of breaking the job later.
 |---|---|---|
 | `quarkus.cursus.repository.type` | `jdbc` | Storage module to use (`jdbc`, `mongodb`); fixed at build time |
 | `quarkus.cursus.publisher.type` | `kafka` | Publisher module to use (`kafka`, `rabbitmq`); fixed at build time |
-| `quarkus.cursus.enabled` | `true` | Run the processor on this instance |
-| `quarkus.cursus.polling.interval` | `PT5S` | Polling interval when idle (minimum 1 s) |
+| `quarkus.cursus.enabled` | `true` | Run the scheduled jobs on this instance (polling, cleanup, backlog gauges); `publish()` works either way |
+| `quarkus.cursus.polling.interval` | `PT5S` | Polling interval when idle |
 | `quarkus.cursus.polling.batch-size` | `100` | Max events per cycle |
 | `quarkus.cursus.polling.drain-max-duration` | `PT5S` | How long one run may keep starting cycles back to back while there's work; `PT0S` = one cycle per interval |
 | `quarkus.cursus.ordering.max-events-per-aggregate` | `20` | Max consecutive events of one aggregate per claim, sent in sequence |
 | `quarkus.cursus.ordering.dead-blocks-aggregate` | `true` | Whether a `DEAD` event keeps blocking later events of its aggregate |
 | `quarkus.cursus.retry.enabled` | `true` | Retry failed events; `false` sends a failure straight to `DEAD` |
-| `quarkus.cursus.retry.max-attempts` | `10` | Attempts before `DEAD` |
-| `quarkus.cursus.retry.base-delay` | `PT1M` | Backoff: next attempt after `min(base-delay × 2^failures, max-delay)` |
+| `quarkus.cursus.retry.max-attempts` | `10` | Attempts before `DEAD`; lowered, it also applies to events already `FAILED` |
+| `quarkus.cursus.retry.base-delay` | `PT1M` | Backoff: next attempt after `min(base-delay × 2^(failures - 1), max-delay)` |
 | `quarkus.cursus.retry.max-delay` | `PT15M` | Longest wait between two attempts (at least `base-delay`) |
 | `quarkus.cursus.publish.timeout` | `PT10S` | Publish budget of one cycle; must be shorter than the lease |
 | `quarkus.cursus.cleanup.enabled` | `true` | Delete old `PUBLISHED` events |
@@ -421,19 +432,19 @@ environment variable stops the application instead of breaking the job later.
 | `quarkus.cursus.health.max-dead` | — | Readiness DOWN while there are more `DEAD` events than this |
 | `quarkus.cursus.jdbc.datasource` | default datasource | Named datasource holding the outbox table — the one your business writes use; fixed at build time |
 | `quarkus.cursus.jdbc.auto-create-table` | `true` | Create the table at startup; set `false` with Flyway/Liquibase |
-| `quarkus.cursus.jdbc.lease-duration` | `PT30S` | Lease of a claimed event before another instance may reclaim it |
+| `quarkus.cursus.jdbc.lease-duration` | `PT30S` | Lease of a claimed event before another instance may reclaim it; timed on each instance's clock, so keep the clocks in sync (NTP) |
 | `quarkus.cursus.mongodb.client` | default client | Named MongoDB client holding the outbox (in that client's `database`); fixed at build time |
 | `quarkus.cursus.mongodb.collection-name` | `outbox_events` | Collection for outbox events |
 | `quarkus.cursus.mongodb.auto-create-collection` | `true` | Create the collection, its `_counters` collection and the indexes at startup |
 | `quarkus.cursus.mongodb.lease-duration` | `PT30S` | As `jdbc.lease-duration`, for MongoDB |
 | `quarkus.cursus.kafka.producer.bootstrap-servers` | `${kafka.bootstrap.servers:localhost:9092}` | Kafka bootstrap servers (Dev Services work out of the box) |
-| `quarkus.cursus.kafka.producer.acks` | `all` | Producer `acks` |
+| `quarkus.cursus.kafka.producer.acks` | `all` | Producer `acks`; anything but `all` needs `enable-idempotence=false` |
 | `quarkus.cursus.kafka.producer.enable-idempotence` | `true` | Idempotent producer (keeps retries in order) |
 | `quarkus.cursus.kafka.producer.linger` | `PT0.005S` | Producer `linger.ms` |
-| `quarkus.cursus.kafka.producer.retries` | Kafka's default | Producer `retries` |
+| `quarkus.cursus.kafka.producer.retries` | Kafka's default | Producer `retries`; `0` needs `enable-idempotence=false` |
 | `quarkus.cursus.kafka.producer.client-id` | unset | Producer `client.id` |
 | `quarkus.cursus.kafka.producer.close-timeout` | `PT30S` | How long shutdown waits for buffered records |
-| `quarkus.cursus.kafka.producer.properties.*` | — | Any other producer property, e.g. `…properties.security.protocol=SASL_SSL` |
+| `quarkus.cursus.kafka.producer.properties.*` | — | Any other producer property, e.g. `…properties.security.protocol=SASL_SSL`; `max.block.ms` is always `quarkus.cursus.publish.timeout` |
 | `quarkus.cursus.kafka.topic-prefix` | — | Prefix prepended to the event type to form the topic |
 | `quarkus.cursus.kafka.use-aggregate-type-as-topic-prefix` | `false` | Topic = `{aggregateType}.{eventType}` |
 | `quarkus.cursus.kafka.allow-topic-override-header` | `false` | Let an event's `_outbox_topic` header choose its topic — only if event headers never come from untrusted input |
@@ -485,8 +496,9 @@ quarkus.cursus.jdbc.auto-create-table=false
 **Plain SQL**, for a schema owned by a DBA: `db/flyway/postgresql/V1__create_outbox_events.sql` or
 `db/flyway/mysql/V1__create_outbox_events.sql`.
 
-**Auto-create or migrations.** Auto-create (the default) creates the table and its indexes only
-when the table is missing, and never alters an existing one: a later release that changes the
+**Auto-create or migrations.** Auto-create (the default) runs the same `V1` script as Flyway and
+Liquibase when the table is missing, and creates any of the script's indexes that are missing; it
+never alters an existing table or index: a later release that changes the
 schema ships the change as a new migration script (`V2__…`) only. So for production, manage the
 table with Flyway or Liquibase from the start. To switch a table auto-create made: on PostgreSQL
 `V1` runs over it unchanged (every statement is `IF NOT EXISTS`); on MySQL/MariaDB drop its five
@@ -625,7 +637,8 @@ different aggregates in flight at the same time.
 **Your own storage:** implement `OutboxRepository` (and optionally `StaleLockRecoverable`,
 `StaleLockRelease`, `OutboxStatsProvider`, `OutboxAdministration`). The Javadoc of each interface
 describes the contract — above all, that two events of one aggregate may never be claimed at the
-same time.
+same time. Remove the built-in storage module from the classpath: left there, its repository still
+serves whichever of the optional interfaces yours doesn't implement.
 
 **Encrypting payloads at rest:** the table holds every payload for the retention period. Register
 an `OutboxPayloadTransformer` to change what is stored:

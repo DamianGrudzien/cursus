@@ -216,7 +216,8 @@
             "central" server credentials in settings.xml and a GPG key). autoPublish=false leaves
             the validated bundle in the portal for a manual "Publish". A dry run without either:
             mvn -B install -Prelease -Dgpg.skip, or deploy with -DskipPublishing=true, which only
-            writes target/central-publishing/central-bundle.zip.
+            writes the bundle into the first reactor module's target:
+            bom/target/central-publishing/central-bundle.zip.
         -->
         <profile>
             <id>release</id>

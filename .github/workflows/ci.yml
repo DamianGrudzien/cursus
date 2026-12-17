@@ -13,9 +13,9 @@ permissions:
   contents: read
 
 jobs:
-  # The library is compiled for Java 17 (maven.compiler.release) and must work on every Java
-  # version Quarkus supports from there on - the full suite runs on each of them, since only
-  # running on 17 and 21 proves the bytecode and the dependencies actually work there.
+  # The library is compiled for Java 17 (maven.compiler.release) and must work on every newer
+  # Java version Quarkus supports. Compiling for 17 doesn't prove that the bytecode and the
+  # dependencies run on a newer JDK, so the full suite runs on each of them.
   build:
     runs-on: ubuntu-latest
     strategy:

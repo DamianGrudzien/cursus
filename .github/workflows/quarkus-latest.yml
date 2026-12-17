@@ -28,12 +28,13 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
 
-      # The newest final 3.x: Maven metadata's <release> can be a pre-release of the next major
-      # (4.0.0.Beta1 at the time of writing), which the extensions don't claim to support.
+      # The newest final 3.x: Maven metadata's <release> can be a pre-release of the next major,
+      # which the extensions don't claim to support. Read from the platform BOM, which the
+      # example imports and which is published after the core BOM of the same version.
       - name: Find the newest Quarkus 3 release
         id: quarkus
         run: |
-          version=$(curl -fsS https://repo1.maven.org/maven2/io/quarkus/quarkus-bom/maven-metadata.xml \
+          version=$(curl -fsS https://repo1.maven.org/maven2/io/quarkus/platform/quarkus-bom/maven-metadata.xml \
             | grep -oE '<version>3\.[0-9]+\.[0-9]+</version>' | sed -E 's:</?version>::g' | sort -V | tail -1)
           echo "Newest Quarkus: $version"
           echo "version=$version" >> "$GITHUB_OUTPUT"

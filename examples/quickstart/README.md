@@ -11,9 +11,12 @@ POST /orders ──▶ ShopOrder + outbox row ──(Cursus)──▶ Kafka "Ord
 
 ## Run it
 
-Docker is all you need: Dev Services start PostgreSQL and Kafka.
+Docker is all you need: Dev Services start PostgreSQL and Kafka. In a clone of this repository,
+install the library once first, since the example uses its current development version:
 
 ```bash
+mvn install -DskipTests          # in the repository root
+cd examples/quickstart
 mvn quarkus:dev
 ```
 

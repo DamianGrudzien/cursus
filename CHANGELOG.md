@@ -25,15 +25,17 @@ First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
   - Retries with exponential backoff, capped at `retry.max-delay`. After `retry.max-attempts`
     failures (10 by default, about an hour and a half of attempts) an event becomes `DEAD`
     and is reported three ways: an ERROR log with MDC fields, the `cursus.events.dead` counter,
-    and an async CDI `OutboxDeadEvent`.
+    and an async CDI `OutboxDeadEvent`. Due retries get up to half of each claimed batch, more
+    when fewer new events are waiting, so neither retries nor new events can starve the other.
   - Stale-lease recovery after a crash, and release of the instance's own leases on graceful
     shutdown.
-  - Cleanup jobs that delete old `PUBLISHED` events (and, if enabled, old `DEAD` events).
+  - A cleanup job that deletes old `PUBLISHED` events (and, if enabled, old `DEAD` events).
   - Micrometer metrics and `cursus.backlog.*` gauges, named after Micrometer's conventions
     (`cursus.events.dead` with tags `event.type` and `aggregate.type`; in Prometheus
     `cursus_events_dead_total{event_type=…}`).
   - SPIs: `OutboxRepository`, `OutboxEventPublisher`, `OutboxPayloadTransformer` (e.g. payload
-    encryption at rest), `OutboxAdministration` (count, browse and requeue `DEAD` events),
+    encryption at rest), `OutboxAdministration` (count and browse events by status, requeue `DEAD`
+    events),
     `OutboxStatsProvider`, `StaleLockRecoverable`, `StaleLockRelease`.
   - A Dev UI card in dev mode: backlog, `FAILED`/`DEAD` lists, and requeueing a `DEAD` event.
   - With `quarkus-opentelemetry`: `publish()` stores the trace context in the event's headers, each
@@ -41,9 +43,9 @@ First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
   - With `quarkus-smallrye-health`: a "Cursus outbox" readiness check reporting the backlog, DOWN
     only past the optional `health.max-oldest-pending-age` / `health.max-dead` thresholds.
   - Build-time validation of the configuration.
-- `cursus-jdbc`: storage for PostgreSQL, MySQL and MariaDB. On MySQL/MariaDB the datasource must run at `READ COMMITTED`
-  (a warning at startup otherwise: at `REPEATABLE READ` the claims' gap locks deadlock with
-  concurrent outbox inserts).
+- `cursus-jdbc`: storage for PostgreSQL, MySQL and MariaDB. On MySQL/MariaDB the datasource must
+  run at `READ COMMITTED` (a warning at startup otherwise: at `REPEATABLE READ` the claims' gap
+  locks deadlock with concurrent outbox inserts).
   - Claims with `SELECT ... FOR UPDATE SKIP LOCKED` and leases.
   - PostgreSQL has its own claim queries. Their cost follows the batch size, not the backlog,
     and planner statistics can't change their plan, so they stay fast when the statistics are
@@ -71,8 +73,9 @@ First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
   - Reconnects on the next publish, bounded by `publish.timeout`; fails fast while the broker
     blocks the connection.
 - `cursus-bom`: import it once and leave the versions out of the `cursus-*` dependencies.
-- `quarkus.cursus.publisher.type` (build time, default `kafka`) selects the publisher when more
-  than one publisher module is on the classpath.
+- `quarkus.cursus.repository.type` (default `jdbc`) and `quarkus.cursus.publisher.type` (default
+  `kafka`) select the storage and the publisher module at build time; the build fails when the
+  selected module isn't on the classpath.
 - Native image support for the JDBC + Kafka, MongoDB + Kafka and JDBC + RabbitMQ setups, tested
   end to end.
 
