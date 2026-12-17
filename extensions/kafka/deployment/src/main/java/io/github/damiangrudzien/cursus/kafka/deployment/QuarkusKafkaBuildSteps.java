@@ -57,15 +57,17 @@ public class QuarkusKafkaBuildSteps {
         }
         Config config = ConfigProvider.getConfig();
 
+        // A key under properties.* overrides its named counterpart, as in KafkaProducerFactory.
         boolean idempotenceEnabled = config
-                .getOptionalValue("quarkus.cursus.kafka.producer.enable-idempotence", Boolean.class)
+                .getOptionalValue("quarkus.cursus.kafka.producer.properties.enable.idempotence", Boolean.class)
+                .or(() -> config.getOptionalValue("quarkus.cursus.kafka.producer.enable-idempotence", Boolean.class))
                 .orElse(true);
         if (!idempotenceEnabled) {
             int maxInFlight = config.getOptionalValue(
                             "quarkus.cursus.kafka.producer.properties.max.in.flight.requests.per.connection", Integer.class)
                     .orElse(5);
             if (maxInFlight > 1) {
-                log.warnf("quarkus.cursus.kafka.producer.enable-idempotence=false without pinning "
+                log.warnf("Kafka producer idempotence is off without pinning "
                         + "quarkus.cursus.kafka.producer.properties.max.in.flight.requests.per.connection=1: "
                         + "Kafka's default of 5 in-flight requests per connection, combined with retries, "
                         + "can reorder records within a partition on a retry — silently breaking the "

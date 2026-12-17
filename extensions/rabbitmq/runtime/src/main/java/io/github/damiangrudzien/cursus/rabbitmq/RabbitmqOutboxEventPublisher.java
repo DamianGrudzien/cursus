@@ -26,9 +26,14 @@ import java.util.concurrent.TimeoutException;
  * {@link OutboxEventPublisher} for RabbitMQ. Every event is one persistent message on the configured
  * exchange, and an attempt succeeds only once the broker confirmed it.
  * <p>
- * The routing key is, in this order: the {@code _outbox_routing_key} header, with
- * {@code allow-routing-key-override-header}; {@code {aggregateType}.{eventType}}, with
- * {@code use-aggregate-type-as-routing-key-prefix}; {@code routing-key-prefix} + {@code eventType}.
+ * The routing key is, in this order:
+ * <ol>
+ *   <li>the {@code _outbox_routing_key} event header, with
+ *       {@code quarkus.cursus.rabbitmq.allow-routing-key-override-header};</li>
+ *   <li>{@code {aggregateType}.{eventType}}, with
+ *       {@code quarkus.cursus.rabbitmq.use-aggregate-type-as-routing-key-prefix};</li>
+ *   <li>{@code quarkus.cursus.rabbitmq.routing-key-prefix} + {@code eventType}.</li>
+ * </ol>
  * <p>
  * An aggregate's events enter a queue in order, as each waits for the previous one's confirm. They
  * stay in order for a consumer only if all of them go to one queue with a single active consumer
@@ -44,16 +49,16 @@ public class RabbitmqOutboxEventPublisher implements OutboxEventPublisher {
     public static final String HEADER_ROUTING_KEY_OVERRIDE = "_outbox_routing_key";
 
     /** Standard header: the event id, which consumers deduplicate on (also the {@code message-id} property). */
-    public static final String HEADER_EVENT_ID = "outbox-event-id";
+    public static final String HEADER_EVENT_ID = OutboxHeaderNames.EVENT_ID;
 
     /** Standard header: the event type (also the {@code type} property). */
-    public static final String HEADER_EVENT_TYPE = "outbox-event-type";
+    public static final String HEADER_EVENT_TYPE = OutboxHeaderNames.EVENT_TYPE;
 
     /** Standard header: the aggregate type. */
-    public static final String HEADER_AGGREGATE_TYPE = "outbox-aggregate-type";
+    public static final String HEADER_AGGREGATE_TYPE = OutboxHeaderNames.AGGREGATE_TYPE;
 
     /** Standard header: the aggregate id (Kafka uses it as the record key; AMQP has none). */
-    public static final String HEADER_AGGREGATE_ID = "outbox-aggregate-id";
+    public static final String HEADER_AGGREGATE_ID = OutboxHeaderNames.AGGREGATE_ID;
 
     private static final int MAX_ROUTING_KEY_BYTES = 255;
     private static final int PERSISTENT = 2;
@@ -99,6 +104,7 @@ public class RabbitmqOutboxEventPublisher implements OutboxEventPublisher {
             throw new OutboxPublishException("RabbitMQ confirm timed out for event: " + event.getId(), e);
         }
     }
+
     // Package-private for RabbitmqOutboxEventPublisherTest.
     String resolveRoutingKey(OutboxEvent event) {
         String routingKey = routingKey(event);
@@ -129,10 +135,10 @@ public class RabbitmqOutboxEventPublisher implements OutboxEventPublisher {
 
     // Package-private for RabbitmqOutboxEventPublisherTest.
     AMQP.BasicProperties properties(OutboxEvent event) {
-        // Standard headers last, replacing an event header of the same name (see OutboxHeaderNames).
+        // The event's own headers, except control and standard headers (see OutboxHeaderNames).
         Map<String, Object> headers = new HashMap<>();
         event.getHeaders().forEach((key, value) -> {
-            if (!OutboxHeaderNames.isControl(key) && value != null) {
+            if (!OutboxHeaderNames.isReserved(key) && value != null) {
                 headers.put(key, value);
             }
         });

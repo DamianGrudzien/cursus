@@ -10,9 +10,8 @@ import io.quarkus.arc.properties.IfBuildProperty;
 import io.smallrye.common.annotation.Identifier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerRecord;
-import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.jboss.logging.Logger;
 
@@ -20,9 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.Set;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
@@ -50,28 +47,24 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
     public static final String HEADER_TOPIC_OVERRIDE = "_outbox_topic";
 
     /** Standard header: the event type. */
-    public static final String HEADER_EVENT_TYPE = "outbox-event-type";
+    public static final String HEADER_EVENT_TYPE = OutboxHeaderNames.EVENT_TYPE;
 
     /** Standard header: the aggregate type. */
-    public static final String HEADER_AGGREGATE_TYPE = "outbox-aggregate-type";
+    public static final String HEADER_AGGREGATE_TYPE = OutboxHeaderNames.AGGREGATE_TYPE;
 
     /** Standard header: the event id, which consumers deduplicate on. */
-    public static final String HEADER_EVENT_ID = "outbox-event-id";
+    public static final String HEADER_EVENT_ID = OutboxHeaderNames.EVENT_ID;
 
-    // An event header of the same name is dropped (see OutboxHeaderNames): Kafka allows repeated
-    // keys, and a consumer reading the last one would get the event's value.
-    private static final Set<String> STANDARD_HEADERS = Set.of(HEADER_EVENT_ID, HEADER_EVENT_TYPE, HEADER_AGGREGATE_TYPE);
-
-    // Kafka's legal topic names (its own check is an internal class).
+    // Kafka's legal topic names (its own check is an internal class); "." and ".." are rejected apart.
     private static final Pattern VALID_TOPIC_NAME = Pattern.compile("[a-zA-Z0-9._-]{1,249}");
 
-    private final KafkaProducer<String, String> producer;
+    private final Producer<String, String> producer;
     private final OutboxKafkaConfig config;
     private final Duration publishTimeout;
 
     // Package-private: the bean's dependencies are not API (CDI needs no public constructor).
     @Inject
-    KafkaOutboxEventPublisher(@Identifier(KafkaProducerFactory.PRODUCER) KafkaProducer<String, String> producer,
+    KafkaOutboxEventPublisher(@Identifier(KafkaProducerFactory.PRODUCER) Producer<String, String> producer,
                               OutboxKafkaConfig config,
                               OutboxConfig outboxConfig) {
         this.producer = producer;
@@ -81,18 +74,15 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
 
     @Override
     public void publish(OutboxEvent event) {
-        ProducerRecord<String, String> record = toProducerRecord(event);
-
         try {
-            Future<RecordMetadata> future = producer.send(record);
-            RecordMetadata metadata = future.get(publishTimeout.toNanos(), TimeUnit.NANOSECONDS);
-            log.debugf("Kafka ack: topic=%s, partition=%s, offset=%s",
-                    metadata.topic(), metadata.partition(), metadata.offset());
+            publishAsync(event).get(publishTimeout.toNanos(), TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new OutboxPublishException("Kafka send interrupted for event: " + event.getId(), e);
         } catch (ExecutionException e) {
-            throw new OutboxPublishException("Kafka send failed for event: " + event.getId(), e.getCause());
+            throw e.getCause() instanceof OutboxPublishException publish
+                    ? publish
+                    : new OutboxPublishException("Kafka send failed for event: " + event.getId(), e.getCause());
         } catch (TimeoutException e) {
             throw new OutboxPublishException("Kafka send timed out for event: " + event.getId(), e);
         }
@@ -100,23 +90,25 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
 
     @Override
     public CompletableFuture<Void> publishAsync(OutboxEvent event) {
-        ProducerRecord<String, String> record = toProducerRecord(event);
-
         CompletableFuture<Void> completableFuture = new CompletableFuture<>();
         try {
+            ProducerRecord<String, String> record = toProducerRecord(event);
             producer.send(record, (metadata, exception) -> {
                 if (exception == null) {
+                    log.debugf("Kafka ack: topic=%s, partition=%s, offset=%s",
+                            metadata.topic(), metadata.partition(), metadata.offset());
                     completableFuture.complete(null);
                 } else {
                     completableFuture.completeExceptionally(exception);
                 }
             });
-        } catch (org.apache.kafka.common.errors.InterruptException e) {
-            // KafkaProducer doesn't restore the interrupt flag itself.
-            Thread.currentThread().interrupt();
-            throw new OutboxPublishException("Kafka send interrupted for event: " + event.getId(), e);
-        } catch (Exception e) {
-            throw new OutboxPublishException("Kafka send exception for event: " + event.getId(), e);
+        } catch (OutboxPublishException e) {
+            return CompletableFuture.failedFuture(e);
+        } catch (RuntimeException e) {
+            // Thrown by send() before the record is buffered: a closed producer, a serializer, an
+            // interrupt (Kafka's InterruptException sets the thread's flag again itself).
+            return CompletableFuture.failedFuture(
+                    new OutboxPublishException("Kafka send failed for event: " + event.getId(), e));
         }
         return completableFuture;
     }
@@ -134,6 +126,7 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
                 topic, key, event.getId());
         return record;
     }
+
     // Package-private for KafkaOutboxEventPublisherTest.
     String resolveTopic(OutboxEvent event) {
         if (config.allowTopicOverrideHeader()) {
@@ -159,7 +152,7 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
     // Package-private for KafkaOutboxEventPublisherTest. Checks every resolved name, because the
     // prefix and the event and aggregate types are application strings too.
     void validateTopicName(String topic, OutboxEvent event) {
-        if (topic == null || !VALID_TOPIC_NAME.matcher(topic).matches()) {
+        if (topic == null || !VALID_TOPIC_NAME.matcher(topic).matches() || topic.equals(".") || topic.equals("..")) {
             throw new OutboxPublishException(
                     "Resolved Kafka topic name is invalid for event " + event.getId() + ": [" + topic + "]");
         }
@@ -175,9 +168,10 @@ public class KafkaOutboxEventPublisher implements OutboxEventPublisher {
             addHeader(headers, HEADER_AGGREGATE_TYPE, event.getAggregateType());
         }
 
-        // The event's own headers, except control headers and the standard names above.
+        // The event's own headers, except control and standard headers. Kafka allows repeated
+        // keys, and a consumer reading the last one would otherwise get the event's value.
         event.getHeaders().forEach((k, v) -> {
-            if (!OutboxHeaderNames.isControl(k) && !STANDARD_HEADERS.contains(k)) {
+            if (!OutboxHeaderNames.isReserved(k)) {
                 addHeader(headers, k, v);
             }
         });

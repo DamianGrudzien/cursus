@@ -25,8 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * written outside of it (e.g. on a fresh auto-commit connection) — that would commit the event
  * while the business write it belongs to is lost.
  * <p>
- * Agroal guarantees this today ({@code getConnection()} fails fast once the transaction is rolled
- * back, and a rollback closes every wrapper enlisted in it); the test pins that behaviour, since
+ * Agroal provides this ({@code getConnection()} fails fast once the transaction is rolled back, and
+ * a rollback closes every wrapper enlisted in it); the test pins that behaviour, since
  * {@code JdbcOutboxRepository.save()} depends on it.
  */
 @QuarkusTest

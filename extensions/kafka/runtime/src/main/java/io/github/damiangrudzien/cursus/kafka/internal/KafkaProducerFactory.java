@@ -4,6 +4,7 @@ import io.github.damiangrudzien.cursus.core.config.OutboxConfig;
 import io.github.damiangrudzien.cursus.kafka.KafkaOutboxEventPublisher;
 import io.github.damiangrudzien.cursus.kafka.OutboxKafkaConfig;
 import io.quarkus.arc.properties.IfBuildProperty;
+import io.quarkus.runtime.Startup;
 import io.smallrye.common.annotation.Identifier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Disposes;
@@ -41,9 +42,11 @@ public class KafkaProducerFactory {
 
     /**
      * Qualified: an unqualified {@code KafkaProducer<String, String>} bean would clash with an
-     * application's own, or be injected in its place.
+     * application's own, or be injected in its place. Created at startup, so that a configuration
+     * Kafka rejects stops the application instead of failing every publish.
      */
     @Produces
+    @Startup
     @Singleton
     @Identifier(PRODUCER)
     public KafkaProducer<String, String> kafkaProducer() {

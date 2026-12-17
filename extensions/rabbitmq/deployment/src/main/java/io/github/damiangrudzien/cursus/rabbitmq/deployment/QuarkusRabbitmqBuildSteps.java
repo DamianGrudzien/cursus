@@ -46,11 +46,14 @@ public class QuarkusRabbitmqBuildSteps {
 
     /**
      * The client builds SecureRandom-backed state in static initializers, which must not be baked
-     * into a native image.
+     * into a native image. Only when RabbitMQ is selected, like its beans.
      */
     @BuildStep
-    public RuntimeInitializedPackageBuildItem nativeRuntimeInit() {
-        return new RuntimeInitializedPackageBuildItem("com.rabbitmq.client");
+    public void nativeRuntimeInit(OutboxBuildTimeConfig buildTimeConfig,
+                                  BuildProducer<RuntimeInitializedPackageBuildItem> runtimeInit) {
+        if (RABBITMQ.equals(buildTimeConfig.publisher().type())) {
+            runtimeInit.produce(new RuntimeInitializedPackageBuildItem("com.rabbitmq.client"));
+        }
     }
 
     /**

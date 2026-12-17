@@ -51,7 +51,8 @@ public interface OutboxKafkaConfig {
 
         /**
          * Producer {@code acks}: how many replicas must have a record before it counts as
-         * published. Anything below {@code all} can lose an event when a partition leader fails.
+         * published. Anything below {@code all} can lose an event when a partition leader fails,
+         * and needs {@code quarkus.cursus.kafka.producer.enable-idempotence=false}.
          */
         @WithDefault("all")
         String acks();
@@ -59,6 +60,7 @@ public interface OutboxKafkaConfig {
         /**
          * Producer {@code retries}. Unset keeps Kafka's default, retrying until
          * {@code delivery.timeout.ms}, which rides out a brief broker hiccup instead of failing the event.
+         * {@code 0} needs {@code quarkus.cursus.kafka.producer.enable-idempotence=false}.
          */
         Optional<Integer> retries();
 
@@ -72,7 +74,8 @@ public interface OutboxKafkaConfig {
         /**
          * Producer {@code enable.idempotence}: retries can't duplicate or reorder records within a
          * partition. Turning it off also needs
-         * {@code properties.max.in.flight.requests.per.connection=1} to keep an aggregate's order.
+         * {@code quarkus.cursus.kafka.producer.properties.max.in.flight.requests.per.connection=1} to
+         * keep an aggregate's order.
          */
         @WithDefault("true")
         boolean enableIdempotence();
@@ -90,7 +93,8 @@ public interface OutboxKafkaConfig {
 
         /**
          * Additional producer properties, e.g. {@code security.protocol}. They override the named
-         * ones above.
+         * ones above. {@code max.block.ms} is always {@code quarkus.cursus.publish.timeout}: it bounds
+         * how long a send blocks the polling thread.
          * <pre>
          * quarkus.cursus.kafka.producer.properties.security.protocol=SASL_SSL
          * quarkus.cursus.kafka.producer.properties.sasl.jaas.config=...

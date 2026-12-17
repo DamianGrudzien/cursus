@@ -36,7 +36,7 @@ public interface OutboxRabbitmqConfig {
 
     /**
      * Whether the publisher declares the exchange, durable. Turn it off when the topology is managed
-     * elsewhere, or for the default exchange ({@code ""}), which can't be declared.
+     * elsewhere.
      */
     @WithDefault("true")
     boolean declareExchange();

@@ -87,8 +87,8 @@ class EndToEndOutboxKafkaIT {
      * one aggregate, spread over three event types and so three topics — where Kafka's own
      * per-partition ordering can't help. First deliveries must still follow the aggregate's
      * order, which only holds because a chain's next event is sent after the previous one was
-     * acknowledged: each record's broker-assigned CreateTime (set by the producer at send time)
-     * must not go backwards along the sequence.
+     * acknowledged: each record's CreateTime (set by the producer at send time) must not go
+     * backwards along the sequence.
      */
     @Test
     void givenManyEventsOfOneAggregateAcrossTopics_whenPublishedInChains_thenAllArriveInAggregateOrder() throws Exception {

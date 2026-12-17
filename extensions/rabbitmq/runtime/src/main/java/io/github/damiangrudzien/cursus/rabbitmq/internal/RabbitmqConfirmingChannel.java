@@ -14,6 +14,7 @@ import io.github.damiangrudzien.cursus.core.config.OutboxConfig;
 import io.github.damiangrudzien.cursus.core.spi.OutboxPublishException;
 import io.github.damiangrudzien.cursus.rabbitmq.OutboxRabbitmqConfig;
 import io.quarkus.arc.properties.IfBuildProperty;
+import io.quarkus.runtime.Startup;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -43,8 +44,11 @@ import java.util.concurrent.TimeoutException;
  * thread on a frozen broker until the heartbeat declares it dead. While the broker blocks the
  * connection (a memory or disk alarm), a publish fails at once. Publishing is serialized on one
  * lock, as a channel is not thread-safe.
+ * <p>
+ * Created at startup, so that an invalid URI stops the application; the connection stays lazy.
  */
 @ApplicationScoped
+@Startup
 @IfBuildProperty(name = "quarkus.cursus.publisher.type", stringValue = "rabbitmq")
 public class RabbitmqConfirmingChannel {
 
@@ -54,14 +58,18 @@ public class RabbitmqConfirmingChannel {
     private final ConnectionFactory factory;
     private final Object lock = new Object();
 
-    // Outstanding publishes by delivery tag (confirms refer to tags, "multiple" to all up to one)
-    // and by message id (a return carries only the message's properties).
-    private final ConcurrentNavigableMap<Long, Pending> byTag = new ConcurrentSkipListMap<>();
-    private final Map<String, Pending> byMessageId = new ConcurrentHashMap<>();
-
-    private Connection connection;
+    private volatile Connection connection;
     private Channel channel;
+    private Outstanding outstanding;
     private volatile String blockedReason;
+
+    // One channel's outstanding publishes, by delivery tag (confirms refer to tags, "multiple" to
+    // all up to one) and by message id (a return carries only the message's properties). Per
+    // channel: tags restart at 1 on a new one, while the old one's listeners may still be running.
+    private static final class Outstanding {
+        final ConcurrentNavigableMap<Long, Pending> byTag = new ConcurrentSkipListMap<>();
+        final Map<String, Pending> byMessageId = new ConcurrentHashMap<>();
+    }
 
     private static final class Pending {
         final String messageId;
@@ -92,15 +100,6 @@ public class RabbitmqConfirmingChannel {
             throw new IllegalStateException("quarkus.cursus.rabbitmq.uri is not a valid AMQP URI ("
                     + e.getClass().getSimpleName() + "); expected amqp[s]://user:password@host:port/vhost");
         }
-        if (config.uri().startsWith("amqps:")) {
-            // setUri's amqps default trusts every certificate.
-            try {
-                factory.useSslProtocol(SSLContext.getDefault());
-            } catch (Exception e) {
-                throw new IllegalStateException("Cannot set up TLS for quarkus.cursus.rabbitmq.uri", e);
-            }
-            factory.enableHostnameVerification();
-        }
         int timeoutMillis = (int) Math.min(Integer.MAX_VALUE, publishTimeout.toMillis());
         factory.setConnectionTimeout(timeoutMillis);
         factory.setHandshakeTimeout(timeoutMillis);
@@ -110,6 +109,15 @@ public class RabbitmqConfirmingChannel {
         // Per frame, and a message has at least three.
         nio.setWriteEnqueuingTimeoutInMs(Math.max(100, timeoutMillis / 3));
         factory.setNioParams(nio);
+        // The JVM's trust store and hostname verification. After setNioParams, which would drop
+        // the latter; isSSL() rather than the URI's text, as the scheme is case-insensitive.
+        if (factory.isSSL()) {
+            try {
+                factory.useSslProtocol(SSLContext.getDefault());
+            } catch (Exception e) {
+                throw new IllegalStateException("Cannot set up TLS for quarkus.cursus.rabbitmq.uri", e);
+            }
+        }
         factory.setAutomaticRecoveryEnabled(false);
         factory.setTopologyRecoveryEnabled(false);
         factory.setExceptionHandler(new ForgivingExceptionHandler() {
@@ -137,15 +145,16 @@ public class RabbitmqConfirmingChannel {
         }
         synchronized (lock) {
             Channel ch = openChannel();
+            Outstanding out = outstanding;
             long tag = ch.getNextPublishSeqNo();
             Pending pending = new Pending(messageId);
-            byTag.put(tag, pending);
-            byMessageId.put(messageId, pending);
+            out.byTag.put(tag, pending);
+            out.byMessageId.put(messageId, pending);
             try {
                 ch.basicPublish(exchange, routingKey, mandatory, properties, body);
             } catch (IOException | AlreadyClosedException e) {
-                byTag.remove(tag);
-                byMessageId.remove(messageId, pending);
+                out.byTag.remove(tag);
+                out.byMessageId.remove(messageId, pending);
                 // A write that gave up may have queued part of the frames, so the connection can't
                 // be trusted any more. The next publish reconnects.
                 abort();
@@ -159,49 +168,79 @@ public class RabbitmqConfirmingChannel {
         if (channel != null && channel.isOpen()) {
             return channel;
         }
+        Channel ch = null;
         try {
             if (connection == null || !connection.isOpen()) {
-                // A connection that closed while blocked never gets its "unblocked".
                 blockedReason = null;
-                connection = factory.newConnection(config.connectionName());
-                connection.addBlockedListener(reason -> {
-                    log.warnf("RabbitMQ blocked the outbox publisher's connection: %s", reason);
-                    blockedReason = reason;
+                Connection c = factory.newConnection(config.connectionName());
+                connection = c;
+                // Only the current connection's events count: an aborted one may still report.
+                c.addBlockedListener(reason -> {
+                    if (connection == c) {
+                        log.warnf("RabbitMQ blocked the outbox publisher's connection: %s", reason);
+                        blockedReason = reason;
+                    }
                 }, () -> {
-                    log.info("RabbitMQ unblocked the outbox publisher's connection");
-                    blockedReason = null;
+                    if (connection == c) {
+                        log.info("RabbitMQ unblocked the outbox publisher's connection");
+                        blockedReason = null;
+                    }
+                });
+                // A connection that closes while blocked never gets its "unblocked".
+                c.addShutdownListener(cause -> {
+                    if (connection == c) {
+                        blockedReason = null;
+                    }
                 });
             }
-            Channel ch = connection.createChannel();
+            Outstanding out = new Outstanding();
+            ch = connection.createChannel();
             ch.confirmSelect();
-            ch.addConfirmListener((tag, multiple) -> confirmed(tag, multiple, null),
-                    (tag, multiple) -> confirmed(tag, multiple, "nacked by the broker"));
-            ch.addReturnListener(this::returned);
-            ch.addShutdownListener(this::closed);
-            if (config.declareExchange() && !config.exchange().isEmpty()) {
+            ch.addConfirmListener((tag, multiple) -> confirmed(out, tag, multiple, null),
+                    (tag, multiple) -> confirmed(out, tag, multiple, "nacked by the broker"));
+            ch.addReturnListener(message -> returned(out, message));
+            ch.addShutdownListener(cause -> closed(out, cause));
+            if (config.declareExchange()) {
                 ch.exchangeDeclare(config.exchange(), BuiltinExchangeType.valueOf(config.exchangeType().name()), true);
             }
             channel = ch;
+            outstanding = out;
             return ch;
         } catch (IOException | TimeoutException | ShutdownSignalException e) {
-            throw new OutboxPublishException("Cannot open a RabbitMQ channel at " + safeUri() + ": " + e.getMessage(), e);
+            if (ch != null) {
+                try {
+                    ch.abort();
+                } catch (IOException | RuntimeException ignored) {
+                    // closing a channel that failed to open; the error below is what matters
+                }
+            }
+            throw new OutboxPublishException("Cannot open a RabbitMQ channel at " + safeUri() + ": " + reason(e), e);
         }
     }
 
-    private void confirmed(long tag, boolean multiple, String nack) {
+    // An IOException wrapping the broker's close signal has no message of its own.
+    private static String reason(Exception e) {
+        if (e.getMessage() != null) {
+            return e.getMessage();
+        }
+        Throwable cause = e.getCause();
+        return cause != null && cause.getMessage() != null ? cause.getMessage() : e.toString();
+    }
+
+    private static void confirmed(Outstanding out, long tag, boolean multiple, String nack) {
         List<Pending> done = new ArrayList<>();
         if (multiple) {
-            ConcurrentNavigableMap<Long, Pending> upTo = byTag.headMap(tag, true);
+            ConcurrentNavigableMap<Long, Pending> upTo = out.byTag.headMap(tag, true);
             done.addAll(upTo.values());
             upTo.clear();
         } else {
-            Pending pending = byTag.remove(tag);
+            Pending pending = out.byTag.remove(tag);
             if (pending != null) {
                 done.add(pending);
             }
         }
         for (Pending pending : done) {
-            byMessageId.remove(pending.messageId, pending);
+            out.byMessageId.remove(pending.messageId, pending);
             if (nack != null) {
                 pending.future.completeExceptionally(new OutboxPublishException(
                         "RabbitMQ " + nack + " for event " + pending.messageId));
@@ -214,23 +253,20 @@ public class RabbitmqConfirmingChannel {
         }
     }
 
-    private void returned(Return message) {
+    private static void returned(Outstanding out, Return message) {
         String messageId = message.getProperties() != null ? message.getProperties().getMessageId() : null;
-        Pending pending = messageId != null ? byMessageId.get(messageId) : null;
+        Pending pending = messageId != null ? out.byMessageId.get(messageId) : null;
         if (pending != null) {
             pending.returned = message.getReplyCode() + " " + message.getReplyText() + " (exchange '"
                     + message.getExchange() + "', routing key '" + message.getRoutingKey() + "')";
         }
     }
 
-    private void closed(ShutdownSignalException cause) {
-        if (cause.isHardError()) {
-            blockedReason = null; // the connection is gone, and its block with it
-        }
-        List<Pending> lost = new ArrayList<>(byTag.values());
-        byTag.clear();
+    private static void closed(Outstanding out, ShutdownSignalException cause) {
+        List<Pending> lost = new ArrayList<>(out.byTag.values());
+        out.byTag.clear();
         for (Pending pending : lost) {
-            byMessageId.remove(pending.messageId, pending);
+            out.byMessageId.remove(pending.messageId, pending);
             pending.future.completeExceptionally(new OutboxPublishException(
                     "RabbitMQ channel closed before event " + pending.messageId + " was confirmed: "
                             + cause.getMessage(), cause));
@@ -251,8 +287,8 @@ public class RabbitmqConfirmingChannel {
     }
 
     // The URI without its user info, for messages.
-    private String safeUri() {
-        return factory.getHost() + ":" + factory.getPort() + factory.getVirtualHost();
+    String safeUri() {
+        return factory.getHost() + ":" + factory.getPort() + " vhost '" + factory.getVirtualHost() + "'";
     }
 
     @PreDestroy
@@ -260,7 +296,8 @@ public class RabbitmqConfirmingChannel {
         synchronized (lock) {
             Duration timeout = config.closeTimeout();
             try {
-                if (channel != null && channel.isOpen()) {
+                // waitForConfirms(0) would wait without limit.
+                if (channel != null && channel.isOpen() && timeout.toMillis() > 0) {
                     channel.waitForConfirms(timeout.toMillis());
                 }
             } catch (InterruptedException e) {

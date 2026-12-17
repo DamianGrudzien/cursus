@@ -17,9 +17,9 @@
     <description>Build-time part of the cursus-kafka extension.</description>
 
     <!--
-        cursus-kafka depends on cursus-core, which is now its own extension too
-        (cursus-core-deployment) — that pulls in arc/scheduler/micrometer/jackson/etc.
-        deployment artifacts transitively, so only the Kafka-specific ones need listing here.
+        cursus-kafka depends on cursus-core, an extension too (cursus-core-deployment), which pulls
+        in the arc/scheduler/micrometer/jackson deployment artifacts, so only the Kafka-specific ones
+        are listed here.
     -->
     <dependencies>
         <dependency>
@@ -44,10 +44,24 @@
             <groupId>io.quarkus</groupId>
             <artifactId>quarkus-devservices-deployment</artifactId>
         </dependency>
+        <dependency>
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-junit5-internal</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
         <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <systemPropertyVariables>
+                        <java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
             <plugin>
                 <artifactId>maven-compiler-plugin</artifactId>
                 <configuration>
