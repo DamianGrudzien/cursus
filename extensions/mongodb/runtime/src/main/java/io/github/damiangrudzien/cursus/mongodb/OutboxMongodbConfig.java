@@ -16,7 +16,9 @@ public interface OutboxMongodbConfig {
 
     /**
      * Whether the collections and indexes are created at startup. If not, create both collections
-     * before the first publish: created implicitly, they make concurrent transactions conflict.
+     * and the indexes listed in the README before the first publish: created implicitly, the
+     * collections make concurrent transactions conflict, and without the indexes every claim scans
+     * the collection.
      */
     @WithDefault("true")
     boolean autoCreateCollection();

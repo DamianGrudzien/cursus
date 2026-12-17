@@ -3,6 +3,9 @@ package io.github.damiangrudzien.cursus.mongodb;
 import com.mongodb.MongoException;
 import com.mongodb.client.ClientSession;
 import com.mongodb.client.MongoClient;
+import com.mongodb.client.MongoCollection;
+import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.Updates;
 import io.github.damiangrudzien.cursus.core.config.OutboxConfig;
 import io.github.damiangrudzien.cursus.core.model.OutboxEvent;
 import io.github.damiangrudzien.cursus.core.model.OutboxEventStatus;
@@ -17,6 +20,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -24,6 +28,11 @@ import java.util.Date;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 @QuarkusTest
 @QuarkusTestResource(QuarkusTestResMongo.class)
@@ -55,8 +64,12 @@ class MongoOutboxRepositoryTestIT {
 
     @AfterEach
     void afterEach() {
-        mongoClient.getDatabase(databaseName).getCollection(mongoConfig.collectionName()).drop();
+        events().drop();
         mongoClient.getDatabase(databaseName).getCollection(mongoConfig.collectionName() + "_counters").drop();
+    }
+
+    private MongoCollection<Document> events() {
+        return mongoClient.getDatabase(databaseName).getCollection(mongoConfig.collectionName());
     }
 
     private OutboxEvent pendingEvent(String aggregateId) {
@@ -126,21 +139,31 @@ class MongoOutboxRepositoryTestIT {
         Assertions.assertEquals(second.getId(), claimedAgain.get(0).getId());
     }
 
+    /** Two instances claiming the same event at the same moment: exactly one of them gets it. */
     @Test
-    void givenTwoRepositoryInstancesRacingToClaimTheSameAggregate_thenOnlyOneSucceeds() {
+    void givenTwoInstances_whenBothClaimTheSameEventAtOnce_thenOnlyOneGetsIt() throws Exception {
         MongoOutboxRepository repoA = new MongoOutboxRepository(mongoClient, config, mongoConfig, databaseName);
         MongoOutboxRepository repoB = new MongoOutboxRepository(mongoClient, config, mongoConfig, databaseName);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 20; round++) {
+                save(pendingEvent(UUID.randomUUID().toString()));
+                CyclicBarrier start = new CyclicBarrier(2);
+                Future<List<OutboxEvent>> claimA = pool.submit(() -> {
+                    start.await();
+                    return repoA.findPendingEvents(10);
+                });
+                Future<List<OutboxEvent>> claimB = pool.submit(() -> {
+                    start.await();
+                    return repoB.findPendingEvents(10);
+                });
 
-        String aggregateId = UUID.randomUUID().toString();
-        save(pendingEvent(aggregateId));
-
-        CompletableFuture<List<OutboxEvent>> claimA = CompletableFuture.supplyAsync(() -> repoA.findPendingEvents(10));
-        CompletableFuture<List<OutboxEvent>> claimB = CompletableFuture.supplyAsync(() -> repoB.findPendingEvents(10));
-        List<OutboxEvent> resultA = claimA.join();
-        List<OutboxEvent> resultB = claimB.join();
-
-        int totalClaimed = resultA.size() + resultB.size();
-        Assertions.assertEquals(1, totalClaimed, "exactly one of the two racing claims should have won");
+                int totalClaimed = claimA.get(30, TimeUnit.SECONDS).size() + claimB.get(30, TimeUnit.SECONDS).size();
+                Assertions.assertEquals(1, totalClaimed, "round " + round + ": exactly one claim may win");
+            }
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test
@@ -186,10 +209,8 @@ class MongoOutboxRepositoryTestIT {
         repository.findPendingEvents(10); // claims it, sets a lease ~30s in the future
 
         // Directly expire the lease in the DB to simulate time passing / a crash.
-        mongoClient.getDatabase(databaseName).getCollection(mongoConfig.collectionName())
-                .updateMany(com.mongodb.client.model.Filters.eq("status", "PROCESSING"),
-                        com.mongodb.client.model.Updates.set("lockedUntil",
-                                java.util.Date.from(Instant.now().minusSeconds(60))));
+        events().updateMany(Filters.eq("status", "PROCESSING"),
+                Updates.set("lockedUntil", Date.from(Instant.now().minusSeconds(60))));
 
         long recovered = repository.recoverStaleLocks();
 
@@ -220,10 +241,8 @@ class MongoOutboxRepositoryTestIT {
             repository.update(toPublish);
         }
         // Force publishedAt into the past so every row is eligible for cleanup.
-        mongoClient.getDatabase(databaseName).getCollection(mongoConfig.collectionName())
-                .updateMany(com.mongodb.client.model.Filters.eq("status", "PUBLISHED"),
-                        com.mongodb.client.model.Updates.set("publishedAt",
-                                java.util.Date.from(Instant.now().minusSeconds(3600 * 24 * 30))));
+        events().updateMany(Filters.eq("status", "PUBLISHED"),
+                Updates.set("publishedAt", Date.from(Instant.now().minusSeconds(3600 * 24 * 30))));
 
         int firstBatch = repository.deletePublishedOlderThan(Duration.ofDays(7), 3);
         int secondBatch = repository.deletePublishedOlderThan(Duration.ofDays(7), 3);
@@ -329,7 +348,7 @@ class MongoOutboxRepositoryTestIT {
             Thread.sleep(300); // let the second transaction hit the conflict and retry a few times
             Assertions.assertFalse(second.isDone(), "the second transaction must wait for the first");
             s1.commitTransaction();
-            second.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            second.get(30, TimeUnit.SECONDS);
         }
 
         List<OutboxEvent> claimed = repository.findPendingEvents(10, 5);
@@ -397,7 +416,7 @@ class MongoOutboxRepositoryTestIT {
                         .append("retryCount", 0).append("seq", 2L).append("createdAt", Date.from(old.plusSeconds(1))));
             }
         }
-        mongoClient.getDatabase(databaseName).getCollection(mongoConfig.collectionName()).insertMany(blocking);
+        events().insertMany(blocking);
         OutboxEvent free = pendingEvent(UUID.randomUUID().toString(), Instant.now());
         save(free);
 
@@ -433,12 +452,149 @@ class MongoOutboxRepositoryTestIT {
         Assertions.assertEquals(cold, claimed.subList(1, 4));
     }
 
+    /**
+     * Aggregates whose events share one createdAt, the first 200 of them blocked: the walk crosses
+     * chunk boundaries inside that tie, and serves every free aggregate once, in _id order.
+     */
+    @Test
+    void givenManyAggregatesWithTheSameCreatedAt_whenClaimingRepeatedly_thenEachFreeOneIsServedOnceInIdOrder() {
+        Instant sameInstant = Instant.now().minus(Duration.ofMinutes(5));
+        List<String> free = new ArrayList<>();
+        for (int i = 0; i < 300; i++) {
+            String aggregateId = "agg-" + i;
+            if (i < 200) {
+                insertRaw("f-" + i, aggregateId, OutboxEventStatus.FAILED, 1, sameInstant, Instant.now().plus(Duration.ofHours(1)));
+            }
+            insertRaw(String.format("e-%03d", i), aggregateId, OutboxEventStatus.PENDING, 2, sameInstant, null);
+            if (i >= 200) {
+                free.add(String.format("e-%03d", i));
+            }
+        }
+
+        List<String> served = new ArrayList<>();
+        List<OutboxEvent> claimed;
+        while (!(claimed = repository.findPendingEvents(4, 1)).isEmpty()) {
+            served.addAll(ids(claimed));
+            for (OutboxEvent event : claimed) {
+                event.markPublished();
+                repository.update(event);
+            }
+        }
+
+        Assertions.assertEquals(free, served);
+    }
+
+    // An event written straight to the collection, in a state publish() can't create.
+    private void insertRaw(String id, String aggregateId, OutboxEventStatus status, long seq, Instant createdAt,
+                           Instant nextRetryAt) {
+        boolean leased = status == OutboxEventStatus.PROCESSING;
+        events().insertOne(new Document("_id", id).append("eventType", "OrderCreated").append("aggregateType", "Order")
+                .append("aggregateId", aggregateId).append("payload", "{}").append("headers", new Document())
+                .append("status", status.name()).append("retryCount", status == OutboxEventStatus.PENDING ? 0 : 1)
+                .append("lastError", null).append("createdAt", Date.from(createdAt)).append("publishedAt", null)
+                .append("nextRetryAt", nextRetryAt == null ? null : Date.from(nextRetryAt)).append("seq", seq)
+                .append("lockedBy", leased ? "another-instance" : null)
+                .append("lockedUntil", leased ? Date.from(Instant.now().plus(Duration.ofMinutes(1))) : null));
+    }
+
+    private static Instant dueNow() {
+        return Instant.now().minusSeconds(1);
+    }
+
+    // -------------------------------------------------------------------------
+    // Retries, ordering.dead-blocks-aggregate, leases, cleanup
+    // -------------------------------------------------------------------------
+
+    /** A due retry waits while another event of its aggregate is in flight. */
+    @Test
+    void givenAFailedEventWhoseAggregateHasAnEventInFlight_whenClaimingFailed_thenItIsSkipped() {
+        Instant base = Instant.now().minus(Duration.ofMinutes(1));
+        insertRaw("held-failed", "held", OutboxEventStatus.FAILED, 2, base, dueNow());
+        insertRaw("held-processing", "held", OutboxEventStatus.PROCESSING, 1, base, null);
+        insertRaw("free-failed", "free", OutboxEventStatus.FAILED, 1, base.plusSeconds(1), dueNow());
+
+        Assertions.assertEquals(List.of("free-failed"), ids(repository.findFailedEvents(10, 5)));
+    }
+
+    /** With dead-blocks-aggregate on, a DEAD event holds back both the PENDING and the FAILED events behind it. */
+    @Test
+    void givenDeadBlocksAggregate_whenClaiming_thenEventsBehindADeadOneWait() {
+        Instant base = Instant.now().minus(Duration.ofMinutes(1));
+        insertRaw("a-dead", "agg-a", OutboxEventStatus.DEAD, 1, base, null);
+        insertRaw("a-pending", "agg-a", OutboxEventStatus.PENDING, 2, base.plusSeconds(1), null);
+        insertRaw("b-dead", "agg-b", OutboxEventStatus.DEAD, 1, base, null);
+        insertRaw("b-failed", "agg-b", OutboxEventStatus.FAILED, 2, base.plusSeconds(1), dueNow());
+
+        Assertions.assertTrue(repository.findPendingEvents(10, 5).isEmpty());
+        Assertions.assertTrue(repository.findFailedEvents(10, 5).isEmpty());
+    }
+
+    /** With dead-blocks-aggregate off, a DEAD event holds nothing back. */
+    @Test
+    void givenDeadAllowsAggregate_whenClaiming_thenEventsBehindADeadOneAreClaimed() {
+        MongoOutboxRepository deadAllows = new MongoOutboxRepository(mongoClient, deadAllowsAggregate(), mongoConfig,
+                databaseName);
+        Instant base = Instant.now().minus(Duration.ofMinutes(1));
+        insertRaw("a-dead", "agg-a", OutboxEventStatus.DEAD, 1, base, null);
+        insertRaw("a-pending", "agg-a", OutboxEventStatus.PENDING, 2, base.plusSeconds(1), null);
+        insertRaw("b-dead", "agg-b", OutboxEventStatus.DEAD, 1, base, null);
+        insertRaw("b-failed", "agg-b", OutboxEventStatus.FAILED, 2, base.plusSeconds(1), dueNow());
+
+        Assertions.assertEquals(List.of("a-pending"), ids(deadAllows.findPendingEvents(10, 5)));
+        Assertions.assertEquals(List.of("b-failed"), ids(deadAllows.findFailedEvents(10, 5)));
+        Assertions.assertEquals(0, deadAllows.currentBacklogStats().blockedAggregates());
+    }
+
+    // The test configuration with ordering.dead-blocks-aggregate=false.
+    private OutboxConfig deadAllowsAggregate() {
+        OutboxConfig.Ordering ordering = overriding(OutboxConfig.Ordering.class, config.ordering(),
+                "deadBlocksAggregate", false);
+        return overriding(OutboxConfig.class, config, "ordering", ordering);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T overriding(Class<T> type, T target, String method, Object value) {
+        return (T) Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type},
+                (proxy, invoked, args) -> invoked.getName().equals(method) ? value : invoked.invoke(target, args));
+    }
+
+    /** Shutdown releases only this instance's leases. */
+    @Test
+    void givenLeasesOfTwoInstances_whenOneReleasesOnShutdown_thenTheOtherKeepsItsLease() {
+        MongoOutboxRepository repoA = new MongoOutboxRepository(mongoClient, config, mongoConfig, databaseName);
+        MongoOutboxRepository repoB = new MongoOutboxRepository(mongoClient, config, mongoConfig, databaseName);
+        save(pendingEvent(UUID.randomUUID().toString()));
+        List<OutboxEvent> claimedByA = repoA.findPendingEvents(1);
+        save(pendingEvent(UUID.randomUUID().toString()));
+        List<OutboxEvent> claimedByB = repoB.findPendingEvents(1);
+
+        Assertions.assertEquals(1, repoA.releaseStaleLocks());
+
+        Assertions.assertEquals(ids(claimedByA), ids(repository.findByStatus(OutboxEventStatus.PENDING, 0, 10)));
+        Assertions.assertEquals(ids(claimedByB), ids(repository.findByStatus(OutboxEventStatus.PROCESSING, 0, 10)));
+    }
+
+    /** DEAD cleanup goes by createdAt and deletes only events still DEAD. */
+    @Test
+    void givenDeadEventsOfDifferentAges_whenCleaningUpDead_thenOnlyTheOldOnesAreDeleted() {
+        Instant old = Instant.now().minus(Duration.ofDays(30));
+        insertRaw("dead-old-1", "agg-1", OutboxEventStatus.DEAD, 1, old, null);
+        insertRaw("dead-old-2", "agg-2", OutboxEventStatus.DEAD, 1, old, null);
+        insertRaw("pending-old", "agg-3", OutboxEventStatus.PENDING, 1, old, null);
+        insertRaw("dead-new", "agg-4", OutboxEventStatus.DEAD, 1, Instant.now(), null);
+
+        Assertions.assertEquals(2, repository.deleteDeadOlderThan(Duration.ofDays(7), 10));
+
+        Assertions.assertEquals(List.of("dead-new"), ids(repository.findByStatus(OutboxEventStatus.DEAD, 0, 10)));
+        Assertions.assertEquals(List.of("pending-old"), ids(repository.findByStatus(OutboxEventStatus.PENDING, 0, 10)));
+    }
+
     // -------------------------------------------------------------------------
     // OutboxAdministration
     // -------------------------------------------------------------------------
 
     @Test
-    void givenDeadEvents_whenBrowsingCountingAndRequeuing_thenAdministrationMatchesTheJdbcContract() {
+    void givenDeadEvents_whenBrowsingCountingAndRequeuing_thenTheyFollowTheOutboxAdministrationContract() {
         Instant base = Instant.parse("2026-01-01T00:00:00Z");
         for (int i = 3; i >= 1; i--) {
             // Saved newest first: the page order must come from createdAt, not from insertion.
@@ -471,7 +627,7 @@ class MongoOutboxRepositoryTestIT {
     }
 
     @Test
-    void givenFailedDeadAndPendingEvents_whenComputingBacklogStats_thenCountsMatchTheJdbcDefinition() {
+    void givenFailedDeadAndPendingEvents_whenComputingBacklogStats_thenCountsFollowTheOutboxBacklogStatsDefinition() {
         // A1 goes FAILED and B1 DEAD (dead-blocks-aggregate=true here); A2 and B2 then wait behind
         // them, C1 doesn't.
         OutboxEvent a1 = pendingEvent("agg-A");

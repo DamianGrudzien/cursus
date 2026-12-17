@@ -15,8 +15,9 @@ public interface OutboxMongodbBuildTimeConfig {
 
     /**
      * The MongoDB client holding the outbox: a named one, or unset for the default. The outbox lives
-     * in that client's database, {@code outbox} if it has none. Pass {@code publish} a session of
-     * the same client: a transaction belongs to one client.
+     * in that client's {@code quarkus.mongodb[."name"].database}, or in {@code outbox} without one
+     * (a database in the connection string is not used). Pass {@code publish} a session of the same
+     * client: a transaction belongs to one client.
      */
     Optional<String> client();
 }
