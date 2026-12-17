@@ -2,8 +2,8 @@ package io.github.damiangrudzien.cursus.jdbc.internal;
 
 import io.github.damiangrudzien.cursus.core.config.OutboxConfig;
 import io.github.damiangrudzien.cursus.core.internal.config.OutboxConfigRules;
-import io.github.damiangrudzien.cursus.jdbc.JdbcOutboxRepository;
 import io.github.damiangrudzien.cursus.jdbc.OutboxJdbcConfig;
+import io.quarkus.agroal.runtime.AgroalDataSourceUtil;
 import io.quarkus.arc.runtime.BeanContainer;
 import io.quarkus.runtime.annotations.Recorder;
 import org.jboss.logging.Logger;
@@ -28,18 +28,18 @@ public class JdbcOutboxRecorder {
                 beanContainer.beanInstance(OutboxConfig.class).publish().timeout());
     }
 
-    /** See {@link JdbcOutboxRepository#warnIfGapLockingIsolation()}. */
-    public void checkIsolationLevel(BeanContainer beanContainer) {
-        beanContainer.beanInstance(JdbcOutboxRepository.class).warnIfGapLockingIsolation();
+    /** See {@link JdbcOutboxSchema#warnAboutDatasource(String)}. */
+    public void checkDatasource(String datasourceName) {
+        new JdbcOutboxSchema(AgroalDataSourceUtil.dataSourceInstance(datasourceName).get())
+                .warnAboutDatasource(datasourceName);
     }
 
-    public void createTableIfNeeded(BeanContainer beanContainer) {
-        JdbcOutboxRepository repository = beanContainer.beanInstance(JdbcOutboxRepository.class);
+    public void createTableIfNeeded(BeanContainer beanContainer, String datasourceName) {
         OutboxJdbcConfig config = beanContainer.beanInstance(OutboxJdbcConfig.class);
 
         if (config.autoCreateTable()) {
             log.info("quarkus.cursus.jdbc.auto-create-table=true: initializing outbox table...");
-            repository.createTableIfNotExists();
+            new JdbcOutboxSchema(AgroalDataSourceUtil.dataSourceInstance(datasourceName).get()).createIfMissing();
         } else {
             log.info("quarkus.cursus.jdbc.auto-create-table=false: skipping outbox table initialization.");
         }

@@ -1,5 +1,6 @@
 package io.github.damiangrudzien.cursus.mysql;
 
+import io.github.damiangrudzien.cursus.jdbc.internal.JdbcOutboxSchema;
 import liquibase.Scope;
 import liquibase.command.CommandScope;
 import liquibase.command.core.UpdateCommandStep;
@@ -25,21 +26,21 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Runs the library's MySQL schema scripts against a real MySQL 8.4 (or MariaDB 11.4, see
- * {@link QuarkusTestResMySQL}) — the path consumers with
- * {@code quarkus.cursus.jdbc.auto-create-table=false} take, which the Quarkus-based tests
- * (auto-create) never touch: the Flyway script ({@code db/flyway/mysql}) and the Liquibase
- * changelog must both apply cleanly and produce the same, complete schema. Plain JUnit, no
- * Quarkus: both tools only need a JDBC connection.
+ * The library's MySQL schema three ways against a real MySQL 8.4 (or MariaDB 11.4, see
+ * {@link QuarkusTestResMySQL}): the Flyway script ({@code db/flyway/mysql}), the Liquibase
+ * changelog and auto-create must each produce the same, complete schema. Plain JUnit, no Quarkus:
+ * all three only need a JDBC connection.
  */
 class MySqlMigrationScriptsIT {
 
-    private static final String SCHEMA_COLUMNS_SQL = "SELECT column_name, column_type, is_nullable, extra "
-            + "FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'outbox_events' "
+    private static final String SCHEMA_COLUMNS_SQL = "SELECT column_name, column_type, is_nullable, extra, "
+            + "column_default, collation_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'outbox_events' "
             + "ORDER BY column_name";
     private static final String SCHEMA_INDEXES_SQL = "SELECT index_name, seq_in_index, column_name, non_unique "
             + "FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'outbox_events' "
             + "ORDER BY index_name, seq_in_index";
+    private static final String SCHEMA_TABLE_SQL = "SELECT engine, table_collation, row_format "
+            + "FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'outbox_events'";
 
     private static JdbcDatabaseContainer<?> mysql;
 
@@ -57,7 +58,7 @@ class MySqlMigrationScriptsIT {
     }
 
     @Test
-    void flywayAndLiquibaseProduceTheSameCompleteSchema() throws Exception {
+    void flywayLiquibaseAndAutoCreateProduceTheSameCompleteSchema() throws Exception {
         Flyway.configure()
                 .dataSource(mysql.getJdbcUrl(), mysql.getUsername(), mysql.getPassword())
                 .locations("classpath:db/flyway/mysql")
@@ -65,6 +66,7 @@ class MySqlMigrationScriptsIT {
                 .migrate();
         List<String> flywayColumns = query(SCHEMA_COLUMNS_SQL);
         List<String> flywayIndexes = query(SCHEMA_INDEXES_SQL);
+        List<String> flywayTable = query(SCHEMA_TABLE_SQL);
         assertCompleteSchema(flywayColumns, flywayIndexes);
         assertSeqFollowsInsertionOrder();
 
@@ -74,6 +76,25 @@ class MySqlMigrationScriptsIT {
 
         Assertions.assertEquals(flywayColumns, query(SCHEMA_COLUMNS_SQL), "columns differ between Flyway and Liquibase");
         Assertions.assertEquals(flywayIndexes, query(SCHEMA_INDEXES_SQL), "indexes differ between Flyway and Liquibase");
+        Assertions.assertEquals(flywayTable, query(SCHEMA_TABLE_SQL), "table options differ between Flyway and Liquibase");
+
+        execute("DROP TABLE outbox_events");
+        autoCreate();
+        Assertions.assertEquals(flywayColumns, query(SCHEMA_COLUMNS_SQL), "columns differ between Flyway and auto-create");
+        Assertions.assertEquals(flywayIndexes, query(SCHEMA_INDEXES_SQL), "indexes differ between Flyway and auto-create");
+        Assertions.assertEquals(flywayTable, query(SCHEMA_TABLE_SQL), "table options differ between Flyway and auto-create");
+
+        // Over an existing table: a no-op, apart from recreating a missing index.
+        execute("DROP INDEX idx_outbox_aggregate_seq ON outbox_events");
+        autoCreate();
+        Assertions.assertEquals(flywayIndexes, query(SCHEMA_INDEXES_SQL), "a missing index was not recreated");
+        Assertions.assertEquals(flywayColumns, query(SCHEMA_COLUMNS_SQL));
+    }
+
+    private static void autoCreate() throws SQLException {
+        try (Connection connection = connect()) {
+            JdbcOutboxSchema.createIfMissing(connection);
+        }
     }
 
     private static void assertCompleteSchema(List<String> columns, List<String> indexes) {
@@ -82,7 +103,8 @@ class MySqlMigrationScriptsIT {
             Assertions.assertTrue(all.contains(column + " | datetime(3)"), column + " is not DATETIME(3):\n" + all);
         }
         Assertions.assertTrue(all.contains("payload | mediumtext | NO"), all);
-        Assertions.assertTrue(columns.stream().anyMatch(c -> c.startsWith("seq | bigint") && c.endsWith("auto_increment")), all);
+        Assertions.assertTrue(all.contains("status | enum('PENDING','PROCESSING','PUBLISHED','FAILED','DEAD') | NO"), all);
+        Assertions.assertTrue(columns.stream().anyMatch(c -> c.startsWith("seq | bigint") && c.contains("| auto_increment |")), all);
 
         List<String> names = indexes.stream().map(i -> i.substring(0, i.indexOf(" |"))).distinct().toList();
         Assertions.assertEquals(List.of("idx_outbox_aggregate_seq", "idx_outbox_published_at", "idx_outbox_status_created",
@@ -100,6 +122,15 @@ class MySqlMigrationScriptsIT {
         }
         Assertions.assertEquals(List.of("M-1", "M-2", "M-3"),
                 query("SELECT id FROM outbox_events WHERE aggregate_id = 'agg-1' ORDER BY seq"));
+
+        // created_at's default is UTC whatever the session's time zone.
+        try (Connection connection = connect(); Statement stmt = connection.createStatement()) {
+            stmt.execute("SET time_zone = '+05:00'");
+            stmt.execute("INSERT INTO outbox_events (id, event_type, aggregate_type, aggregate_id, payload) "
+                    + "VALUES ('M-4', 'E', 'A', 'agg-2', '{}')");
+        }
+        Assertions.assertEquals(List.of("1"), query("SELECT ABS(TIMESTAMPDIFF(SECOND, created_at, UTC_TIMESTAMP())) < 60 "
+                + "FROM outbox_events WHERE id = 'M-4'"));
     }
 
     private static void liquibaseUpdate() throws Exception {

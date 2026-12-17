@@ -1,5 +1,4 @@
--- Cursus outbox schema, version 1 - MySQL 8.0+ / MariaDB 10.6+.
--- The complete schema, for a migration tool or to run as-is.
+-- Cursus outbox schema, version 1 - MySQL 8.0.13+ / MariaDB 10.6+.
 
 CREATE TABLE IF NOT EXISTS outbox_events
 (
@@ -35,7 +34,7 @@ CREATE TABLE IF NOT EXISTS outbox_events
     -- time zone and ends in 2038.
 
     -- When the event was created
-    created_at     DATETIME(3)   NOT NULL DEFAULT NOW(3),
+    created_at     DATETIME(3)   NOT NULL DEFAULT (UTC_TIMESTAMP(3)),
 
     -- When the event was published; NULL until then
     published_at   DATETIME(3),
@@ -58,8 +57,10 @@ CREATE TABLE IF NOT EXISTS outbox_events
 
 ) ENGINE=InnoDB
   DEFAULT CHARSET=utf8mb4
-  COLLATE=utf8mb4_unicode_ci
   ROW_FORMAT=DYNAMIC;
+
+-- No fixed collation: utf8mb4's default differs between MySQL and MariaDB versions, and comparing
+-- columns of two collations fails, so a fixed one would clash with other tables of the database.
 
 -- No partial indexes in MySQL: the indexes below lead with status instead.
 

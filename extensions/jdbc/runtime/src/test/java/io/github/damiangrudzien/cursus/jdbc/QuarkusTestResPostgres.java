@@ -2,18 +2,17 @@ package io.github.damiangrudzien.cursus.jdbc;
 
 
 import io.quarkus.test.common.QuarkusTestResourceLifecycleManager;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.util.HashMap;
 import java.util.Map;
 
 public class QuarkusTestResPostgres implements QuarkusTestResourceLifecycleManager {
 
-    private PostgreSQLContainer<?> postgreSQLContainer;
+    private PostgreSQLContainer postgreSQLContainer;
     @Override
     public Map<String, String> start() {
-        postgreSQLContainer = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"));
+        postgreSQLContainer = new PostgreSQLContainer("postgres:16-alpine");
         postgreSQLContainer.start();
         HashMap<String, String> configs = new HashMap<>();
         configs.putIfAbsent("quarkus.datasource.db-kind", "postgresql");

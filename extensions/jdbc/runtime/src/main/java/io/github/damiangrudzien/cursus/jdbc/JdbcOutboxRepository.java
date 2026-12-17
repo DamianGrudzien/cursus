@@ -12,6 +12,7 @@ import io.github.damiangrudzien.cursus.core.spi.OutboxRepository;
 import io.github.damiangrudzien.cursus.core.spi.OutboxStatsProvider;
 import io.github.damiangrudzien.cursus.core.spi.StaleLockRecoverable;
 import io.github.damiangrudzien.cursus.core.spi.StaleLockRelease;
+import io.github.damiangrudzien.cursus.jdbc.internal.JdbcDialect;
 import io.quarkus.agroal.runtime.AgroalDataSourceUtil;
 import io.quarkus.arc.properties.IfBuildProperty;
 import io.quarkus.datasource.common.runtime.DataSourceUtil;
@@ -20,12 +21,10 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.sql.Connection;
-import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLTransactionRollbackException;
-import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Duration;
@@ -35,7 +34,6 @@ import java.util.Calendar;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TimeZone;
@@ -51,11 +49,11 @@ import java.util.UUID;
  *   <li>Claimed rows go {@code PROCESSING} under a lease, which {@link #recoverStaleLocks()} resets
  *       once it has expired, and {@link #releaseStaleLocks()} on graceful shutdown.</li>
  * </ul>
- * The table comes from auto-create ({@code quarkus.cursus.jdbc.auto-create-table}) or from the
- * Flyway and Liquibase scripts under {@code db/} in this jar. {@code headers} is stored as plain
- * JSON, so don't put secrets there. On MySQL and MariaDB run the datasource at
- * {@code READ COMMITTED}: at their default isolation level, claims deadlock with concurrent outbox
- * inserts, which fails business transactions.
+ * The table comes from auto-create ({@code quarkus.cursus.jdbc.auto-create-table}), which runs
+ * the same scripts as Flyway and Liquibase, or from those scripts under {@code db/} in this jar.
+ * {@code headers} is stored as plain JSON, so don't put secrets there. On MySQL and MariaDB run the
+ * datasource at {@code READ COMMITTED}: at their default isolation level, claims deadlock with
+ * concurrent outbox inserts, which fails business transactions.
  * <p>
  * Applications don't call this class: they use {@code OutboxService} and
  * {@link OutboxAdministration}.
@@ -84,7 +82,7 @@ public class JdbcOutboxRepository
     private final String recheckHeadsSqlPrefix;
     private final String pgBlockedBacklogSql;
 
-    private volatile OutboxSql.Dialect dialect;
+    private volatile JdbcDialect dialect;
 
     @Inject
     JdbcOutboxRepository(OutboxJdbcBuildTimeConfig buildTimeConfig,
@@ -187,9 +185,9 @@ public class JdbcOutboxRepository
     }
 
     /**
-     * Claims heads like a one-event claim, so that a few hot aggregates can't crowd out cold ones,
-     * then fills the remaining capacity with their chains' next events, all under one lease. Runs
-     * in the caller's JTA transaction, like {@link #claimEvents}.
+     * Claims each aggregate's head first, so that a few hot aggregates can't crowd out cold ones,
+     * then fills the remaining capacity with the heads' next events, all under one lease. Runs in
+     * the caller's JTA transaction.
      */
     @Override
     public List<OutboxEvent> findPendingEvents(int batchSize, int maxEventsPerAggregate) {
@@ -254,27 +252,28 @@ public class JdbcOutboxRepository
     private record ChainHead(String id, String aggregateId, long seq, boolean hasTail) {
     }
 
-    // Rows come back numbered within their aggregate, the head being 1, so each tail is cut at the
-    // first missing number. Capacity goes to the first heads' chains first. Rows locked here but
-    // not kept stay PENDING.
+    // Rows come back numbered within their aggregate from 1, the first after the head, so each tail
+    // is cut at the first missing number. Capacity goes to the first heads' chains first. Rows
+    // locked here but not kept stay PENDING.
     private List<String> lockChainTailsPostgres(Connection conn, List<ChainHead> heads,
                                                 int maxEventsPerAggregate, int remaining) throws SQLException {
         if (remaining <= 0) return List.of();
-        List<String> aggregateIds = heads.stream().filter(ChainHead::hasTail).map(ChainHead::aggregateId).toList();
-        if (aggregateIds.isEmpty()) return List.of();
+        List<ChainHead> withTails = heads.stream().filter(ChainHead::hasTail).toList();
+        if (withTails.isEmpty()) return List.of();
 
         Map<String, List<String>> tails = new HashMap<>();
         Set<String> gapped = new HashSet<>();
         try (PreparedStatement ps = conn.prepareStatement(OutboxSql.PG_LOCK_PENDING_TAILS_SQL)) {
-            ps.setArray(1, conn.createArrayOf("varchar", aggregateIds.toArray()));
-            ps.setInt(2, maxEventsPerAggregate);
+            ps.setArray(1, conn.createArrayOf("varchar", withTails.stream().map(ChainHead::aggregateId).toArray()));
+            ps.setArray(2, conn.createArrayOf("bigint", withTails.stream().map(ChainHead::seq).toArray()));
+            ps.setInt(3, maxEventsPerAggregate - 1);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     String aggregateId = rs.getString("aggregate_id");
                     if (gapped.contains(aggregateId)) continue;
 
                     List<String> tail = tails.computeIfAbsent(aggregateId, id -> new ArrayList<>());
-                    if (rs.getLong("rn") == tail.size() + 2) {
+                    if (rs.getLong("rn") == tail.size() + 1) {
                         tail.add(rs.getString("id"));
                     } else {
                         gapped.add(aggregateId);
@@ -333,20 +332,10 @@ public class JdbcOutboxRepository
         return claimEvents(
                 batchSize,
                 conn -> {
-                    Timestamp now = Timestamp.from(Instant.now());
-                    if (isPostgres(conn)) {
-                        PreparedStatement ps = conn.prepareStatement(pgLockFailedSql);
-                        ps.setInt(1, maxRetryCount);
-                        ps.setTimestamp(2, now, utcCalendar());
-                        ps.setInt(3, batchSize);
-                        return ps;
-                    }
-                    PreparedStatement ps = conn.prepareStatement(lockFailedSql);
+                    PreparedStatement ps = conn.prepareStatement(isPostgres(conn) ? pgLockFailedSql : lockFailedSql);
                     ps.setInt(1, maxRetryCount);
-                    ps.setTimestamp(2, now, utcCalendar());
-                    ps.setInt(3, maxRetryCount);
-                    ps.setTimestamp(4, now, utcCalendar());
-                    ps.setInt(5, batchSize);
+                    ps.setTimestamp(2, Timestamp.from(Instant.now()), utcCalendar());
+                    ps.setInt(3, batchSize);
                     return ps;
                 },
                 (conn, ids) -> ids,
@@ -533,10 +522,11 @@ public class JdbcOutboxRepository
     @Override
     public long recoverStaleLocks() {
         int recovered = 0;
+        Timestamp now = Timestamp.from(Instant.now());
         try (Connection conn = dataSource.getConnection()) {
             List<String> expired = new ArrayList<>();
             try (PreparedStatement lock = conn.prepareStatement(OutboxSql.LOCK_STALE_LOCKS_SQL)) {
-                lock.setTimestamp(1, Timestamp.from(Instant.now()), utcCalendar());
+                lock.setTimestamp(1, now, utcCalendar());
                 try (ResultSet rs = lock.executeQuery()) {
                     while (rs.next()) {
                         expired.add(rs.getString(1));
@@ -546,7 +536,8 @@ public class JdbcOutboxRepository
             if (!expired.isEmpty()) {
                 try (PreparedStatement reset = conn.prepareStatement(
                         withIdList(OutboxSql.RECOVER_STALE_LOCKS_SQL_PREFIX, expired.size()))) {
-                    bindIds(reset, 1, expired);
+                    reset.setTimestamp(1, now, utcCalendar());
+                    bindIds(reset, 2, expired);
                     recovered = reset.executeUpdate();
                 }
             }
@@ -573,75 +564,6 @@ public class JdbcOutboxRepository
         return released;
     }
 
-    /**
-     * Creates the table and its indexes if missing. Not part of {@link OutboxRepository}: it runs
-     * once at startup, outside any application transaction. A failure to create an index is only
-     * logged, as instances can race on it at first startup.
-     *
-     * @throws OutboxPersistenceException if the table could not be created
-     */
-    public void createTableIfNotExists() {
-        try (Connection conn = dataSource.getConnection();
-             Statement stmt = conn.createStatement()) {
-
-            OutboxSql.Dialect dialect = dialect(conn);
-            stmt.execute(OutboxSql.createTableSql(dialect));
-            createIndexIfMissing(conn, "idx_outbox_status_created", OutboxSql.CREATE_INDEX_SQL);
-            createIndexIfMissing(conn, "idx_outbox_published_at", OutboxSql.CREATE_PUBLISHED_AT_INDEX_SQL);
-            createIndexIfMissing(conn, "idx_outbox_status_next_retry_at", OutboxSql.CREATE_NEXT_RETRY_AT_INDEX_SQL);
-            createIndexIfMissing(conn, "idx_outbox_status_locked_until", OutboxSql.CREATE_LOCKED_UNTIL_INDEX_SQL);
-            createIndexIfMissing(conn, "idx_outbox_aggregate_seq", OutboxSql.CREATE_AGGREGATE_SEQ_INDEX_SQL);
-            log.infof("Outbox JDBC table initialized (instanceId=%s).", instanceId);
-
-        } catch (SQLException e) {
-            throw new OutboxPersistenceException("Failed to create outbox table", e);
-        }
-    }
-
-    /**
-     * Warns when MySQL/MariaDB runs at {@code REPEATABLE READ} or {@code SERIALIZABLE}: the claim's
-     * locking reads then take gap locks that deadlock with concurrent outbox {@code INSERT}s, which
-     * fails business transactions in {@code publish}. The outbox itself stays correct.
-     */
-    public void warnIfGapLockingIsolation() {
-        try (Connection conn = dataSource.getConnection()) {
-            if (dialect(conn) != OutboxSql.Dialect.MYSQL) return;
-            int isolation = conn.getTransactionIsolation();
-            if (isolation == Connection.TRANSACTION_REPEATABLE_READ
-                    || isolation == Connection.TRANSACTION_SERIALIZABLE) {
-                log.warnf("The outbox datasource runs at %s on %s: the outbox claims' locking reads take gap "
-                                + "locks there, which deadlock with concurrent outbox inserts (your business "
-                                + "transactions fail with \"Deadlock found\"). Set "
-                                + "quarkus.datasource.jdbc.transaction-isolation-level=read-committed.",
-                        isolation == Connection.TRANSACTION_SERIALIZABLE ? "SERIALIZABLE" : "REPEATABLE READ",
-                        conn.getMetaData().getDatabaseProductName());
-            }
-        } catch (SQLException e) {
-            log.debugf(e, "Could not check the outbox datasource's transaction isolation level");
-        }
-    }
-
-    // Through the metadata, as MySQL has no CREATE INDEX IF NOT EXISTS. On PostgreSQL in the current
-    // schema, the one unqualified statements write to: another schema's outbox_events table must
-    // not answer for this one.
-    private void createIndexIfMissing(Connection conn, String indexName, String createIndexSql) throws SQLException {
-        String schema = isPostgres(conn) ? conn.getSchema() : null;
-        try (ResultSet rs = conn.getMetaData().getIndexInfo(conn.getCatalog(), schema, "outbox_events", false, false)) {
-            while (rs.next()) {
-                if (indexName.equalsIgnoreCase(rs.getString("INDEX_NAME"))) {
-                    return;
-                }
-            }
-        }
-        try (Statement stmt = conn.createStatement()) {
-            stmt.execute(createIndexSql);
-        } catch (SQLException ex) {
-            log.warnf("Failed to create index %s on outbox_events (may already exist from a "
-                    + "concurrent startup, or the schema is Flyway/Liquibase-managed): %s",
-                    indexName, ex.getMessage());
-        }
-    }
-
     // SQLState class 40: a deadlock or serialization failure, rolled back whole by the database.
     private static boolean isTransactionConflict(SQLException e) {
         for (SQLException next = e; next != null; next = next.getNextException()) {
@@ -654,7 +576,7 @@ public class JdbcOutboxRepository
     }
 
     private boolean isPostgres(Connection conn) throws SQLException {
-        return dialect(conn) == OutboxSql.Dialect.POSTGRESQL;
+        return dialect(conn) == JdbcDialect.POSTGRESQL;
     }
 
     // The heads of a portable PENDING claim, minus those a fresh read shows not to be their
@@ -677,17 +599,10 @@ public class JdbcOutboxRepository
     }
 
     // Cached from the first connection, so that creating this bean needs no live database.
-    private OutboxSql.Dialect dialect(Connection conn) throws SQLException {
-        OutboxSql.Dialect known = dialect;
+    private JdbcDialect dialect(Connection conn) throws SQLException {
+        JdbcDialect known = dialect;
         if (known == null) {
-            String product = conn.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT);
-            if (product.contains("postgresql")) {
-                known = OutboxSql.Dialect.POSTGRESQL;
-            } else if (product.contains("mysql") || product.contains("mariadb")) {
-                known = OutboxSql.Dialect.MYSQL;
-            } else {
-                known = OutboxSql.Dialect.OTHER;
-            }
+            known = JdbcDialect.of(conn);
             dialect = known;
         }
         return known;

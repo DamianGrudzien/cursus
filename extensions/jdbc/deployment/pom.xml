@@ -17,9 +17,8 @@
     <description>Build-time part of the cursus-jdbc extension.</description>
 
     <!--
-        cursus-jdbc depends on cursus-core, which is now its own extension too
-        (cursus-core-deployment) — that pulls in arc/scheduler/micrometer/jackson/etc.
-        deployment artifacts transitively, so only the JDBC-specific ones need listing here.
+        cursus-core-deployment brings the arc/scheduler/micrometer/jackson/etc. deployment
+        artifacts transitively, so only the JDBC-specific ones are listed here.
     -->
     <dependencies>
         <dependency>

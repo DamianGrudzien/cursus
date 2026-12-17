@@ -116,7 +116,7 @@ class JdbcOutboxRepositoryTestIT {
     }
 
     @Test
-    void givenTwoEventsWithProcessingWithOneLockedTimeInPast_whenRecoverStateLocks_thenOnlyThisEventUpdatedToPending() throws SQLException {
+    void givenTwoEventsWithProcessingWithOneLockedTimeInPast_whenRecoverStaleLocks_thenOnlyThisEventUpdatedToPending() throws SQLException {
         long secondsToSubtract = 300L;
 
         List<String> idsInBatch = claimEventTestHelper.getIdsInBatch(2);
@@ -207,6 +207,32 @@ class JdbcOutboxRepositoryTestIT {
         claimedByB.markPublished();
         repoB.update(claimedByB);
         Assertions.assertEquals("PUBLISHED", currentStatus("RACE"));
+
+        // B's outcome cleared the lease: A's late outcomes still must not overwrite it.
+        claimedByA.markFailed("late", Duration.ZERO);
+        repoA.update(claimedByA);
+        claimedByA.markDead();
+        repoA.updateAll(List.of(claimedByA));
+        claimedByA.resetToPending();
+        repoA.update(claimedByA);
+        Assertions.assertEquals("PUBLISHED", currentStatus("RACE"));
+    }
+
+    /** A late outcome still lands on a row that recovery reset and nobody has re-claimed yet. */
+    @Test
+    void givenARecoveredRowNobodyReclaimed_whenTheFormerHolderUpdatesIt_thenTheOutcomeIsWritten() throws SQLException {
+        OutboxEvent claimed = claimEventTestHelper.claimPendingBatch(jdbcOutboxRepository, 1).get(0);
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement ps = connection.prepareStatement(
+                     "UPDATE outbox_events SET status = 'PENDING', locked_by = NULL, locked_until = NULL WHERE id = ?")) {
+            ps.setString(1, claimed.getId());
+            ps.executeUpdate();
+        }
+
+        claimed.markPublished();
+        jdbcOutboxRepository.update(claimed);
+
+        Assertions.assertEquals("PUBLISHED", currentStatus(claimed.getId()));
     }
 
     /** {@code updateAll()} applies the guard per row: the rest of the batch is still written. */
@@ -435,7 +461,8 @@ class JdbcOutboxRepositoryTestIT {
         for (String prefix : List.of(OutboxSql.CLAIM_PENDING_SQL_PREFIX, OutboxSql.CLAIM_FAILED_SQL_PREFIX,
                 OutboxSql.RECOVER_STALE_LOCKS_SQL_PREFIX)) {
             // Constants for the placeholders ("retry_count < NULL" would be folded to false).
-            String sql = prefix.replace("retry_count < ?", "retry_count < 10").replace("?", "NULL")
+            String sql = prefix.replace("retry_count < ?", "retry_count < 10")
+                    .replace("locked_until < ?", "locked_until < now()").replace("?", "NULL")
                     + "'u-1', 'u-2', 'u-3')";
             StringBuilder plan = new StringBuilder();
             try (Connection connection = dataSource.getConnection();
@@ -445,8 +472,7 @@ class JdbcOutboxRepositoryTestIT {
                     plan.append(rs.getString(1)).append('\n');
                 }
             }
-            // The auto-created table's primary key is outbox_events_pkey, the scripts' pk_outbox_events.
-            Assertions.assertTrue(plan.toString().matches("(?s).*(outbox_events_pkey|pk_outbox_events).*")
+            Assertions.assertTrue(plan.toString().contains("pk_outbox_events")
                     && !plan.toString().contains("idx_outbox_status_created"), sql + "\n" + plan);
         }
     }
@@ -510,26 +536,82 @@ class JdbcOutboxRepositoryTestIT {
         }
     }
 
+    /** Auto-create produces the script's indexes and constraints. */
+    @Test
+    void givenAutoCreatedTable_thenItHasTheScriptsIndexesAndConstraints() throws SQLException {
+        Assertions.assertEquals(List.of("idx_outbox_aggregate_seq", "idx_outbox_failed_next_retry_at",
+                        "idx_outbox_processing_locked_until", "idx_outbox_published_at", "idx_outbox_status_created",
+                        "pk_outbox_events", "uk_outbox_events_seq"),
+                column("SELECT indexname FROM pg_indexes WHERE tablename = 'outbox_events' ORDER BY indexname"));
+        Assertions.assertEquals(List.of("chk_outbox_status", "pk_outbox_events", "uk_outbox_events_seq"),
+                column("SELECT conname FROM pg_constraint WHERE conrelid = 'outbox_events'::regclass ORDER BY conname"));
+    }
+
+    private List<String> column(String sql) throws SQLException {
+        List<String> values = new ArrayList<>();
+        try (Connection connection = dataSource.getConnection();
+             Statement stmt = connection.createStatement();
+             ResultSet rs = stmt.executeQuery(sql)) {
+            while (rs.next()) {
+                values.add(rs.getString(1));
+            }
+        }
+        return values;
+    }
+
+    /** A chain's tail starts after its head's seq, even when an earlier PENDING row of the aggregate shows up. */
+    @Test
+    void givenAnEarlierPendingRowThanTheHead_whenLockingTails_thenTheTailStartsAfterTheHead() throws SQLException {
+        String aggregateId = UUID.randomUUID().toString();
+        seedAggregate(aggregateId, "S", 4, Instant.now().minusSeconds(60));
+        long headSeq = Long.parseLong(column("SELECT seq FROM outbox_events WHERE id = 'S2'").get(0));
+
+        List<String> tail = new ArrayList<>();
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement ps = connection.prepareStatement(OutboxSql.PG_LOCK_PENDING_TAILS_SQL)) {
+            ps.setArray(1, connection.createArrayOf("varchar", new Object[]{aggregateId}));
+            ps.setArray(2, connection.createArrayOf("bigint", new Object[]{headSeq}));
+            ps.setInt(3, 10);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    tail.add(rs.getString("id") + "#" + rs.getLong("rn"));
+                }
+            }
+        }
+
+        Assertions.assertEquals(List.of("S3#1", "S4#2"), tail);
+    }
+
     /**
-     * Auto-create must produce the aggregate-seq index the Flyway script creates, and the
-     * lease-expiry index stale-lock recovery runs on every cycle.
+     * The MySQL/MariaDB head recheck: a head is dropped when its aggregate has an earlier PENDING
+     * event, or an event in flight, failed or dead. The query is portable, so PostgreSQL pins it.
      */
     @Test
-    void givenAutoCreatedTable_thenTheClaimAndRecoveryIndexesExist() throws SQLException {
+    void givenHeadsWithAnEarlierOrBlockingEvent_whenRechecked_thenOnlyTheseAreReported() throws SQLException {
+        String ordered = UUID.randomUUID().toString();
+        seedAggregate(ordered, "ORDERED-", 2, Instant.now().minusSeconds(60));
+        String blocked = UUID.randomUUID().toString();
+        OutboxEvent failed = buildPendingEvent("BLOCKED-1", blocked, Instant.now().minusSeconds(60));
+        jdbcOutboxRepository.save(failed);
+        failed.markFailed("boom", Duration.ZERO);
+        jdbcOutboxRepository.update(failed);
+        jdbcOutboxRepository.save(buildPendingEvent("BLOCKED-2", blocked, Instant.now()));
+
+        List<String> overtaking = new ArrayList<>();
         try (Connection connection = dataSource.getConnection();
              PreparedStatement ps = connection.prepareStatement(
-                     "SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'outbox_events' "
-                             + "AND indexname IN ('idx_outbox_aggregate_seq', 'idx_outbox_status_locked_until')");
-             ResultSet rs = ps.executeQuery()) {
-            Map<String, String> indexes = new java.util.HashMap<>();
-            while (rs.next()) {
-                indexes.put(rs.getString(1), rs.getString(2));
+                     OutboxSql.RECHECK_HEADS_SQL_PREFIX_DEAD_BLOCKS + "?, ?, ?) ORDER BY o.id")) {
+            ps.setString(1, "ORDERED-1");
+            ps.setString(2, "ORDERED-2");
+            ps.setString(3, "BLOCKED-2");
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    overtaking.add(rs.getString(1));
+                }
             }
-            Assertions.assertTrue(indexes.getOrDefault("idx_outbox_aggregate_seq", "").contains("(aggregate_id, status, seq)"),
-                    "Unexpected or missing idx_outbox_aggregate_seq: " + indexes);
-            Assertions.assertTrue(indexes.getOrDefault("idx_outbox_status_locked_until", "").contains("(status, locked_until)"),
-                    "Unexpected or missing idx_outbox_status_locked_until: " + indexes);
         }
+
+        Assertions.assertEquals(List.of("BLOCKED-2", "ORDERED-2"), overtaking);
     }
 
     private String currentStatus(String id) throws SQLException {
@@ -660,7 +742,6 @@ class JdbcOutboxRepositoryTestIT {
         OutboxEvent event = buildPendingEvent("DEAD1", UUID.randomUUID().toString(), Instant.now());
         jdbcOutboxRepository.save(event);
         event.markFailed("boom", Duration.ZERO);
-        jdbcOutboxRepository.update(event);
         event.markDead();
         jdbcOutboxRepository.update(event);
         Assertions.assertEquals("DEAD", currentStatus("DEAD1"));
@@ -683,7 +764,6 @@ class JdbcOutboxRepositoryTestIT {
             OutboxEvent event = buildPendingEvent(id, UUID.randomUUID().toString(), Instant.now());
             jdbcOutboxRepository.save(event);
             event.markFailed("boom", Duration.ZERO);
-            jdbcOutboxRepository.update(event);
             event.markDead();
             jdbcOutboxRepository.update(event);
         }
@@ -730,7 +810,6 @@ class JdbcOutboxRepositoryTestIT {
         OutboxEvent deadEvent = buildPendingEvent(UUID.randomUUID().toString(), UUID.randomUUID().toString(), Instant.now());
         jdbcOutboxRepository.save(deadEvent);
         deadEvent.markFailed("boom", Duration.ZERO);
-        jdbcOutboxRepository.update(deadEvent);
         deadEvent.markDead();
         jdbcOutboxRepository.update(deadEvent);
 
@@ -774,7 +853,6 @@ class JdbcOutboxRepositoryTestIT {
         OutboxEvent deadEvent = buildPendingEvent(UUID.randomUUID().toString(), UUID.randomUUID().toString(), Instant.now());
         jdbcOutboxRepository.save(deadEvent);
         deadEvent.markFailed("boom", Duration.ZERO);
-        jdbcOutboxRepository.update(deadEvent);
         deadEvent.markDead();
         jdbcOutboxRepository.update(deadEvent);
 
@@ -809,7 +887,6 @@ class JdbcOutboxRepositoryTestIT {
         OutboxEvent oldEvent = buildPendingEvent("OLD-DEAD", aggregateId, Instant.now().minusSeconds(60));
         jdbcOutboxRepository.save(oldEvent);
         oldEvent.markFailed("boom", Duration.ZERO);
-        jdbcOutboxRepository.update(oldEvent);
         oldEvent.markDead();
         jdbcOutboxRepository.update(oldEvent);
 
@@ -823,8 +900,10 @@ class JdbcOutboxRepositoryTestIT {
 
         List<String> nextBatch = claimEventTestHelper.getIdsInBatch(15);
         Assertions.assertTrue(nextBatch.contains("OLD-DEAD"), "the requeued event must be claimable again");
-        Assertions.assertFalse(nextBatch.contains("NEW-PENDING"),
-                "OLD-DEAD is PROCESSING again after being reclaimed, so it must still block NEW-PENDING");
+        Assertions.assertFalse(nextBatch.contains("NEW-PENDING"), "OLD-DEAD is the aggregate's earlier PENDING event");
+
+        Assertions.assertFalse(claimEventTestHelper.getIdsInBatch(15).contains("NEW-PENDING"),
+                "OLD-DEAD is PROCESSING now, which blocks NEW-PENDING");
     }
 
     /** The opt-out path; the CDI-managed repository always uses the default. */
@@ -842,7 +921,6 @@ class JdbcOutboxRepositoryTestIT {
         OutboxEvent oldEvent = buildPendingEvent("OLD-DEAD-2", aggregateId, Instant.now().minusSeconds(60));
         nonBlockingRepo.save(oldEvent);
         oldEvent.markFailed("boom", Duration.ZERO);
-        nonBlockingRepo.update(oldEvent);
         oldEvent.markDead();
         nonBlockingRepo.update(oldEvent);
 

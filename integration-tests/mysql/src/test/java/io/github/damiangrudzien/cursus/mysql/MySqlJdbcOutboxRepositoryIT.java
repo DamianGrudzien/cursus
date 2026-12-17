@@ -38,8 +38,6 @@ import java.util.UUID;
 @QuarkusTestResource(QuarkusTestResMySQL.class)
 class MySqlJdbcOutboxRepositoryIT {
 
-    private static final Calendar UTC = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
-
     @Inject
     JdbcOutboxRepository repository;
 
@@ -59,7 +57,7 @@ class MySqlJdbcOutboxRepositoryIT {
     // -------------------------------------------------------------------------
 
     @Test
-    void autoCreatedTable_usesDatetimeColumnsAutoIncrementSeqAndTheClaimIndexes() throws SQLException {
+    void autoCreatedTable_usesDatetimeColumnsAutoIncrementSeqAndTheScriptsIndexes() throws SQLException {
         Map<String, String> types = columnTypes();
         for (String column : List.of("created_at", "published_at", "locked_until", "next_retry_at")) {
             Assertions.assertEquals("datetime(3)", types.get(column), column);
@@ -72,12 +70,9 @@ class MySqlJdbcOutboxRepositoryIT {
                 "SELECT extra FROM information_schema.columns WHERE table_schema = DATABASE() "
                         + "AND table_name = 'outbox_events' AND column_name = 'seq'"));
 
-        List<String> indexes = indexNames();
-        Assertions.assertTrue(indexes.contains("idx_outbox_status_created"), indexes.toString());
-        Assertions.assertTrue(indexes.contains("idx_outbox_aggregate_seq"), indexes.toString());
-        Assertions.assertTrue(indexes.contains("idx_outbox_status_next_retry_at"), indexes.toString());
-        Assertions.assertTrue(indexes.contains("idx_outbox_status_locked_until"), indexes.toString());
-        Assertions.assertFalse(indexes.contains("idx_outbox_aggregate_status"), indexes.toString());
+        Assertions.assertEquals(List.of("idx_outbox_aggregate_seq", "idx_outbox_published_at", "idx_outbox_status_created",
+                        "idx_outbox_status_locked_until", "idx_outbox_status_next_retry_at", "PRIMARY", "uk_outbox_events_seq"),
+                indexNames().stream().sorted(String.CASE_INSENSITIVE_ORDER).toList());
     }
 
     // -------------------------------------------------------------------------
@@ -181,7 +176,141 @@ class MySqlJdbcOutboxRepositoryIT {
         Assertions.assertEquals("PROCESSING", status("U2"));
     }
 
-    /** MySQL: lease comparisons are UTC-consistent with DATETIME(3) columns. */
+    @Test
+    void failedEvent_isNotRetriedBeforeItIsDue() {
+        OutboxEvent failed = event("N1", UUID.randomUUID().toString(), Instant.now());
+        repository.save(failed);
+        failed.markFailed("boom", Duration.ofMinutes(5));
+        repository.update(failed);
+
+        Assertions.assertTrue(claims.claimFailed(10, Integer.MAX_VALUE).isEmpty());
+    }
+
+    @Test
+    void deadEvent_blocksItsAggregateUntilRequeued() throws SQLException {
+        String aggregateId = UUID.randomUUID().toString();
+        OutboxEvent dead = event("D1", aggregateId, Instant.now().minusSeconds(60));
+        repository.save(dead);
+        repository.save(event("D2", aggregateId, Instant.now()));
+        dead.markFailed("boom", Duration.ZERO);
+        dead.markDead();
+        repository.update(dead);
+
+        Assertions.assertTrue(claims.claimChains(10, 10).isEmpty());
+        var stats = repository.currentBacklogStats();
+        Assertions.assertEquals(1, stats.deadCount());
+        Assertions.assertEquals(1, stats.blockedAggregates());
+        Assertions.assertEquals(1, stats.blockedPendingCount());
+
+        Assertions.assertTrue(repository.requeueDeadEvent("D1"));
+        Assertions.assertFalse(repository.requeueDeadEvent("D1"), "only a DEAD event is requeued");
+        Assertions.assertEquals("0", scalar("SELECT retry_count FROM outbox_events WHERE id = 'D1'"));
+        Assertions.assertEquals(List.of("D1", "D2"), ids(claims.claimChains(10, 10)));
+    }
+
+    @Test
+    void failedEvent_behindADeadOneOfItsAggregate_isNotRetried() {
+        String aggregateId = UUID.randomUUID().toString();
+        OutboxEvent dead = event("X1", aggregateId, Instant.now().minusSeconds(60));
+        OutboxEvent failed = event("X2", aggregateId, Instant.now());
+        repository.save(dead);
+        repository.save(failed);
+        dead.markFailed("boom", Duration.ZERO);
+        dead.markDead();
+        repository.update(dead);
+        failed.markFailed("boom", Duration.ZERO);
+        repository.update(failed);
+
+        Assertions.assertTrue(claims.claimFailed(10, Integer.MAX_VALUE).isEmpty());
+    }
+
+    /** The guard: a late outcome never overwrites the one another instance has already written. */
+    @Test
+    void update_leavesAnOutcomeAnotherInstanceWrote() throws SQLException {
+        repository.save(event("LATE-1", UUID.randomUUID().toString(), Instant.now()));
+        OutboxEvent claimed = claims.claimPending(10).get(0);
+        execute("UPDATE outbox_events SET status = 'PUBLISHED', locked_by = NULL, locked_until = NULL WHERE id = 'LATE-1'");
+
+        claimed.markFailed("late", Duration.ZERO);
+        repository.update(claimed);
+
+        Assertions.assertEquals("PUBLISHED", status("LATE-1"));
+    }
+
+    @Test
+    void releaseStaleLocks_releasesOnlyThisInstancesLeases() throws SQLException {
+        repository.save(event("OWN-1", UUID.randomUUID().toString(), Instant.now()));
+        repository.save(event("OTHER-1", UUID.randomUUID().toString(), Instant.now()));
+        claims.claimPending(10);
+        execute("UPDATE outbox_events SET locked_by = 'another-instance' WHERE id = 'OTHER-1'");
+
+        Assertions.assertEquals(1L, repository.releaseStaleLocks());
+        Assertions.assertEquals("PENDING", status("OWN-1"));
+        Assertions.assertEquals("PROCESSING", status("OTHER-1"));
+    }
+
+    // -------------------------------------------------------------------------
+    // Operator API and cleanup
+    // -------------------------------------------------------------------------
+
+    @Test
+    void findByStatus_pagesDeadByAgeAndFailedBySoonestRetry_andCountByStatusCounts() {
+        Instant base = Instant.now().minusSeconds(60);
+        for (int i = 1; i <= 3; i++) {
+            OutboxEvent dead = event("D" + i, UUID.randomUUID().toString(), base.plusSeconds(i));
+            repository.save(dead);
+            dead.markFailed("boom", Duration.ZERO);
+            dead.markDead();
+            repository.update(dead);
+        }
+        Map<String, Duration> delays = Map.of("F1", Duration.ofMinutes(3), "F2", Duration.ofMinutes(1),
+                "F3", Duration.ofMinutes(2));
+        for (String id : List.of("F1", "F2", "F3")) {
+            OutboxEvent failed = event(id, UUID.randomUUID().toString(), base);
+            repository.save(failed);
+            failed.markFailed("boom", delays.get(id));
+            repository.update(failed);
+        }
+
+        Assertions.assertEquals(List.of("D1", "D2"), ids(repository.findByStatus(OutboxEventStatus.DEAD, 0, 2)));
+        Assertions.assertEquals(List.of("D3"), ids(repository.findByStatus(OutboxEventStatus.DEAD, 2, 2)));
+        Assertions.assertEquals(List.of("F2", "F3"), ids(repository.findByStatus(OutboxEventStatus.FAILED, 0, 2)));
+        Assertions.assertEquals(List.of("F1"), ids(repository.findByStatus(OutboxEventStatus.FAILED, 2, 2)));
+        Assertions.assertEquals(3, repository.countByStatus(OutboxEventStatus.DEAD));
+        Assertions.assertEquals(3, repository.countByStatus(OutboxEventStatus.FAILED));
+        Assertions.assertEquals(0, repository.countByStatus(OutboxEventStatus.PENDING));
+    }
+
+    /** One call deletes at most {@code batchSize} rows, through MySQL's derived-table DELETE. */
+    @Test
+    void cleanup_deletesAtMostOneBatchPerCall() {
+        for (int i = 1; i <= 5; i++) {
+            OutboxEvent published = event("P" + i, UUID.randomUUID().toString(), Instant.now());
+            repository.save(published);
+            published.markPublished();
+            repository.update(published);
+        }
+        for (int i = 1; i <= 3; i++) {
+            OutboxEvent dead = event("D" + i, UUID.randomUUID().toString(), Instant.now());
+            repository.save(dead);
+            dead.markFailed("boom", Duration.ZERO);
+            dead.markDead();
+            repository.update(dead);
+        }
+
+        // A cutoff a day ahead: every row is older than it.
+        Duration all = Duration.ofDays(-1);
+        Assertions.assertEquals(List.of(2, 2, 1, 0), List.of(repository.deletePublishedOlderThan(all, 2),
+                repository.deletePublishedOlderThan(all, 2), repository.deletePublishedOlderThan(all, 2),
+                repository.deletePublishedOlderThan(all, 2)));
+        Assertions.assertEquals(List.of(2, 1, 0), List.of(repository.deleteDeadOlderThan(all, 2),
+                repository.deleteDeadOlderThan(all, 2), repository.deleteDeadOlderThan(all, 2)));
+    }
+
+    /**
+     * Lease comparisons are UTC-consistent with DATETIME(3) columns (failsafe runs these tests in
+     * a JVM zone far from UTC).
+     */
     @Test
     void recoverStaleLocks_resetsOnlyExpiredLeases() throws SQLException {
         repository.save(event("S1", UUID.randomUUID().toString(), Instant.now()));
@@ -189,7 +318,7 @@ class MySqlJdbcOutboxRepositoryIT {
         claims.claimPending(10);
         try (Connection connection = dataSource.getConnection();
              PreparedStatement ps = connection.prepareStatement("UPDATE outbox_events SET locked_until = ? WHERE id = 'S1'")) {
-            ps.setTimestamp(1, Timestamp.from(Instant.now().minusSeconds(60)), UTC);
+            ps.setTimestamp(1, Timestamp.from(Instant.now().minusSeconds(60)), Calendar.getInstance(TimeZone.getTimeZone("UTC")));
             ps.executeUpdate();
         }
 
@@ -228,7 +357,7 @@ class MySqlJdbcOutboxRepositoryIT {
         List<OutboxEvent> failed = claims.claimFailed(500, 5);
         Duration elapsed = Duration.ofNanos(System.nanoTime() - start);
 
-        Assertions.assertFalse(pending.isEmpty());
+        Assertions.assertEquals(500, pending.size());
         Assertions.assertEquals(500, failed.size());
         Assertions.assertTrue(elapsed.compareTo(Duration.ofSeconds(5)) < 0, "claims took " + elapsed);
     }

@@ -1,5 +1,4 @@
 -- Cursus outbox schema, version 1 - PostgreSQL 12+.
--- The complete schema, for a migration tool or to run as-is.
 
 CREATE TABLE IF NOT EXISTS outbox_events
 (
@@ -89,10 +88,20 @@ COMMENT ON COLUMN outbox_events.aggregate_type IS
     'Type of the aggregate the event belongs to';
 COMMENT ON COLUMN outbox_events.aggregate_id IS
     'Identifier of the aggregate; the unit of delivery order';
+COMMENT ON COLUMN outbox_events.payload IS
+    'Serialized event payload';
 COMMENT ON COLUMN outbox_events.headers IS
     'Event headers as a JSON object';
 COMMENT ON COLUMN outbox_events.status IS
     'Lifecycle status';
+COMMENT ON COLUMN outbox_events.retry_count IS
+    'Number of failed publish attempts';
+COMMENT ON COLUMN outbox_events.last_error IS
+    'Error of the most recent failed attempt';
+COMMENT ON COLUMN outbox_events.created_at IS
+    'When the event was created';
+COMMENT ON COLUMN outbox_events.published_at IS
+    'When the event was published';
 COMMENT ON COLUMN outbox_events.locked_until IS
     'When the current claim (lease) expires';
 COMMENT ON COLUMN outbox_events.locked_by IS

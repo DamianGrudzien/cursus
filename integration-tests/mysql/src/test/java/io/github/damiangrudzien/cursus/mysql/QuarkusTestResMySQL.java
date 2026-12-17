@@ -2,8 +2,8 @@ package io.github.damiangrudzien.cursus.mysql;
 
 import io.quarkus.test.common.QuarkusTestResourceLifecycleManager;
 import org.testcontainers.containers.JdbcDatabaseContainer;
-import org.testcontainers.containers.MariaDBContainer;
-import org.testcontainers.containers.MySQLContainer;
+import org.testcontainers.mariadb.MariaDBContainer;
+import org.testcontainers.mysql.MySQLContainer;
 
 import java.util.Map;
 
@@ -23,7 +23,7 @@ public class QuarkusTestResMySQL implements QuarkusTestResourceLifecycleManager 
     }
 
     static JdbcDatabaseContainer<?> newContainer() {
-        return mariaDb() ? new MariaDBContainer<>("mariadb:11.4") : new MySQLContainer<>("mysql:8.4");
+        return mariaDb() ? new MariaDBContainer("mariadb:11.4") : new MySQLContainer("mysql:8.4");
     }
 
     @Override

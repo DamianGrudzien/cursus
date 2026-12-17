@@ -6,6 +6,7 @@ import io.github.damiangrudzien.cursus.core.internal.config.OutboxConfigRules;
 import io.github.damiangrudzien.cursus.jdbc.JdbcOutboxRepository;
 import io.github.damiangrudzien.cursus.jdbc.OutboxJdbcBuildTimeConfig;
 import io.github.damiangrudzien.cursus.jdbc.internal.JdbcOutboxRecorder;
+import io.github.damiangrudzien.cursus.jdbc.internal.JdbcOutboxSchema;
 import io.quarkus.agroal.spi.JdbcDataSourceBuildItem;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.arc.deployment.BeanContainerBuildItem;
@@ -17,6 +18,7 @@ import io.quarkus.deployment.annotations.Produce;
 import io.quarkus.deployment.annotations.Record;
 import io.quarkus.deployment.builditem.FeatureBuildItem;
 import io.quarkus.deployment.builditem.ServiceStartBuildItem;
+import io.quarkus.deployment.builditem.nativeimage.NativeImageResourceBuildItem;
 import io.quarkus.runtime.configuration.ConfigurationException;
 import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
@@ -55,6 +57,14 @@ public class QuarkusJdbcBuildSteps {
     }
 
     /**
+     * Auto-create reads the bundled migration scripts at runtime.
+     */
+    @BuildStep
+    public NativeImageResourceBuildItem schemaScripts(OutboxBuildTimeConfig buildTimeConfig) {
+        return selected(buildTimeConfig) ? new NativeImageResourceBuildItem(JdbcOutboxSchema.scriptResources()) : null;
+    }
+
+    /**
      * Fails the build when the datasource isn't configured, instead of the first claim at runtime.
      */
     @BuildStep
@@ -81,13 +91,15 @@ public class QuarkusJdbcBuildSteps {
     @BuildStep
     @Record(ExecutionTime.RUNTIME_INIT)
     public ServiceStartBuildItem initOutboxTable(JdbcOutboxRecorder recorder, BeanContainerBuildItem beanContainer,
-                                                 OutboxBuildTimeConfig buildTimeConfig) {
+                                                 OutboxBuildTimeConfig buildTimeConfig,
+                                                 OutboxJdbcBuildTimeConfig jdbcBuildTimeConfig) {
         if (!selected(buildTimeConfig)) {
             return null; // no JdbcOutboxRepository bean, see beans()
         }
+        String datasourceName = jdbcBuildTimeConfig.datasource().orElse(DataSourceUtil.DEFAULT_DATASOURCE_NAME);
         recorder.validateConfig(beanContainer.getValue());
-        recorder.checkIsolationLevel(beanContainer.getValue());
-        recorder.createTableIfNeeded(beanContainer.getValue());
+        recorder.checkDatasource(datasourceName);
+        recorder.createTableIfNeeded(beanContainer.getValue(), datasourceName);
         return new ServiceStartBuildItem("outbox-jdbc-table-init");
     }
 

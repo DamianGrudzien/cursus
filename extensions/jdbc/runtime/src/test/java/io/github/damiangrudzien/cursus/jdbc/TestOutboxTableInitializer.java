@@ -1,5 +1,7 @@
 package io.github.damiangrudzien.cursus.jdbc;
 
+import io.agroal.api.AgroalDataSource;
+import io.github.damiangrudzien.cursus.jdbc.internal.JdbcOutboxSchema;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -18,18 +20,18 @@ public class TestOutboxTableInitializer {
 
     private final boolean autoCreateTable;
 
-    private final JdbcOutboxRepository repository;
+    private final AgroalDataSource dataSource;
 
     @Inject
-    public TestOutboxTableInitializer(JdbcOutboxRepository repository, OutboxJdbcConfig config) {
-        this.repository = repository;
+    public TestOutboxTableInitializer(AgroalDataSource dataSource, OutboxJdbcConfig config) {
+        this.dataSource = dataSource;
         this.autoCreateTable = config.autoCreateTable();
     }
 
     void onStart(@Observes StartupEvent event) {
         if (autoCreateTable) {
             log.info("quarkus.cursus.jdbc.auto-create-table=true: initializing outbox table (test-only)...");
-            repository.createTableIfNotExists();
+            new JdbcOutboxSchema(dataSource).createIfMissing();
         }
     }
 }

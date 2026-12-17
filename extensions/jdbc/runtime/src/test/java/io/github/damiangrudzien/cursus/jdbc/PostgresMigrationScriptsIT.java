@@ -1,5 +1,6 @@
 package io.github.damiangrudzien.cursus.jdbc;
 
+import io.github.damiangrudzien.cursus.jdbc.internal.JdbcOutboxSchema;
 import liquibase.Scope;
 import liquibase.command.CommandScope;
 import liquibase.command.core.UpdateCommandStep;
@@ -13,8 +14,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -26,26 +26,24 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Runs the library's PostgreSQL schema scripts against a real PostgreSQL — the path consumers with
- * {@code quarkus.cursus.jdbc.auto-create-table=false} take, which the Quarkus-based tests in this
- * module (auto-create) never touch: the Flyway script ({@code db/flyway/postgresql}) and the
- * Liquibase changelog must both apply cleanly and produce the same, complete schema. Plain JUnit,
- * no Quarkus: both tools only need a JDBC connection.
+ * The library's PostgreSQL schema three ways against a real PostgreSQL: the Flyway script
+ * ({@code db/flyway/postgresql}), the Liquibase changelog and auto-create must each produce the
+ * same, complete schema. Plain JUnit, no Quarkus: all three only need a JDBC connection.
  */
 class PostgresMigrationScriptsIT {
 
-    private static final String SCHEMA_COLUMNS_SQL = "SELECT column_name, data_type, is_nullable, is_identity "
-            + "FROM information_schema.columns WHERE table_name = 'outbox_events' ORDER BY column_name";
+    private static final String SCHEMA_COLUMNS_SQL = "SELECT column_name, data_type, is_nullable, is_identity, "
+            + "column_default FROM information_schema.columns WHERE table_name = 'outbox_events' ORDER BY column_name";
     private static final String SCHEMA_INDEXES_SQL = "SELECT indexname, indexdef FROM pg_indexes "
             + "WHERE tablename = 'outbox_events' ORDER BY indexname";
     private static final String SCHEMA_CONSTRAINTS_SQL = "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint "
             + "WHERE conrelid = 'outbox_events'::regclass ORDER BY conname";
 
-    private static PostgreSQLContainer<?> postgres;
+    private static PostgreSQLContainer postgres;
 
     @BeforeAll
     static void start() {
-        postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"));
+        postgres = new PostgreSQLContainer("postgres:16-alpine");
         postgres.start();
     }
 
@@ -57,7 +55,7 @@ class PostgresMigrationScriptsIT {
     }
 
     @Test
-    void flywayAndLiquibaseProduceTheSameCompleteSchema() throws Exception {
+    void flywayLiquibaseAndAutoCreateProduceTheSameCompleteSchema() throws Exception {
         Flyway.configure()
                 .dataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
                 .locations("classpath:db/flyway/postgresql")
@@ -66,7 +64,7 @@ class PostgresMigrationScriptsIT {
         List<String> flywayColumns = query(SCHEMA_COLUMNS_SQL);
         List<String> flywayIndexes = query(SCHEMA_INDEXES_SQL);
         List<String> flywayConstraints = query(SCHEMA_CONSTRAINTS_SQL);
-        assertCompleteSchema(flywayColumns, flywayIndexes);
+        assertCompleteSchema(flywayColumns, flywayIndexes, flywayConstraints);
         assertSeqFollowsInsertionOrder();
 
         execute("DROP TABLE outbox_events");
@@ -77,9 +75,28 @@ class PostgresMigrationScriptsIT {
         Assertions.assertEquals(flywayIndexes, query(SCHEMA_INDEXES_SQL), "indexes differ between Flyway and Liquibase");
         Assertions.assertEquals(flywayConstraints, query(SCHEMA_CONSTRAINTS_SQL),
                 "constraints differ between Flyway and Liquibase");
+
+        execute("DROP TABLE outbox_events");
+        autoCreate();
+        Assertions.assertEquals(flywayColumns, query(SCHEMA_COLUMNS_SQL), "columns differ between Flyway and auto-create");
+        Assertions.assertEquals(flywayIndexes, query(SCHEMA_INDEXES_SQL), "indexes differ between Flyway and auto-create");
+        Assertions.assertEquals(flywayConstraints, query(SCHEMA_CONSTRAINTS_SQL),
+                "constraints differ between Flyway and auto-create");
+
+        // Over an existing table: a no-op, apart from recreating a missing index.
+        execute("DROP INDEX idx_outbox_aggregate_seq");
+        autoCreate();
+        Assertions.assertEquals(flywayIndexes, query(SCHEMA_INDEXES_SQL), "a missing index was not recreated");
+        Assertions.assertEquals(flywayColumns, query(SCHEMA_COLUMNS_SQL));
     }
 
-    private static void assertCompleteSchema(List<String> columns, List<String> indexes) {
+    private static void autoCreate() throws SQLException {
+        try (Connection connection = connect()) {
+            JdbcOutboxSchema.createIfMissing(connection);
+        }
+    }
+
+    private static void assertCompleteSchema(List<String> columns, List<String> indexes, List<String> constraints) {
         String all = String.join("\n", columns);
         for (String column : List.of("created_at", "published_at", "locked_until", "next_retry_at")) {
             Assertions.assertTrue(all.contains(column + " | timestamp with time zone"), column + " is not TIMESTAMPTZ:\n" + all);
@@ -90,6 +107,7 @@ class PostgresMigrationScriptsIT {
         Assertions.assertEquals(List.of("idx_outbox_aggregate_seq", "idx_outbox_failed_next_retry_at",
                 "idx_outbox_processing_locked_until", "idx_outbox_published_at", "idx_outbox_status_created",
                 "pk_outbox_events", "uk_outbox_events_seq"), names);
+        Assertions.assertTrue(constraints.stream().anyMatch(c -> c.startsWith("chk_outbox_status |")), constraints.toString());
     }
 
     // seq, not created_at, is an aggregate's delivery order: rows inserted with created_at running

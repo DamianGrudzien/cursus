@@ -66,6 +66,8 @@ final class OutboxSql {
             FOR UPDATE SKIP LOCKED
             """;
 
+    // The FAILED counterpart: the aggregate's earliest FAILED row, due or not, so that a later
+    // event can't overtake one waiting for its retry.
     static final String LOCK_FAILED_SQL_DEAD_BLOCKS = """
             SELECT id FROM outbox_events o
             WHERE status = 'FAILED'
@@ -80,8 +82,6 @@ final class OutboxSql {
                   SELECT /*+ INDEX(e3 idx_outbox_aggregate_seq) */ e3.id FROM outbox_events e3
                   WHERE e3.aggregate_id = o.aggregate_id
                     AND e3.status = 'FAILED'
-                    AND e3.retry_count < ?
-                    AND e3.next_retry_at <= ?
                   ORDER BY e3.seq ASC
                   LIMIT 1
               )
@@ -104,8 +104,6 @@ final class OutboxSql {
                   SELECT /*+ INDEX(e3 idx_outbox_aggregate_seq) */ e3.id FROM outbox_events e3
                   WHERE e3.aggregate_id = o.aggregate_id
                     AND e3.status = 'FAILED'
-                    AND e3.retry_count < ?
-                    AND e3.next_retry_at <= ?
                   ORDER BY e3.seq ASC
                   LIMIT 1
               )
@@ -161,10 +159,9 @@ final class OutboxSql {
     static final String RECHECK_HEADS_SQL_PREFIX_DEAD_ALLOWS =
             RECHECK_HEADS_TEMPLATE.formatted("'PROCESSING', 'FAILED'");
 
-    // Chain claiming, step 2: the PENDING events after a head. SKIP LOCKED can leave a gap, which
-    // would let a later event overtake the skipped one, so this runs twice, locking and plain
-    // (SELECT_PENDING_TAIL_SQL), and only their common prefix is kept. No NOWAIT: on PostgreSQL an
-    // error would abort the whole claim transaction.
+    // Chain claiming, step 2, on MySQL/MariaDB: the PENDING events after a head. SKIP LOCKED can
+    // leave a gap, which would let a later event overtake the skipped one, so this runs twice,
+    // locking and plain (SELECT_PENDING_TAIL_SQL), and only their common prefix is kept.
     static final String LOCK_PENDING_TAIL_SQL = """
             SELECT /*+ INDEX(outbox_events idx_outbox_aggregate_seq) */ id FROM outbox_events
             WHERE aggregate_id = ?
@@ -239,35 +236,34 @@ final class OutboxSql {
     static final String PG_LOCK_PENDING_HEADS_SQL_DEAD_ALLOWS =
             PG_LOCK_PENDING_HEADS_TEMPLATE.formatted("FAILED", PG_PROCESSING_PROBE);
 
-    // All chain tails of a claim in one statement: the first K PENDING rows of each head's
-    // aggregate, read off idx_outbox_aggregate_seq and numbered from 1, the head. A row skipped by
-    // SKIP LOCKED shows up as a missing number, and the repository cuts the chain there. The probe
-    // may run past those rows, which the outer filter drops. "o.status || ''" can't be an index
+    // All chain tails of a claim in one statement: the next K-1 PENDING rows after each head, read
+    // off idx_outbox_aggregate_seq from the head's seq and numbered from 1. A row skipped by SKIP
+    // LOCKED shows up as a missing number, and the repository cuts the chain there. The probe may
+    // run past those rows, which the outer filter drops. "o.status || ''" can't be an index
     // condition, which keeps the planner on the primary key.
     static final String PG_LOCK_PENDING_TAILS_SQL = """
             SELECT o.id, t.aggregate_id, t.rn
-            FROM unnest(CAST(? AS VARCHAR[])) AS a(aggregate_id)
+            FROM unnest(CAST(? AS VARCHAR[]), CAST(? AS BIGINT[])) AS a(aggregate_id, seq)
             CROSS JOIN LATERAL (
                 SELECT x.id, x.aggregate_id, x.status,
                        ROW_NUMBER() OVER (ORDER BY x.aggregate_id, x.status, x.seq) AS rn
                 FROM (SELECT id, aggregate_id, status, seq
                       FROM outbox_events
-                      WHERE (aggregate_id, status) >= (a.aggregate_id, 'PENDING')
+                      WHERE (aggregate_id, status, seq) > (a.aggregate_id, 'PENDING', a.seq)
                       ORDER BY aggregate_id, status, seq
                       LIMIT ?) x
             ) t
             JOIN outbox_events o ON o.id = t.id
             WHERE t.aggregate_id = a.aggregate_id
               AND t.status = 'PENDING'
-              AND t.rn >= 2
               AND o.status || '' = 'PENDING'
             ORDER BY t.aggregate_id, t.rn
             FOR UPDATE OF o SKIP LOCKED
             """;
 
-    // The FAILED counterpart. The first probe requires the aggregate's earliest FAILED row, due or
-    // not, so that a later event can't overtake one waiting for its retry. In created_at order,
-    // because only idx_outbox_status_created serves both the walk's filter and its order.
+    // The FAILED counterpart: the first probe requires the aggregate's earliest FAILED row, due or
+    // not, as LOCK_FAILED_SQL_* do. In created_at order, because only idx_outbox_status_created
+    // serves both the walk's filter and its order.
     private static final String PG_LOCK_FAILED_TEMPLATE = """
             SELECT o.id
             FROM outbox_events o
@@ -338,9 +334,10 @@ final class OutboxSql {
     // A chain is published in the order loadByIds() returns it.
     static final String ORDER_BY_SEQ_SUFFIX = " ORDER BY seq ASC";
 
-    // The locked_by guard prevents a lost update: an instance whose lease expired mid-publish must
-    // not overwrite the result of the instance that re-claimed the row. IS NULL admits rows nobody
-    // holds a lease on.
+    // The guard prevents a lost update: an instance whose lease expired mid-publish must not
+    // overwrite the row once another instance has re-claimed it, nor the outcome that instance
+    // wrote. A PENDING row without a lease (recovered or released, not yet re-claimed) still takes
+    // the late outcome.
     static final String UPDATE_SQL = """
             UPDATE outbox_events
             SET status       = ?,
@@ -351,7 +348,7 @@ final class OutboxSql {
                 locked_by    = NULL,
                 next_retry_at = ?
             WHERE id = ?
-              AND (locked_by = ? OR locked_by IS NULL)
+              AND (locked_by = ? OR (locked_by IS NULL AND status = 'PENDING'))
             """;
 
     // Only from DEAD, with a fresh set of attempts.
@@ -428,12 +425,15 @@ final class OutboxSql {
     static final String PG_BLOCKED_BACKLOG_SQL_DEAD_ALLOWS = PG_BLOCKED_BACKLOG_TEMPLATE.formatted("'FAILED'");
 
     // Stale-lease recovery in two steps, like a claim: one "UPDATE ... WHERE locked_until < ?" would
-    // wait on the rows other instances have just claimed, and deadlock on MySQL/MariaDB. The reset's
-    // status guard is non-indexable, like CLAIM_PENDING_SQL_PREFIX's.
+    // wait on the rows other instances have just claimed, and deadlock on MySQL/MariaDB. LIMIT keeps
+    // the reset's id list within every driver's bind-parameter limit; the rest waits for the next
+    // cycle. The reset rechecks the expiry, for a caller outside a transaction, whose row locks end
+    // with the first statement. Its status guard is non-indexable, like CLAIM_PENDING_SQL_PREFIX's.
     static final String LOCK_STALE_LOCKS_SQL = """
             SELECT id FROM outbox_events
             WHERE status = 'PROCESSING'
               AND locked_until < ?
+            LIMIT 1000
             FOR UPDATE SKIP LOCKED
             """;
 
@@ -443,6 +443,7 @@ final class OutboxSql {
                 locked_until = NULL,
                 locked_by    = NULL
             WHERE CONCAT(status, '') = 'PROCESSING'
+              AND locked_until < ?
               AND id IN (
             """;
 
@@ -453,80 +454,5 @@ final class OutboxSql {
                 locked_by    = NULL
             WHERE status = 'PROCESSING'
               AND locked_by = ?
-            """;
-
-    // The auto-create counterpart of the migration scripts: the same columns and types. It leaves
-    // out what only the scripts express portably, namely PostgreSQL's partial indexes, the status
-    // constraint and created_at's default. It only creates a missing table, never alters one.
-    //
-    // Dialect-specific, filled in by createTableSql():
-    // - {TS}: never MySQL's TIMESTAMP, which converts through the session time zone and ends in 2038.
-    // - {PAYLOAD}: MySQL's TEXT stops at 64 KB.
-    // - {SEQ_COLUMN}: an auto-incremented, unique column.
-    static final String CREATE_TABLE_SQL = """
-            CREATE TABLE IF NOT EXISTS outbox_events (
-                id             VARCHAR(36)     PRIMARY KEY,
-                event_type     VARCHAR(255)    NOT NULL,
-                aggregate_type VARCHAR(255)    NOT NULL,
-                aggregate_id   VARCHAR(255)    NOT NULL,
-                payload        {PAYLOAD}       NOT NULL,
-                headers        TEXT,
-                status         VARCHAR(20)     NOT NULL DEFAULT 'PENDING',
-                retry_count    INT             NOT NULL DEFAULT 0,
-                last_error     TEXT,
-                created_at     {TS}            NOT NULL,
-                published_at   {TS},
-                locked_until   {TS},
-                locked_by      VARCHAR(255),
-                next_retry_at  {TS},
-                seq            {SEQ_COLUMN}
-            )
-            """;
-
-    // AUTO_INCREMENT must be a key, hence UNIQUE.
-    static final String SEQ_COLUMN_MYSQL = "BIGINT NOT NULL AUTO_INCREMENT UNIQUE";
-    static final String SEQ_COLUMN_STANDARD = "BIGINT GENERATED BY DEFAULT AS IDENTITY UNIQUE";
-
-    static String createTableSql(Dialect dialect) {
-        return CREATE_TABLE_SQL
-                .replace("{TS}", switch (dialect) {
-                    case POSTGRESQL -> "TIMESTAMPTZ";
-                    case MYSQL -> "DATETIME(3)";
-                    case OTHER -> "TIMESTAMP(3)";
-                })
-                .replace("{PAYLOAD}", dialect == Dialect.MYSQL ? "MEDIUMTEXT" : "TEXT")
-                .replace("{SEQ_COLUMN}", dialect == Dialect.MYSQL ? SEQ_COLUMN_MYSQL : SEQ_COLUMN_STANDARD);
-    }
-
-    enum Dialect { POSTGRESQL, MYSQL, OTHER }
-
-    // Plain CREATE INDEX, as MySQL has no IF NOT EXISTS for it: the repository checks the metadata.
-    static final String CREATE_INDEX_SQL = """
-            CREATE INDEX idx_outbox_status_created
-            ON outbox_events(status, created_at)
-            """;
-
-    // Serves the cleanup of PUBLISHED events.
-    static final String CREATE_PUBLISHED_AT_INDEX_SQL = """
-            CREATE INDEX idx_outbox_published_at
-            ON outbox_events(status, published_at)
-            """;
-
-    // Serves the FAILED claims' next_retry_at filter and the FAILED pages.
-    static final String CREATE_NEXT_RETRY_AT_INDEX_SQL = """
-            CREATE INDEX idx_outbox_status_next_retry_at
-            ON outbox_events(status, next_retry_at)
-            """;
-
-    // Serves LOCK_STALE_LOCKS_SQL, which every instance runs every cycle.
-    static final String CREATE_LOCKED_UNTIL_INDEX_SQL = """
-            CREATE INDEX idx_outbox_status_locked_until
-            ON outbox_events(status, locked_until)
-            """;
-
-    // Serves the per-aggregate checks of every claim query.
-    static final String CREATE_AGGREGATE_SEQ_INDEX_SQL = """
-            CREATE INDEX idx_outbox_aggregate_seq
-            ON outbox_events(aggregate_id, status, seq)
             """;
 }
