@@ -6,8 +6,8 @@ import '@vaadin/button';
 
 /**
  * FAILED events (soonest-due-for-retry first, without payloads) — read-only triage, no
- * requeue action: the next polling cycle already retries these on its own
- * (quarkus.cursus.retry.base-delay), unlike DEAD events which need an operator to act.
+ * requeue action: each is retried on its own once its next retry is due, unlike DEAD events,
+ * which need an operator to act.
  */
 export class QwcOutboxFailed extends LitElement {
 
@@ -31,6 +31,7 @@ export class QwcOutboxFailed extends LitElement {
     static properties = {
         _events: { state: true },
         _message: { state: true },
+        _error: { state: true },
     };
 
     connectedCallback() {
@@ -40,17 +41,19 @@ export class QwcOutboxFailed extends LitElement {
 
     _refresh() {
         this.jsonRpc.getFailedEvents({ offset: 0, limit: 200 })
-            .then(response => { this._events = response.result; })
-            .catch(error => { this._message = 'Could not load FAILED events: ' + (error?.error?.message ?? error); });
+            .then(response => { this._events = response.result; this._error = null; })
+            .catch(error => { this._error = 'Could not load FAILED events: ' + (error?.error?.message ?? error); });
     }
 
     render() {
         if (!this._events) {
-            return html`<div>${this._message ?? 'Loading…'}</div>`;
+            return this._error
+                ? html`<div>${this._error}</div><vaadin-button @click=${this._refresh}>Retry</vaadin-button>`
+                : html`<div>Loading…</div>`;
         }
         return html`
             <div>${this._events.length} FAILED event(s)${this._events.length === 200 ? ' (first 200)' : ''}.
-                ${this._message ?? ''}</div>
+                ${this._error ?? this._message ?? ''}</div>
             <vaadin-grid .items=${this._events} theme="row-stripes" column-reordering-allowed>
                 <!-- Fixed identifier widths, the rest of the row for the error - see qwc-outbox-dead.js. -->
                 <vaadin-grid-column path="nextRetryAt" header="Next retry" width="13rem" flex-grow="0"></vaadin-grid-column>

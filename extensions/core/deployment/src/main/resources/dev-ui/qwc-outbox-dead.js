@@ -30,6 +30,7 @@ export class QwcOutboxDead extends LitElement {
     static properties = {
         _events: { state: true },
         _message: { state: true },
+        _error: { state: true },
     };
 
     connectedCallback() {
@@ -39,8 +40,8 @@ export class QwcOutboxDead extends LitElement {
 
     _refresh() {
         this.jsonRpc.getDeadEvents({ offset: 0, limit: 200 })
-            .then(response => { this._events = response.result; })
-            .catch(error => { this._message = 'Could not load DEAD events: ' + (error?.error?.message ?? error); });
+            .then(response => { this._events = response.result; this._error = null; })
+            .catch(error => { this._error = 'Could not load DEAD events: ' + (error?.error?.message ?? error); });
     }
 
     _requeue(id) {
@@ -54,15 +55,16 @@ export class QwcOutboxDead extends LitElement {
 
     render() {
         if (!this._events) {
-            return html`<div>${this._message ?? 'Loading…'}</div>`;
+            return this._error
+                ? html`<div>${this._error}</div><vaadin-button @click=${this._refresh}>Retry</vaadin-button>`
+                : html`<div>Loading…</div>`;
         }
         return html`
             <div>${this._events.length} DEAD event(s)${this._events.length === 200 ? ' (first 200)' : ''}.
-                ${this._message ?? ''}</div>
+                ${this._error ?? this._message ?? ''}</div>
             <vaadin-grid .items=${this._events} theme="row-stripes" column-reordering-allowed>
-                <!-- Fixed widths for the identifiers, the rest of the row for the error: with
-                     auto-width everywhere the identifiers took the whole grid and the error
-                     column ended up a few characters wide under the frozen action column.
+                <!-- Fixed widths for the identifiers, so that the error gets the rest of the row
+                     (with auto widths the identifiers take it, next to the frozen action column).
                      rem, not em: the grid applies the width to every cell, and em would resolve
                      against each cell's font size, misaligning the (smaller) header row. -->
                 <vaadin-grid-column path="createdAt" header="Created" width="13rem" flex-grow="0"></vaadin-grid-column>

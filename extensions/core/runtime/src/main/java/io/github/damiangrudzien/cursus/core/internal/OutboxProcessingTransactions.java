@@ -38,26 +38,62 @@ public class OutboxProcessingTransactions {
     }
 
     /**
-     * Recovers expired leases, then claims a batch. The claim's row locks last only for this
-     * transaction, not for the publish step that follows.
+     * Recovers expired leases, then claims a batch: due FAILED events up to half of it, PENDING
+     * events up to the batch size, and FAILED ones again for whatever room is left. Neither kind
+     * can starve the other: a steady PENDING load would otherwise fill every batch while each
+     * FAILED event blocks its aggregate, and a mass of retries after an outage would hold back
+     * every new event. The claim's row locks last only for this transaction, not for the publish
+     * step that follows.
      */
     @Transactional(Transactional.TxType.REQUIRED)
-    List<OutboxEvent> claimBatch() {
+    Claim claimBatch() {
         recoverStaleLocks();
 
         int batchSize = config.polling().batchSize();
-        int maxEventsPerAggregate = config.ordering().maxEventsPerAggregate();
-        List<OutboxEvent> events = new ArrayList<>(maxEventsPerAggregate > 1
-                ? repository.findPendingEvents(batchSize, maxEventsPerAggregate)
-                : repository.findPendingEvents(batchSize));
+        int failedShare = Math.max(1, batchSize / 2);
+        Claim claim = new Claim(new ArrayList<>(batchSize), new ArrayList<>());
+        int failed = claimFailed(failedShare, claim);
 
-        if (config.retry().enabled()) {
-            int remaining = batchSize - events.size();
-            if (remaining > 0) {
-                events.addAll(repository.findFailedEvents(remaining, config.retry().maxAttempts()));
-            }
+        int remaining = batchSize - failed;
+        if (remaining > 0) {
+            int maxEventsPerAggregate = config.ordering().maxEventsPerAggregate();
+            claim.toPublish().addAll(maxEventsPerAggregate > 1
+                    ? repository.findPendingEvents(remaining, maxEventsPerAggregate)
+                    : repository.findPendingEvents(remaining));
         }
-        return events;
+
+        remaining = batchSize - claim.size();
+        if (failed == failedShare && remaining > 0) {
+            claimFailed(remaining, claim);
+        }
+        return claim;
+    }
+
+    /**
+     * Claims up to {@code limit} due FAILED events, also those out of attempts under the current
+     * configuration (max-attempts lowered, retries switched off): left out, they would stay
+     * FAILED forever.
+     *
+     * @return the number claimed
+     */
+    private int claimFailed(int limit, Claim claim) {
+        List<OutboxEvent> failed = repository.findFailedEvents(limit, Integer.MAX_VALUE);
+        for (OutboxEvent event : failed) {
+            boolean outOfAttempts = !config.retry().enabled()
+                    || event.getRetryCount() >= config.retry().maxAttempts();
+            (outOfAttempts ? claim.exhausted() : claim.toPublish()).add(event);
+        }
+        return failed.size();
+    }
+
+    /**
+     * One cycle's claimed events: those to publish, and FAILED ones out of attempts, to be
+     * reported DEAD without another attempt.
+     */
+    record Claim(List<OutboxEvent> toPublish, List<OutboxEvent> exhausted) {
+        int size() {
+            return toPublish.size() + exhausted.size();
+        }
     }
 
     /**

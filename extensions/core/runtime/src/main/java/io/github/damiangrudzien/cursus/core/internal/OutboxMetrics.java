@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * cursus.events.dead                    counter, tags: event.type, aggregate.type
  * cursus.events.recovered               counter: expired leases reset to PENDING
  * cursus.events.released                counter: leases released on shutdown
- * cursus.events.chain.released          counter: chain events reset to PENDING unsent
+ * cursus.events.chain.released          counter: claimed events released to PENDING unsent
  * cursus.publish.latency                timer, tags: event.type, aggregate.type
  * cursus.polling.cycle.duration         timer: one claim-publish-persist cycle
  * cursus.polling.drain.iterations       summary: cycles per scheduled run
@@ -131,7 +131,8 @@ public class OutboxMetrics {
     public void recordChainReleased(long count) {
         if (count > 0) {
             Counter.builder(METRIC_CHAIN_RELEASED)
-                    .description("Outbox chain events released back to PENDING without a publish attempt")
+                    .description("Claimed outbox events released back to PENDING without a publish attempt "
+                            + "(rest of a failed chain, publish budget used up, shutdown)")
                     .register(registry)
                     .increment(count);
         }

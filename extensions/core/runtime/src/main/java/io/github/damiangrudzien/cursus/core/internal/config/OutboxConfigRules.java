@@ -27,6 +27,7 @@ public final class OutboxConfigRules {
         checkDeadRetention(config.cleanup().deadRetention());
         checkCleanupBatchSize(config.cleanup().batchSize());
         checkPollingInterval(config.polling().interval());
+        checkStatsInterval(config.metrics().statsInterval());
         checkDrainMaxDuration(config.polling().drainMaxDuration());
         checkPublishTimeout(config.publish().timeout());
         checkHealthMaxOldestPendingAge(config.health().maxOldestPendingAge().orElse(null));
@@ -89,16 +90,28 @@ public final class OutboxConfigRules {
         }
     }
 
-    /** Parsed like a {@code Duration}, so {@code PT5S} and {@code 5s} both work. */
     public static void checkPollingInterval(String pollingInterval) {
+        checkInterval("quarkus.cursus.polling.interval", pollingInterval);
+    }
+
+    public static void checkStatsInterval(String statsInterval) {
+        checkInterval("quarkus.cursus.metrics.stats-interval", statsInterval);
+    }
+
+    /**
+     * A {@code @Scheduled(every)} value, parsed like a {@code Duration} ({@code PT5S} and {@code 5s}
+     * both work).
+     */
+    private static void checkInterval(String property, String interval) {
+        Duration parsed;
         try {
-            if (pollingInterval == null || DurationConverter.parseDuration(pollingInterval.trim()) == null) {
-                throw new IllegalArgumentException("empty value");
-            }
+            parsed = interval == null ? null : DurationConverter.parseDuration(interval.trim());
         } catch (RuntimeException e) {
             throw new IllegalStateException(
-                    "quarkus.cursus.polling.interval must be a valid duration (e.g. PT5S or 5s), but was: "
-                            + pollingInterval, e);
+                    property + " must be a valid duration (e.g. PT5S or 5s), but was: " + interval, e);
+        }
+        if (parsed == null || parsed.isZero() || parsed.isNegative()) {
+            throw new IllegalStateException(property + " must be positive, but was: " + interval);
         }
     }
 

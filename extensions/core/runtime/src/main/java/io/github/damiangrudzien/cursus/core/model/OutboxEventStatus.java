@@ -25,7 +25,7 @@ public enum OutboxEventStatus {
 
     /**
      * The last publish attempt failed. Retried once {@link OutboxEvent#getNextRetryAt()} has
-     * passed; blocks the later events of its aggregate until then.
+     * passed; blocks the later events of its aggregate until it is published.
      */
     FAILED,
 

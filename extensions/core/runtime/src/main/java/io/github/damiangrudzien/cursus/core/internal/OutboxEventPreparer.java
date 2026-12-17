@@ -43,6 +43,12 @@ public final class OutboxEventPreparer {
         if (event.getPublishedAt() != null) {
             throw new IllegalArgumentException("OutboxEvent.publishedAt must be null when published");
         }
+        if (event.getLastError() != null) {
+            throw new IllegalArgumentException("OutboxEvent.lastError must be null when published");
+        }
+        if (event.getNextRetryAt() != null) {
+            throw new IllegalArgumentException("OutboxEvent.nextRetryAt must be null when published");
+        }
     }
 
     /**

@@ -71,6 +71,24 @@ class OutboxServiceTest {
     }
 
     @Test
+    void givenNonNullLastError_whenPublishing_thenThrows() {
+        OutboxEvent event = validEvent().lastError("boom").build();
+
+        assertThatThrownBy(() -> service.publish(event))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("lastError");
+    }
+
+    @Test
+    void givenNonNullNextRetryAt_whenPublishing_thenThrows() {
+        OutboxEvent event = validEvent().nextRetryAt(Instant.now()).build();
+
+        assertThatThrownBy(() -> service.publish(event))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("nextRetryAt");
+    }
+
+    @Test
     void givenBlankEventType_whenPublishing_thenThrows() {
         OutboxEvent event = validEvent().eventType(" ").build();
 

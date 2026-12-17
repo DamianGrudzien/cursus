@@ -11,7 +11,6 @@ import io.github.damiangrudzien.cursus.core.spi.OutboxPersistenceException;
 import io.github.damiangrudzien.cursus.core.spi.OutboxPublishException;
 import io.github.damiangrudzien.cursus.core.spi.OutboxRepository;
 import io.github.damiangrudzien.cursus.core.spi.OutboxStatsProvider;
-import io.github.damiangrudzien.cursus.core.spi.StaleLockRecoverable;
 import io.github.damiangrudzien.cursus.core.spi.StaleLockRelease;
 import io.quarkus.runtime.Shutdown;
 import io.quarkus.scheduler.Scheduled;
@@ -165,9 +164,9 @@ public class OutboxProcessor {
      */
     private CycleResult runCycle() {
         long startNanos = System.nanoTime();
-        List<OutboxEvent> events;
+        OutboxProcessingTransactions.Claim claim;
         try {
-            events = transactions.claimBatch();
+            claim = transactions.claimBatch();
         } catch (OutboxPersistenceException e) {
             if (!e.isTransientConflict()) {
                 throw e;
@@ -178,12 +177,14 @@ public class OutboxProcessor {
             return CycleResult.EMPTY;
         }
 
-        if (events.isEmpty()) {
+        if (claim.size() == 0) {
             log.trace("No pending outbox events found.");
             return CycleResult.EMPTY;
         }
 
-        log.debugf("Processing %s outbox event(s).", events.size());
+        log.debugf("Processing %s outbox event(s).", claim.size());
+        claim.exhausted().forEach(this::reportOutOfAttempts);
+        List<OutboxEvent> events = claim.toPublish();
 
         // One deadline for the whole cycle: sends run concurrently, so per-event timeouts would add up.
         Instant batchDeadline = Instant.now().plus(config.publish().timeout());
@@ -200,8 +201,25 @@ public class OutboxProcessor {
             metrics.recordChainReleased(released.size());
         }
 
-        metrics.recordCycle(Duration.ofNanos(System.nanoTime() - startNanos), events.size());
-        return new CycleResult(events.size(), !published.isEmpty() && persistedCleanly && !budgetExhausted);
+        metrics.recordCycle(Duration.ofNanos(System.nanoTime() - startNanos), claim.size());
+        return new CycleResult(claim.size(), !published.isEmpty() && persistedCleanly && !budgetExhausted);
+    }
+
+    /**
+     * A FAILED event claimed without attempts left (the configuration changed since it failed):
+     * DEAD with its last error, reported like any other.
+     */
+    private void reportOutOfAttempts(OutboxEvent event) {
+        event.markDead();
+        try {
+            transactions.persist(event);
+        } catch (RuntimeException e) {
+            log.errorf(e, "Failed to persist DEAD status of outbox event; it stays PROCESSING until its "
+                    + "lease expires: id=%s, type=%s, aggregateId=%s",
+                    event.getId(), event.getEventType(), event.getAggregateId());
+            return;
+        }
+        notifyDead(event);
     }
 
     /**
@@ -227,7 +245,9 @@ public class OutboxProcessor {
             Map<Chain, CompletableFuture<Void>> round = new IdentityHashMap<>();
             List<Chain> handedOff = new ArrayList<>(running.size());
             for (Chain chain : running) {
-                if (Instant.now().isBefore(batchDeadline) && !shuttingDown) {
+                // Once interrupted, every wait fails at once: release the rest instead.
+                if (Instant.now().isBefore(batchDeadline) && !shuttingDown
+                        && !Thread.currentThread().isInterrupted()) {
                     round.put(chain, processAsyncEvent(chain.current()));
                     handedOff.add(chain);
                 } else {
@@ -316,7 +336,10 @@ public class OutboxProcessor {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 handlePublishFailure(event, e);
-            } catch (ExecutionException | TimeoutException e) {
+            } catch (ExecutionException e) {
+                // The publisher's own exception: ExecutionException's message is its toString().
+                handlePublishFailure(event, e.getCause() != null ? e.getCause() : e);
+            } catch (TimeoutException e) {
                 handlePublishFailure(event, e);
             }
         } catch (RuntimeException unexpected) {
@@ -512,7 +535,7 @@ public class OutboxProcessor {
         return ex.getMessage() != null ? ex.getMessage() : ex.toString();
     }
 
-    private void handlePublishFailure(OutboxEvent event, Exception ex) {
+    private void handlePublishFailure(OutboxEvent event, Throwable ex) {
         String error = failureMessage(ex);
         event.markFailed(error,
                 retryDelay(event.getRetryCount(), config.retry().baseDelay(), config.retry().maxDelay()));
@@ -549,7 +572,7 @@ public class OutboxProcessor {
             putMdc(MDC_RETRY_COUNT, String.valueOf(event.getRetryCount()));
             putMdc(MDC_LAST_ERROR, event.getLastError());
 
-            log.errorf("[OUTBOX-DEAD] Event exceeded max retry attempts and requires manual intervention. "
+            log.errorf("[OUTBOX-DEAD] Event is DEAD after its last attempt and requires manual intervention. "
                             + "eventId=%s, eventType=%s, aggregateType=%s, aggregateId=%s, attempts=%s, lastError=%s",
                     event.getId(),
                     event.getEventType(),

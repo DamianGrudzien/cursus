@@ -11,6 +11,7 @@ import io.github.damiangrudzien.cursus.core.service.OutboxRepositoryMock;
 import io.github.damiangrudzien.cursus.core.service.ReversingPayloadTransformer;
 import io.github.damiangrudzien.cursus.core.spi.OutboxEventPublisher;
 import io.github.damiangrudzien.cursus.core.spi.OutboxPersistenceException;
+import io.github.damiangrudzien.cursus.core.spi.StaleLockRelease;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -157,7 +158,8 @@ class OutboxProcessorTest {
         assertThat(publisher.getPublishAttempts()).isEmpty();
         OutboxEvent updated = repository.get("A");
         assertThat(updated.getStatus()).isEqualTo(OutboxEventStatus.FAILED);
-        assertThat(updated.getLastError()).contains("not a valid JSON object");
+        // The exception's own message, not ExecutionException's "class: message".
+        assertThat(updated.getLastError()).startsWith("Stored headers of outbox event A are not a valid JSON object");
     }
 
     @Test
@@ -417,7 +419,15 @@ class OutboxProcessorTest {
                 return CompletableFuture.completedFuture(null);
             }
         };
-        OutboxProcessor processor = newProcessor();
+        StaleLockRelease release = () -> {
+            order.add("released");
+            return 0;
+        };
+        OutboxProcessor processor = new OutboxProcessor(publisher, config, metrics,
+                InstanceMocks.getRecordingOutboxDeadEvent(deadEvents), InstanceMocks.of(release),
+                InstanceMocks.getStatsProviderUnsatisfied(),
+                new OutboxProcessingTransactions(repository, config, metrics, InstanceMocks.getLockRecoverable()),
+                InstanceMocks.of(null));
         Thread run = new Thread(processor::processOutbox);
         run.start();
         sending.await();
@@ -434,7 +444,7 @@ class OutboxProcessorTest {
         run.join(5000);
         shutdown.join(5000);
 
-        assertThat(order).containsExactly("sent", "shutdown done");
+        assertThat(order).containsExactly("sent", "released", "shutdown done");
         assertThat(repository.get("A").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
     }
 
@@ -863,7 +873,7 @@ class OutboxProcessorTest {
 
         assertThat(sending.getPublishAttempts()).isEmpty();
         assertThat(repository.get("A").getStatus()).isEqualTo(OutboxEventStatus.FAILED);
-        assertThat(repository.get("A").getLastError()).contains("no key");
+        assertThat(repository.get("A").getLastError()).isEqualTo("no key");
     }
 
     private OutboxProcessor newProcessor(OutboxRepositoryMock activeRepository, OutboxEventPublisher activePublisher,

@@ -102,6 +102,8 @@ public class QuarkusCoreBuildSteps {
                 config.getOptionalValue("quarkus.cursus.cleanup.batch-size", Integer.class).orElse(1000));
         OutboxConfigRules.checkPollingInterval(
                 config.getOptionalValue("quarkus.cursus.polling.interval", String.class).orElse("PT5S"));
+        OutboxConfigRules.checkStatsInterval(
+                config.getOptionalValue("quarkus.cursus.metrics.stats-interval", String.class).orElse("PT30S"));
         OutboxConfigRules.checkDrainMaxDuration(
                 duration(config, "quarkus.cursus.polling.drain-max-duration", Duration.ofSeconds(5)));
         OutboxConfigRules.checkPublishTimeout(duration(config, "quarkus.cursus.publish.timeout", Duration.ofSeconds(10)));

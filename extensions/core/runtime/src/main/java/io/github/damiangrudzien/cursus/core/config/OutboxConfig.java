@@ -18,8 +18,9 @@ import java.util.Optional;
 public interface OutboxConfig {
 
     /**
-     * Whether this instance runs the scheduled jobs. Doesn't affect {@code publish()}, which keeps
-     * storing events.
+     * Whether this instance runs the scheduled jobs: polling, cleanup and the backlog gauges, so
+     * with {@code false} its {@code cursus.backlog.*} gauges and health thresholds stay unmeasured.
+     * Doesn't affect {@code publish()}, which keeps storing events.
      */
     @WithDefault("true")
     boolean enabled();
@@ -61,7 +62,7 @@ public interface OutboxConfig {
 
     interface Polling {
         /**
-         * How often the polling job starts; at least one second. A backlog doesn't wait for it: see
+         * How often the polling job starts. A backlog doesn't wait for it: see
          * {@code quarkus.cursus.polling.drain-max-duration}.
          */
         @WithDefault("PT5S")
@@ -93,14 +94,17 @@ public interface OutboxConfig {
          * Failed publish attempts after which an event goes {@code DEAD} instead of being retried.
          * <p>
          * With the retry delays this sets how long a broker can be unreachable before events start
-         * going {@code DEAD}: about an hour and a half with the defaults.
+         * going {@code DEAD}: about an hour and a half with the defaults. Lowered, it applies to
+         * events already {@code FAILED} too: at their next retry, those out of attempts go
+         * {@code DEAD} without another one.
          */
         @WithDefault("10")
         int maxAttempts();
 
         /**
          * Whether {@code FAILED} events are retried. If not, a failed attempt goes straight to
-         * {@code DEAD}, so that the event is reported instead of waiting in {@code FAILED} forever.
+         * {@code DEAD}, so that the event is reported instead of waiting in {@code FAILED} forever;
+         * events already {@code FAILED} go {@code DEAD} when their retry would have been due.
          */
         @WithDefault("true")
         boolean enabled();
@@ -191,7 +195,7 @@ public interface OutboxConfig {
         int batchSize();
 
         /**
-         * Cron expression of the cleanup job, with seconds; by default every day at midnight.
+         * Cron expression of the cleanup job, with seconds.
          */
         @WithDefault("0 0 0 * * ?")
         String cron();
@@ -214,7 +218,7 @@ public interface OutboxConfig {
 
     interface Metrics {
         /**
-         * How often the {@code cursus.backlog.*} gauges are refreshed; at least one second. Separate
+         * How often the {@code cursus.backlog.*} gauges are refreshed. Separate
          * from {@code quarkus.cursus.polling.interval}, because computing them scans the backlog.
          */
         @WithDefault("PT30S")
