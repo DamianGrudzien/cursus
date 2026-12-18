@@ -61,7 +61,7 @@ jobs:
       # (GraalVM for JDK 17 is 23.x and is rejected). The code is still compiled for Java 17
       # (maven.compiler.release), so this only changes the native toolchain.
       - name: Set up GraalVM 25
-        uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1.6.7
+        uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1.6.11
         with:
           java-version: '25'
           distribution: 'graalvm'
