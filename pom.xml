@@ -85,7 +85,7 @@
              rebuilt bit for bit from its tag. Set to the release date before each release (the
              BOM publishes only a POM and needs none). -->
         <project.build.outputTimestamp>2026-10-25T00:00:00Z</project.build.outputTimestamp>
-        <quarkus.version>3.38.2</quarkus.version>
+        <quarkus.version>3.38.3</quarkus.version>
         <central-publishing-plugin.version>0.11.0</central-publishing-plugin.version>
         <!-- Not in the Quarkus BOM; cursus-rabbitmq uses the plain RabbitMQ Java client. -->
         <amqp-client.version>5.37.0</amqp-client.version>
