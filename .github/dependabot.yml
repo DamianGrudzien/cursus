@@ -7,9 +7,6 @@ updates:
       interval: "weekly"
   # Plugins and the versions the POMs pin themselves (Quarkus manages the rest). Quarkus itself in
   # one pull request: the root's quarkus.version and the example's platform BOM move together.
-  # Patch releases only: the build's Quarkus is the oldest one the README promises to support,
-  # so moving it to a newer minor is a deliberate release decision. The "Newest Quarkus"
-  # workflow tests the newest minor every week.
   - package-ecosystem: "maven"
     directory: "/"
     schedule:
