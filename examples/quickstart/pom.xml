@@ -17,7 +17,7 @@
     <properties>
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <quarkus.platform.version>3.38.2</quarkus.platform.version>
+        <quarkus.platform.version>3.38.3</quarkus.platform.version>
         <cursus.version>${project.version}</cursus.version>
         <!-- Never published -->
         <maven.deploy.skip>true</maven.deploy.skip>
