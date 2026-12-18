@@ -661,6 +661,91 @@ class MongoOutboxRepositoryTestIT {
         Assertions.assertEquals(OutboxBacklogStats.EMPTY, repository.currentBacklogStats());
     }
 
+    // -------------------------------------------------------------------------
+    // Leases, pages, schema and counters
+    // -------------------------------------------------------------------------
+
+    /** A batch update writes the events still leased by this instance and leaves a reclaimed one alone. */
+    @Test
+    void givenOneEventReclaimedByAnotherInstance_whenUpdatingTheBatch_thenOnlyTheOthersAreWritten() {
+        for (int i = 0; i < 3; i++) {
+            save(pendingEvent(UUID.randomUUID().toString()));
+        }
+        List<OutboxEvent> claimed = repository.findPendingEvents(10);
+        Assertions.assertEquals(3, claimed.size());
+        String reclaimed = claimed.get(1).getId();
+        events().updateOne(Filters.eq("_id", reclaimed), Updates.set("lockedBy", "another-instance"));
+
+        claimed.forEach(OutboxEvent::markPublished);
+        repository.updateAll(claimed);
+
+        Assertions.assertEquals(List.of(reclaimed), ids(repository.findByStatus(OutboxEventStatus.PROCESSING, 0, 10)));
+        Assertions.assertEquals(2, repository.countByStatus(OutboxEventStatus.PUBLISHED));
+        Assertions.assertEquals("another-instance", events().find(Filters.eq("_id", reclaimed)).first().getString("lockedBy"));
+    }
+
+    /** FAILED events are paged by their next retry, soonest first, ties by id. */
+    @Test
+    void givenFailedEvents_whenBrowsingPages_thenTheyAreOrderedByNextRetry() {
+        Instant base = Instant.parse("2026-01-01T00:00:00Z");
+        insertRaw("failed-c", "agg-c", OutboxEventStatus.FAILED, 1, base, base.plusSeconds(30));
+        insertRaw("failed-a", "agg-a", OutboxEventStatus.FAILED, 1, base.plusSeconds(3), base.plusSeconds(10));
+        insertRaw("failed-d", "agg-d", OutboxEventStatus.FAILED, 1, base.plusSeconds(1), base.plusSeconds(30));
+        insertRaw("failed-b", "agg-b", OutboxEventStatus.FAILED, 1, base.plusSeconds(2), base.plusSeconds(20));
+
+        Assertions.assertEquals(List.of("failed-a", "failed-b"), ids(repository.findByStatus(OutboxEventStatus.FAILED, 0, 2)));
+        Assertions.assertEquals(List.of("failed-c", "failed-d"), ids(repository.findByStatus(OutboxEventStatus.FAILED, 2, 2)));
+        Assertions.assertTrue(repository.findByStatus(OutboxEventStatus.FAILED, 4, 2).isEmpty());
+    }
+
+    /** Auto-create makes the counters collection and exactly the indexes the README lists for creating them by hand. */
+    @Test
+    void givenAutoCreatedCollection_thenTheCountersCollectionAndTheDocumentedIndexesExist() {
+        List<Document> keys = new ArrayList<>();
+        events().listIndexes().forEach(index -> keys.add(index.get("key", Document.class)));
+
+        Assertions.assertEquals(List.of(
+                new Document("_id", 1),
+                new Document("status", 1).append("createdAt", 1).append("_id", 1).append("aggregateId", 1),
+                new Document("aggregateId", 1).append("status", 1).append("seq", 1),
+                new Document("status", 1).append("nextRetryAt", 1),
+                new Document("status", 1).append("publishedAt", 1)), keys);
+        Assertions.assertTrue(mongoClient.getDatabase(databaseName).listCollectionNames().into(new ArrayList<>())
+                .contains(mongoConfig.collectionName() + "_counters"));
+    }
+
+    /**
+     * The first events of a new aggregate, published by two transactions: the one whose snapshot
+     * predates the other's commit of the new counter conflicts and is retried, so seq is 1 and 2
+     * in commit order.
+     */
+    @Test
+    void givenTwoTransactionsPublishingANewAggregate_whenTheSecondSnapshotPredatesTheFirstCommit_thenItIsRetriedWithTheNextSeq() {
+        String aggregateId = UUID.randomUUID().toString();
+        OutboxEvent committedFirst = pendingEvent(aggregateId);
+        OutboxEvent committedSecond = pendingEvent(aggregateId);
+        List<Integer> attempts = new ArrayList<>();
+
+        try (ClientSession s1 = mongoClient.startSession(); ClientSession s2 = mongoClient.startSession()) {
+            s2.withTransaction(() -> {
+                events().find(s2).first(); // takes the transaction's snapshot
+                if (attempts.isEmpty()) {
+                    s1.withTransaction(() -> {
+                        outboxService.publish(committedFirst, s1);
+                        return null;
+                    });
+                }
+                attempts.add(attempts.size() + 1);
+                outboxService.publish(committedSecond, s2);
+                return null;
+            });
+        }
+
+        Assertions.assertTrue(attempts.size() > 1, "the conflict must make withTransaction retry");
+        Assertions.assertEquals(1L, events().find(Filters.eq("_id", committedFirst.getId())).first().getLong("seq"));
+        Assertions.assertEquals(2L, events().find(Filters.eq("_id", committedSecond.getId())).first().getLong("seq"));
+    }
+
     private static List<String> ids(List<OutboxEvent> events) {
         return events.stream().map(OutboxEvent::getId).toList();
     }
