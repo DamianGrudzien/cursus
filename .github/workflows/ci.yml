@@ -39,9 +39,11 @@ jobs:
 
       # -Prelease also builds the sources and javadoc jars Maven Central requires (doclint
       # all,-missing, warnings fail the build), so a broken {@link} fails here, not at release
-      # time; -Dgpg.skip because CI has no signing key.
+      # time; -Dgpg.skip because CI has no signing key. install, not verify: the example imports
+      # cursus-bom like a real application, so its tests resolve the library from the local
+      # repository, not from the reactor.
       - name: Build and test
-        run: mvn -B verify -Prelease -Dgpg.skip
+        run: mvn -B install -Prelease -Dgpg.skip
 
   # Builds cursus-integration-tests (JDBC + Kafka), cursus-mongodb-integration-tests
   # (MongoDB + Kafka) and cursus-rabbitmq-integration-tests (JDBC + RabbitMQ) as native executables
