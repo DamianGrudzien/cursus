@@ -1,5 +1,6 @@
 package io.github.damiangrudzien.cursus.core.config;
 
+import io.github.damiangrudzien.cursus.core.internal.config.OutboxConfigRules;
 import io.quarkus.runtime.annotations.ConfigPhase;
 import io.quarkus.runtime.annotations.ConfigRoot;
 import io.smallrye.config.ConfigMapping;
@@ -70,7 +71,7 @@ public interface OutboxConfig {
 
         /**
          * Maximum number of events claimed per cycle, {@code PENDING} and retried {@code FAILED}
-         * together.
+         * together; at most 10000.
          */
         @WithDefault("100")
         int batchSize();
@@ -157,7 +158,7 @@ public interface OutboxConfig {
          * {@code PENDING}. Also bounds the Kafka producer's {@code max.block.ms} and the RabbitMQ client's
          * connection, handshake and RPC timeouts.
          */
-        @WithDefault("PT10S")
+        @WithDefault(OutboxConfigRules.DEFAULT_PUBLISH_TIMEOUT)
         Duration timeout();
     }
 

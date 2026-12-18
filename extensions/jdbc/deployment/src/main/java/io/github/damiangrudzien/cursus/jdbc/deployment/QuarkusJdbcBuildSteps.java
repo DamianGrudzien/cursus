@@ -116,9 +116,9 @@ public class QuarkusJdbcBuildSteps {
         Config config = ConfigProvider.getConfig();
 
         Duration leaseDuration = config.getOptionalValue("quarkus.cursus.jdbc.lease-duration", Duration.class)
-                .orElse(Duration.ofSeconds(30));
+                .orElse(Duration.parse(OutboxConfigRules.DEFAULT_LEASE_DURATION));
         Duration publishTimeout = config.getOptionalValue("quarkus.cursus.publish.timeout", Duration.class)
-                .orElse(Duration.ofSeconds(10));
+                .orElse(Duration.parse(OutboxConfigRules.DEFAULT_PUBLISH_TIMEOUT));
 
         OutboxConfigRules.checkLeaseLongerThanPublishTimeout("quarkus.cursus.jdbc.lease-duration",
                 leaseDuration, publishTimeout);

@@ -13,6 +13,12 @@ import java.time.Duration;
  */
 public final class OutboxConfigRules {
 
+    /** {@code quarkus.cursus.publish.timeout}'s default: the mapping's, and the build-time checks'. */
+    public static final String DEFAULT_PUBLISH_TIMEOUT = "PT10S";
+
+    /** The lease-based storages' {@code lease-duration} default: the mappings', and the build-time checks'. */
+    public static final String DEFAULT_LEASE_DURATION = "PT30S";
+
     private OutboxConfigRules() {
     }
 
@@ -34,9 +40,16 @@ public final class OutboxConfigRules {
         checkHealthMaxDead(config.health().maxDead().orElse(null));
     }
 
+    /**
+     * Upper bound of {@code quarkus.cursus.polling.batch-size}: a claim binds the ids of a batch as
+     * statement parameters, and PostgreSQL and MySQL take at most 65,535 of them.
+     */
+    public static final int MAX_BATCH_SIZE = 10_000;
+
     public static void checkBatchSize(int batchSize) {
-        if (batchSize <= 0) {
-            throw new IllegalStateException("quarkus.cursus.polling.batch-size must be positive, but was: " + batchSize);
+        if (batchSize <= 0 || batchSize > MAX_BATCH_SIZE) {
+            throw new IllegalStateException("quarkus.cursus.polling.batch-size must be between 1 and "
+                    + MAX_BATCH_SIZE + ", but was: " + batchSize);
         }
     }
 

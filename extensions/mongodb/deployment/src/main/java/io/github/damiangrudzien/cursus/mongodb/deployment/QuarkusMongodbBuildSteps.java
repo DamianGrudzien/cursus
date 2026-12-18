@@ -116,9 +116,9 @@ public class QuarkusMongodbBuildSteps {
         Config config = ConfigProvider.getConfig();
 
         Duration leaseDuration = config.getOptionalValue("quarkus.cursus.mongodb.lease-duration", Duration.class)
-                .orElse(Duration.ofSeconds(30));
+                .orElse(Duration.parse(OutboxConfigRules.DEFAULT_LEASE_DURATION));
         Duration publishTimeout = config.getOptionalValue("quarkus.cursus.publish.timeout", Duration.class)
-                .orElse(Duration.ofSeconds(10));
+                .orElse(Duration.parse(OutboxConfigRules.DEFAULT_PUBLISH_TIMEOUT));
 
         OutboxConfigRules.checkLeaseLongerThanPublishTimeout("quarkus.cursus.mongodb.lease-duration",
                 leaseDuration, publishTimeout);

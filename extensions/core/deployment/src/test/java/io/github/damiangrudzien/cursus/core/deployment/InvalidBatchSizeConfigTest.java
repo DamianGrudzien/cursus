@@ -16,7 +16,7 @@ public class InvalidBatchSizeConfigTest {
             .setArchiveProducer(() -> ShrinkWrap.create(JavaArchive.class))
             .overrideConfigKey("quarkus.cursus.polling.batch-size", "-5")
             .assertException(t -> assertTrue(
-                    t.getMessage().contains("quarkus.cursus.polling.batch-size must be positive"),
+                    t.getMessage().contains("quarkus.cursus.polling.batch-size must be between 1 and 10000"),
                     "Unexpected failure: " + t));
 
     @Test

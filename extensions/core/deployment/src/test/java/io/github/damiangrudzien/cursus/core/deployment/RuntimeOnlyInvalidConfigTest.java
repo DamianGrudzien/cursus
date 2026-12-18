@@ -30,7 +30,7 @@ public class RuntimeOnlyInvalidConfigTest {
                     .addClasses(StubRepository.class, StubPublisher.class))
             .overrideRuntimeConfigKey("quarkus.cursus.polling.batch-size", "0")
             .assertException(t -> assertTrue(
-                    rootMessage(t).contains("quarkus.cursus.polling.batch-size must be positive"),
+                    rootMessage(t).contains("quarkus.cursus.polling.batch-size must be between 1 and 10000"),
                     "Unexpected failure: " + t));
 
     @Test

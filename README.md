@@ -410,7 +410,7 @@ environment variable stops the application instead of breaking the job later.
 | `quarkus.cursus.publisher.type` | `kafka` | Publisher module to use (`kafka`, `rabbitmq`); fixed at build time |
 | `quarkus.cursus.enabled` | `true` | Run the scheduled jobs on this instance (polling, cleanup, backlog gauges); `publish()` works either way |
 | `quarkus.cursus.polling.interval` | `PT5S` | Polling interval when idle |
-| `quarkus.cursus.polling.batch-size` | `100` | Max events per cycle |
+| `quarkus.cursus.polling.batch-size` | `100` | Max events per cycle (at most 10000) |
 | `quarkus.cursus.polling.drain-max-duration` | `PT5S` | How long one run may keep starting cycles back to back while there's work; `PT0S` = one cycle per interval |
 | `quarkus.cursus.ordering.max-events-per-aggregate` | `20` | Max consecutive events of one aggregate per claim, sent in sequence |
 | `quarkus.cursus.ordering.dead-blocks-aggregate` | `true` | Whether a `DEAD` event keeps blocking later events of its aggregate |

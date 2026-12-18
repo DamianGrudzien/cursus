@@ -1,5 +1,6 @@
 package io.github.damiangrudzien.cursus.mongodb;
 
+import io.github.damiangrudzien.cursus.core.internal.config.OutboxConfigRules;
 import io.quarkus.runtime.annotations.ConfigPhase;
 import io.quarkus.runtime.annotations.ConfigRoot;
 import io.smallrye.config.ConfigMapping;
@@ -33,6 +34,6 @@ public interface OutboxMongodbConfig {
      * How long a claim holds its events. An event whose lease has expired, e.g. because its instance
      * crashed, goes back to {@code PENDING}. Must be longer than {@code quarkus.cursus.publish.timeout}.
      */
-    @WithDefault("PT30S")
+    @WithDefault(OutboxConfigRules.DEFAULT_LEASE_DURATION)
     Duration leaseDuration();
 }

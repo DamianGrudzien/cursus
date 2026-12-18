@@ -106,7 +106,8 @@ public class QuarkusCoreBuildSteps {
                 config.getOptionalValue("quarkus.cursus.metrics.stats-interval", String.class).orElse("PT30S"));
         OutboxConfigRules.checkDrainMaxDuration(
                 duration(config, "quarkus.cursus.polling.drain-max-duration", Duration.ofSeconds(5)));
-        OutboxConfigRules.checkPublishTimeout(duration(config, "quarkus.cursus.publish.timeout", Duration.ofSeconds(10)));
+        OutboxConfigRules.checkPublishTimeout(duration(config, "quarkus.cursus.publish.timeout",
+                Duration.parse(OutboxConfigRules.DEFAULT_PUBLISH_TIMEOUT)));
         OutboxConfigRules.checkHealthMaxOldestPendingAge(
                 duration(config, "quarkus.cursus.health.max-oldest-pending-age", null));
         OutboxConfigRules.checkHealthMaxDead(
