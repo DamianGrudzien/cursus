@@ -11,9 +11,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
-/** In-memory {@link OutboxRepository} test double, without claim or lease semantics. */
+/**
+ * In-memory {@link OutboxRepository} test double. It stores and hands out copies, like a database,
+ * so a test sees only what was persisted; a claim stores its events PROCESSING. No leases.
+ */
 public class OutboxRepositoryMock implements OutboxRepository {
 
     private final Map<String, OutboxEvent> store = new LinkedHashMap<>();
@@ -50,28 +52,58 @@ public class OutboxRepositoryMock implements OutboxRepository {
 
     @Override
     public void save(OutboxEvent event) {
-        store.put(event.getId(), event);
+        store.put(event.getId(), copy(event, event.getStatus()));
     }
 
     @Override
     public List<OutboxEvent> findPendingEvents(int batchSize) {
-        return store.values().stream()
-                .filter(OutboxEvent::isPending)
-                .limit(batchSize)
-                .collect(Collectors.toCollection(ArrayList::new));
+        return claim(pending().stream().limit(batchSize).toList());
     }
 
     @Override
     public List<OutboxEvent> findFailedEvents(int batchSize, int maxRetryCount) {
-        return store.values().stream()
+        return claim(store.values().stream()
                 .filter(event -> event.isFailed() && event.getRetryCount() < maxRetryCount)
                 .limit(batchSize)
-                .collect(Collectors.toCollection(ArrayList::new));
+                .toList());
     }
 
     @Override
     public void update(OutboxEvent event) {
-        store.put(event.getId(), event);
+        store.put(event.getId(), copy(event, event.getStatus()));
+    }
+
+    /** The stored PENDING events, in insertion order, without claiming them. */
+    protected List<OutboxEvent> pending() {
+        return store.values().stream().filter(OutboxEvent::isPending).toList();
+    }
+
+    /** Claims stored events: stores them PROCESSING and returns copies, as a real claim does. */
+    protected List<OutboxEvent> claim(List<OutboxEvent> events) {
+        List<OutboxEvent> claimed = new ArrayList<>(events.size());
+        for (OutboxEvent event : events) {
+            OutboxEvent processing = copy(event, OutboxEventStatus.PROCESSING);
+            store.put(event.getId(), processing);
+            claimed.add(copy(processing, OutboxEventStatus.PROCESSING));
+        }
+        return claimed;
+    }
+
+    private static OutboxEvent copy(OutboxEvent event, OutboxEventStatus status) {
+        return OutboxEvent.builder()
+                .id(event.getId())
+                .eventType(event.getEventType())
+                .aggregateType(event.getAggregateType())
+                .aggregateId(event.getAggregateId())
+                .payload(event.getPayload())
+                .headers(event.getHeaders())
+                .createdAt(event.getCreatedAt())
+                .publishedAt(event.getPublishedAt())
+                .status(status)
+                .retryCount(event.getRetryCount())
+                .lastError(event.getLastError())
+                .nextRetryAt(event.getNextRetryAt())
+                .build();
     }
 
     @Override

@@ -312,6 +312,28 @@ class OutboxProcessorTest {
         assertThat(poisonedRepository.get("A").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
     }
 
+    /** An Error thrown at hand-off fails that attempt only; the other events are still recorded. */
+    @Test
+    void givenAPublisherThrowingAnError_whenPublishing_thenOnlyThatEventFails() {
+        repository.save(OutboxRepositoryMock.pendingEvent("A"));
+        repository.save(OutboxRepositoryMock.pendingEvent("B"));
+        OutboxEventPublisherMock broken = new OutboxEventPublisherMock() {
+            @Override
+            public CompletableFuture<Void> publishAsync(OutboxEvent event) {
+                if (event.getId().equals("A")) {
+                    throw new NoClassDefFoundError("org/example/MissingClass");
+                }
+                return super.publishAsync(event);
+            }
+        };
+
+        newProcessor(repository, broken).processOutbox();
+
+        assertThat(repository.get("A").getStatus()).isEqualTo(OutboxEventStatus.FAILED);
+        assertThat(repository.get("A").getLastError()).isEqualTo("org/example/MissingClass");
+        assertThat(repository.get("B").getStatus()).isEqualTo(OutboxEventStatus.PUBLISHED);
+    }
+
     // -------------------------------------------------------------------------
     // Drain loop (quarkus.cursus.polling.drain-max-duration)
     // -------------------------------------------------------------------------
@@ -777,27 +799,28 @@ class OutboxProcessorTest {
             return findPendingEvents(batchSize, 1);
         }
 
-        /** Like the real repositories, skips an aggregate with a FAILED or DEAD event. */
+        /** Like the real repositories, skips an aggregate with an event in flight, FAILED or DEAD. */
         @Override
         public List<OutboxEvent> findPendingEvents(int batchSize, int maxEventsPerAggregate) {
             claims++;
             Set<String> blocked = new HashSet<>();
             for (OutboxEvent event : all()) {
-                if (event.getStatus() == OutboxEventStatus.FAILED || event.getStatus() == OutboxEventStatus.DEAD) {
+                if (event.getStatus() == OutboxEventStatus.PROCESSING || event.getStatus() == OutboxEventStatus.FAILED
+                        || event.getStatus() == OutboxEventStatus.DEAD) {
                     blocked.add(event.getAggregateId());
                 }
             }
 
             Map<String, Integer> perAggregate = new HashMap<>();
             List<OutboxEvent> claimed = new ArrayList<>();
-            for (OutboxEvent event : super.findPendingEvents(Integer.MAX_VALUE)) {
+            for (OutboxEvent event : pending()) {
                 if (claimed.size() == batchSize) break;
                 if (blocked.contains(event.getAggregateId())) continue;
                 if (perAggregate.merge(event.getAggregateId(), 1, Integer::sum) <= maxEventsPerAggregate) {
                     claimed.add(event);
                 }
             }
-            return claimed;
+            return claim(claimed);
         }
 
         // This mock has no clock for the backoff, so FAILED events are never handed out again.

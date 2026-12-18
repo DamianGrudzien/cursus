@@ -501,11 +501,15 @@ public class OutboxProcessor {
                 CompletableFuture<Void> outcome = publisher.publishAsync(send.event());
                 outcome.whenComplete((ignored, failure) -> send.end(failure));
                 return outcome;
-            } catch (Exception ex) {
+            } catch (Throwable ex) {
                 send.end(ex);
                 throw ex;
             }
-        } catch (Exception ex) {
+        } catch (VirtualMachineError fatal) {
+            throw fatal;
+        } catch (Throwable ex) {
+            // An Error from a broken client (NoClassDefFoundError, say) fails this attempt like an
+            // exception, so that the cycle still records the outcomes it already has.
             log.debugf(ex, "Publisher threw synchronously for outbox event: id=%s, type=%s",
                     event.getId(), event.getEventType());
             return CompletableFuture.failedFuture(ex);
