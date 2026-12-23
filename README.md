@@ -37,7 +37,7 @@ aggregate, from as many application instances as you run.
 ## Requirements
 
 - Java 17 or newer
-- Quarkus 3.38 or newer (0.5.0 is built against 3.38.2)
+- Quarkus 3.38 or newer (0.5.0 is built against 3.38.3)
 - One storage: PostgreSQL, MySQL 8.0.13+, MariaDB 10.6+, or a MongoDB 5.0+ replica set (not sharded)
 - One broker: Apache Kafka or RabbitMQ, unless you plug in your own publisher
 

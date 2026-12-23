@@ -9,7 +9,7 @@ never do.
 
 ## [0.5.0] - Unreleased
 
-First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.2).
+First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.3).
 
 ### Added
 
