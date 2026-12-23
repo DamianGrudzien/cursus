@@ -68,7 +68,7 @@ new connection is.
 
 ## Running it
 
-### Automated (part of `mvn verify`)
+### Automated (`mvn verify -Pstress`)
 
 Each stress app runs `StressScenarioIT` (the shared `StressScenarioCheck`, from
 `cursus-stress-core`'s test-jar) on one replica with Dev Services - its storage, the verifier's
@@ -76,7 +76,7 @@ PostgreSQL and the broker: 150 tx/s for 20 s with 5% rollbacks, 1% poison events
 failures and 3% lost acks. It then asserts the whole report.
 
 ```
-mvn -pl :cursus-stress-jdbc -am verify      # or :cursus-stress-mysql, -mariadb, -mongodb, -rabbitmq
+mvn -Pstress -pl :cursus-stress-jdbc -am verify      # or :cursus-stress-mysql, -mariadb, -mongodb, -rabbitmq
 ```
 
 ### Full cluster (docker-compose: 3 replicas + storage + broker + verifier database + Prometheus)
@@ -134,7 +134,7 @@ The broker outages use `docker compose pause`, which does work there.
 
 ```
 # one replica, Dev Services
-mvn -pl :cursus-stress-jdbc quarkus:dev     # or :cursus-stress-mongodb
+mvn -Pstress -pl :cursus-stress-jdbc quarkus:dev     # or :cursus-stress-mongodb
 
 curl -X POST localhost:8080/stress/load -H 'Content-Type: application/json' \
      -d '{"ratePerSecond": 500, "durationSeconds": 120, "threads": 24, "rollbackRate": 0.05}'
