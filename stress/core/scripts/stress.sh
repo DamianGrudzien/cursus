@@ -65,7 +65,7 @@ up() {
   fi
   log "Building $MODULE"
   # -DskipTests, not -Dmaven.test.skip: the app's test classpath needs cursus-stress-core's test-jar.
-  (cd "$REPO_DIR" && mvn -B -q -pl ":$MODULE" -am package -DskipTests)
+  (cd "$REPO_DIR" && mvn -B -q -Pstress -pl ":$MODULE" -am package -DskipTests)
   stop_apps
   log "Starting $STORAGE storage, verifier database, ${BROKERS[*]}, 3 app replicas, prometheus"
   "${COMPOSE[@]}" up -d --build --wait

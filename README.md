@@ -694,8 +694,9 @@ mvn install
 The build needs JDK 17 or newer (a full JDK, not a JRE) and Docker for the Testcontainers-based
 tests; `mvn install -DskipTests` skips them. The extensions live in `extensions/<name>/runtime`
 and `extensions/<name>/deployment`, the end-to-end tests in `integration-tests/`, the load and
-chaos tests in `stress/` (see `stress/core/README.md`), and the example application in
-`examples/quickstart`; `mvn -pl :cursus-core test` builds one module by its artifactId.
+chaos tests in `stress/` (built only with `-Pstress`, see `stress/core/README.md`), and the
+example application in `examples/quickstart`; `mvn -pl :cursus-core test` builds one module by
+its artifactId.
 
 ## License
 

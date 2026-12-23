@@ -39,7 +39,9 @@ jobs:
           echo "Newest Quarkus: $version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      # install, not verify: the example imports cursus-bom from the local repository. -Pstress:
+      # the stress apps too, as this job gates nothing.
       - name: Build and test against it
         run: >-
-          mvn -B verify -Dquarkus.version=${{ steps.quarkus.outputs.version }}
+          mvn -B install -Pstress -Dquarkus.version=${{ steps.quarkus.outputs.version }}
           -Dquarkus.platform.version=${{ steps.quarkus.outputs.version }}

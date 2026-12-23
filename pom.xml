@@ -60,18 +60,12 @@
         <module>extensions/kafka/deployment</module>
         <module>extensions/rabbitmq/runtime</module>
         <module>extensions/rabbitmq/deployment</module>
-        <!-- Not published: integration tests and stress apps. -->
+        <!-- Not published: integration tests (the stress apps are in the "stress" profile). -->
         <module>integration-tests/jdbc-kafka</module>
         <module>integration-tests/mongodb-kafka</module>
         <module>integration-tests/jdbc-rabbitmq</module>
         <module>integration-tests/mysql</module>
         <module>integration-tests/mariadb</module>
-        <module>stress/core</module>
-        <module>stress/jdbc</module>
-        <module>stress/mysql</module>
-        <module>stress/mariadb</module>
-        <module>stress/mongodb</module>
-        <module>stress/rabbitmq</module>
         <!-- Not published: a standalone example application (not a child of this POM). -->
         <module>examples/quickstart</module>
     </modules>
@@ -210,6 +204,21 @@
     </build>
 
     <profiles>
+        <!--
+            mvn verify -Pstress: also the stress harness and apps (not published), each running a
+            load-and-chaos StressScenarioIT; CI runs them in a job of their own, once per storage.
+        -->
+        <profile>
+            <id>stress</id>
+            <modules>
+                <module>stress/core</module>
+                <module>stress/jdbc</module>
+                <module>stress/mysql</module>
+                <module>stress/mariadb</module>
+                <module>stress/mongodb</module>
+                <module>stress/rabbitmq</module>
+            </modules>
+        </profile>
         <!--
             mvn -B deploy -Prelease: sources and javadoc jars, GPG signatures, and one upload of
             every published module to the Central Portal as a single deployment bundle (needs the
