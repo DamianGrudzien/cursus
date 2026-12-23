@@ -60,10 +60,6 @@ with a consumer — is [`examples/quickstart`](examples/quickstart): `mvn quarku
 
 ### 1. Add the dependencies
 
-> **Not on Maven Central yet.** Until 0.5.0 is released, build it from source
-> (`mvn install`, see [Building from source](#building-from-source)) and use
-> `0.5.0-SNAPSHOT`.
-
 ```xml
 <dependency>
     <groupId>io.github.damiangrudzien</groupId>
