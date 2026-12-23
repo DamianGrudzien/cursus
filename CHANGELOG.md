@@ -7,7 +7,7 @@ All notable changes to this project are documented here. The format follows
 release may change it (listed under **Changed**/**Removed** with migration notes); patch releases
 never do.
 
-## [0.5.0] - Unreleased
+## [0.5.0] - 2026-12-23
 
 First release. Requires Java 17+ and Quarkus 3.38+ (built against 3.38.3).
 
