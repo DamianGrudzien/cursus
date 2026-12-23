@@ -81,9 +81,20 @@ jobs:
   # (MongoDB + Kafka) and cursus-rabbitmq-integration-tests (JDBC + RabbitMQ) as native executables
   # and runs each one's PackagedEndToEndIT against it (HTTP in, broker out, storage via Dev Services)
   # — catches what native compilation breaks (reflection, resources, class initialization) that no
-  # JVM test sees.
+  # JVM test sees. One runner per executable, in parallel.
   native:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: jdbc-kafka
+            module: cursus-integration-tests
+          - name: mongodb-kafka
+            module: cursus-mongodb-integration-tests
+          - name: jdbc-rabbitmq
+            module: cursus-rabbitmq-integration-tests
+    name: native (${{ matrix.name }})
 
     steps:
       - name: Checkout
@@ -101,5 +112,10 @@ jobs:
           distribution: 'graalvm'
           cache: 'maven'
 
+      # The build job already tests the extensions: install them without their tests, then
+      # build and test only the integration module (it skips install, so it runs here).
+      - name: Install the extensions
+        run: mvn -B install -DskipTests -pl :${{ matrix.module }} -am
+
       - name: Native build and packaged end-to-end test
-        run: mvn -B verify -Dnative -pl :cursus-integration-tests,:cursus-mongodb-integration-tests,:cursus-rabbitmq-integration-tests -am
+        run: mvn -B verify -Dnative -pl :${{ matrix.module }}

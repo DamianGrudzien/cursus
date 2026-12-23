@@ -134,6 +134,21 @@
         </dependencies>
     </dependencyManagement>
     <build>
+        <!-- MIT asks for the license with every copy: the root LICENSE goes into every jar's (and
+             sources jar's) META-INF. Maven finds the root through the .mvn directory, also when
+             a single module is built from its own folder. -->
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <resource>
+                <directory>${maven.multiModuleProjectDirectory}</directory>
+                <includes>
+                    <include>LICENSE</include>
+                </includes>
+                <targetPath>META-INF</targetPath>
+            </resource>
+        </resources>
         <pluginManagement>
             <plugins>
                 <plugin>

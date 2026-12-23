@@ -144,6 +144,9 @@
             </activation>
             <properties>
                 <quarkus.native.enabled>true</quarkus.native.enabled>
+                <!-- Quick build mode: less optimized machine code, about half the compile time.
+                     The executable is only tested, never measured. -->
+                <quarkus.native.additional-build-args>-Ob</quarkus.native.additional-build-args>
             </properties>
         </profile>
     </profiles>
