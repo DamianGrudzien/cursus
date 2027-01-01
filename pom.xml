@@ -88,7 +88,7 @@
         <quarkus.version>3.38.3</quarkus.version>
         <central-publishing-plugin.version>0.11.0</central-publishing-plugin.version>
         <!-- Not in the Quarkus BOM; cursus-rabbitmq uses the plain RabbitMQ Java client. -->
-        <amqp-client.version>5.37.0</amqp-client.version>
+        <amqp-client.version>5.39.0</amqp-client.version>
     </properties>
 
     <dependencyManagement>
